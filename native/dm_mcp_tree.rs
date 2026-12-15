@@ -8,6 +8,7 @@ mod constant_values;
 mod resource_index;
 mod navigation;
 mod position_index;
+mod semantic_dependencies;
 use dreammaker as dm;
 use dm::objtree::{ObjectTree, TypeRef};
 use serde_json::{Value, json};
@@ -69,6 +70,13 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse
         return constant_values::evaluate(q["name"].as_str().unwrap_or(""));
     }
     if fatal {return Err("Fatal parse: inspect dm_get_diagnostics before semantic queries".into());}
+    if method=="semantic_dependencies" {
+        return semantic_dependencies::project(ctx,tree,q["files"].as_array().ok_or("Missing dependency files")?);
+    }
+    if method=="native_restore_reference_shards" {
+        if errors>0{return Err("Restore requires a parse without errors".into());}
+        return positions.restore_shards(ctx,tree,q);
+    }
     if method=="native_reference_shard"{
         let offset=q["offset"].as_u64().unwrap_or(0).min(u32::MAX as u64) as usize;
         let limit=q["limit"].as_u64().unwrap_or(30).clamp(1,100) as usize;
@@ -308,14 +316,20 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse
         let mut files=std::collections::BTreeSet::new();
         let mut missing=0usize;
         let mut directories=0usize;
+        let mut directory_paths=std::collections::BTreeSet::new();
         let mut bytes=0usize;
         let mut overflow=false;
         ctx.files().for_each(|path|{
             if overflow{return;}
             match path.canonicalize(){
                 Ok(p)=>{
-                    if p.is_dir(){directories+=1;return;}
                     let key=preprocessor_index::path_key(&p);
+                    if p.is_dir(){
+                        directories+=1;
+                        if directory_paths.insert(key.clone()){bytes=bytes.saturating_add(key.len());}
+                        if directories>50_000||bytes>4*1024*1024{overflow=true;}
+                        return;
+                    }
                     if !files.contains(&key){
                         bytes=bytes.saturating_add(key.len());
                         if files.len()>=50_000||bytes>4*1024*1024{overflow=true;return;}
@@ -326,10 +340,11 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse
             }
         });
         if overflow{return Err("Semantic environment input inventory capacity exceeded".into());}
-        let mut result=pp.query(ctx,&json!({"method":"pp_snapshot_edges"}),0,100)?;
+        let mut result=pp.query(ctx,&json!({"method":"pp_snapshot_edges","compact":q["compact"]}),0,100)?;
         result["observedFiles"]=json!(files);
         result["unresolvedObservedFiles"]=json!(missing);
         result["observedDirectoryEntries"]=json!(directories);
+        result["observedDirectories"]=json!(directory_paths);
         result["parseErrors"]=json!(errors);
         result["partial"]=json!(errors>0);
         if result.to_string().len()>12*1024*1024{return Err("Semantic environment export capacity exceeded".into());}

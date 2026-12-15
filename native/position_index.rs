@@ -8,7 +8,7 @@ use dm::ast::{Ident,PathOp};
 use serde_json::{Value,json};
 use std::path::{Path,PathBuf};
 use std::io::Read;
-use std::collections::{BTreeMap,BTreeSet,VecDeque};
+use std::collections::{BTreeMap,VecDeque};
 
 struct FileAnnotations {
     file:dm::FileId,
@@ -58,7 +58,7 @@ pub(super) struct PositionIndex {
 fn source_location(ctx:&dm::Context,l:dm::Location)->Value{
     if l.is_builtins()||l.file==dm::FileId::UNKNOWN{Value::Null}else{loc(ctx,l)}
 }
-fn owner(t:TypeRef)->&str{if t.is_root(){"/"}else{t.get().path.as_str()}}
+fn owner(t:TypeRef<'_>)->&str{if t.is_root(){"/"}else{t.get().path.as_str()}}
 fn parts_path(parts:&[Ident])->String{
     format!("/{}",parts.iter().map(|p|p.as_str()).collect::<Vec<_>>().join("/"))
 }
@@ -70,7 +70,7 @@ fn proc_owner<'a>(tree:&'a ObjectTree,parts:&[Ident])->Option<(TypeRef<'a>,Strin
     let end=prefix.iter().position(|p|matches!(p.as_str(),"proc"|"verb")).unwrap_or(prefix.len());
     Some((type_for(tree,&prefix[..end])?,name.to_string()))
 }
-fn resolve_var<'a>(mut ty:TypeRef<'a>,name:&str)->Option<(TypeRef<'a>,dm::Location)>{
+pub(super) fn resolve_var<'a>(mut ty:TypeRef<'a>,name:&str)->Option<(TypeRef<'a>,dm::Location)>{
     for _ in 0..128{
         if let Some(v)=ty.get().vars.get(name){return Some((ty,v.value.location));}
         ty=ty.parent_type()?;
@@ -440,6 +440,9 @@ fn symbol_id(v:&Value)->Option<String>{
 fn same_symbol(a:&Value,b:&Value)->bool{
     symbol_id(a).is_some_and(|id|symbol_id(b).as_ref()==Some(&id))
 }
+pub(super) fn field_id(ctx: &dm::Context, ty: TypeRef<'_>, name: &str, location: dm::Location) -> Option<String> {
+    symbol_id(&var_value(ctx,ty,name,location,"field"))
+}
 // Compact revision-local inverted index. Candidate counts retain the
 // existing selector semantics: unscoped variables can resolve to locals,
 // parameters or fields, while scoped/type-qualified variables are fields.
@@ -484,6 +487,71 @@ fn export_page<I:Iterator<Item=Value>>(rows:I,total:usize,offset:usize,limit:usi
         "oversizedItem":next==start&&start<total,"items":items})
 }
 impl ReferenceShard{
+    fn restore(tree: &ObjectTree, saved: &Value, source_file: &str, source: &[u8]) -> Result<Self, String> {
+        let invalid = "Invalid saved reference shard";
+        if saved.as_object().map(|object| object.len()) != Some(8)
+            || saved["formatVersion"] != 1 || saved["symbolIdVersion"] != 1
+            || saved["sourceFile"].as_str() != Some(source_file) {
+            return Err(invalid.into());
+        }
+        let candidates = bounded_count(&saved["candidateCount"], MAX_SHARD_CANDIDATES).ok_or(invalid)?;
+        let rows = saved["uses"].as_array().filter(|rows| rows.len() <= candidates).ok_or(invalid)?;
+        let count_rows = saved["counts"].as_array().filter(|rows| rows.len() <= candidates * 2).ok_or(invalid)?;
+        let lines: Vec<_> = source.split(|&byte| byte == b'\n').map(<[u8]>::len).take(1_000_001).collect();
+        if lines.len() > 1_000_000 { return Err("Restored shard exceeds source line limit".into()); }
+        let mut shard = Self { source_file: source_file.into(), annotation_errors: 0, access_truncated: false,
+            by_id: BTreeMap::new(), counts: BTreeMap::new(), candidates, string_bytes: source_file.len() };
+        let mut examined = 0;
+        for row in count_rows {
+            let name = row["name"].as_str().filter(|name| !name.is_empty() && name.len() <= 16_384).ok_or(invalid)?;
+            let selector = row["selectorMask"].as_u64().filter(|selector| matches!(selector, 1 | 2 | 4)).ok_or(invalid)? as u8;
+            let total = bounded_count(&row["examined"], candidates).filter(|&count| count > 0).ok_or(invalid)?;
+            let unresolved = bounded_count(&row["unresolved"], total).ok_or(invalid)?;
+            if row.as_object().map(|object| object.len()) != Some(4) ||
+                shard.counts.insert((name.into(), selector), CandidateCounts { examined: total, unresolved }).is_some() {
+                return Err(invalid.into());
+            }
+            examined += total;
+            shard.string_bytes += name.len();
+        }
+        if !(candidates..=2 * candidates).contains(&examined) { return Err(invalid.into()); }
+        let mut previous_id = "";
+        let mut last_position = None;
+        for row in rows {
+            let id = row["symbolId"].as_str().filter(|id| id.len() <= 16_384).ok_or(invalid)?;
+            if row.as_object().map(|object| object.len()) != Some(6) || id < previous_id { return Err(invalid.into()); }
+            if id != previous_id || last_position.is_none() {
+                if !valid_restored_id(tree, id) { return Err(invalid.into()); }
+                previous_id = id;
+                last_position = None;
+                shard.string_bytes += id.len();
+            }
+            let start = restored_point(&row["start"], &lines).filter(|point| point.1 != 0).ok_or(invalid)?;
+            let end = restored_point(&row["endInclusive"], &lines).ok_or(invalid)?;
+            if start > end || last_position.is_some_and(|position| position > (start, end)) {
+                return Err(invalid.into());
+            }
+            last_position = Some((start, end));
+            let selectors = row["selectorMask"].as_u64().filter(|selector| matches!(selector, 1 | 3 | 4)).ok_or(invalid)? as u8;
+            let resolution = row["resolution"].as_str()
+                .filter(|text| !text.is_empty() && text.len() <= 64 && text.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
+                .ok_or(invalid)?;
+            let access = match row["access"].as_str() {
+                Some("read") => "read", Some("write") => "write", Some("read_write") => "read_write",
+                Some("unknown") => "unknown", _ => return Err(invalid.into()),
+            };
+            if selectors == REF_TYPE && access != "unknown" { return Err(invalid.into()); }
+            shard.string_bytes += resolution.len();
+            shard.by_id.entry(id.into()).or_default().push(IndexedUse {
+                start, end, selectors, resolution: resolution.into(), access,
+            });
+        }
+        if shard.string_bytes > MAX_SHARD_STRING_BYTES || saved["symbolCount"].as_u64() != Some(shard.by_id.len() as u64) {
+            return Err(invalid.into());
+        }
+        Ok(shard)
+    }
+
     fn export(&self,uses_offset:usize,counts_offset:usize,limit:usize)->Value{
         let total_uses=self.by_id.values().map(Vec::len).sum();
         let uses=self.by_id.iter().flat_map(|(id,sites)|sites.iter().map(move |site|json!({
@@ -565,6 +633,39 @@ impl ReferenceShard{
         Some(shard)
     }
 }
+fn bounded_count(value: &Value, max: usize) -> Option<usize> {
+    usize::try_from(value.as_u64()?).ok().filter(|&count| count <= max)
+}
+
+fn restored_point(value: &Value, lines: &[usize]) -> Option<(u32, u16)> {
+    if value.as_object()?.len() != 2 { return None; }
+    let line = u32::try_from(value["line"].as_u64()?).ok()?.checked_sub(1)?;
+    let column = u16::try_from(value["column"].as_u64()?).ok()?;
+    // The lexer can end a span at the next line's column zero. A start
+    // must be positive. Byte length bounds lexer offsets even with Unicode.
+    (usize::from(column) <= lines.get(line as usize)?.saturating_add(1))
+        .then_some((line + 1, column))
+}
+
+fn valid_restored_id(tree: &ObjectTree, id: &str) -> bool {
+    let Ok(Value::Array(parts)) = serde_json::from_str::<Value>(id) else { return false; };
+    if parts.first().and_then(Value::as_u64) != Some(1) { return false; }
+    let text = |value: &Value| value.as_str().is_some_and(|s| !s.is_empty() && !s.contains('\0'));
+    let point = |line: &Value, column: &Value| {
+        line.as_u64().is_some_and(|n| (1..=u32::MAX as u64).contains(&n))
+            && column.as_u64().is_some_and(|n| (1..=u16::MAX as u64).contains(&n))
+    };
+    match parts.as_slice() {
+        [_, kind, path] if kind == "type" => path.as_str().is_some_and(|path| {
+            path.starts_with('/') && tree.find(if path == "/" { "" } else { path }).is_some()
+        }),
+        [_, kind, name, file, line, column] if matches!(kind.as_str(), Some("var" | "local" | "parameter")) =>
+            text(name) && text(file) && point(line, column),
+        [_, kind, owner, name, file, line, column] if kind == "var_effective" =>
+            owner.as_str().is_some_and(|path| path.starts_with('/')) && text(name) && text(file) && point(line, column),
+        _ => false,
+    }
+}
 #[derive(Default)]
 struct SemanticReferenceIndex{
     // None is a bounded negative-cache entry for an oversized file.
@@ -576,6 +677,7 @@ struct SemanticReferenceIndex{
     evictions:u64,
     oversized:u64,
     fallbacks:u64,
+    restored:usize,
 }
 impl SemanticReferenceIndex{
     fn touch(&mut self,key:&Path)->bool{
@@ -611,36 +713,71 @@ impl SemanticReferenceIndex{
             "oversizedFiles":self.files.iter().filter(|(_,s)|s.is_none()).count(),
             "candidates":self.candidates,"stringBytes":self.string_bytes,
             "builds":self.builds,"hits":self.hits,"evictions":self.evictions,
+            "restoredFiles":self.restored,
             "oversizedBuilds":self.oversized,"fallbacks":self.fallbacks,
             "maxFiles":MAX_SHARD_FILES,"maxCandidatesPerFile":MAX_SHARD_CANDIDATES,
             "maxCandidates":MAX_RETAINED_CANDIDATES,"maxStringBytesPerFile":MAX_SHARD_STRING_BYTES,
             "maxStringBytes":MAX_RETAINED_STRING_BYTES})
     }
 }
+fn observed_file(ctx: &dm::Context, requested: &Path) -> Result<PathBuf, String> {
+    let mut known=None;
+    // Only files seen by this DME have a reliable annotation context.
+    ctx.files().for_each(|p|{
+        if known.is_none()&&p.file_name()==requested.file_name()&&p.canonicalize().ok().as_deref()==Some(requested){
+            known=Some(p.to_owned());
+        }
+    });
+    // Windows file name comparisons can differ in case.
+    if known.is_none()&&cfg!(windows){
+        ctx.files().for_each(|p|{
+            if known.is_none()&&p.file_name().and_then(|n|n.to_str()).zip(requested.file_name().and_then(|n|n.to_str()))
+                .is_some_and(|(a,b)|a.eq_ignore_ascii_case(b))&&p.canonicalize().ok().as_deref()==Some(requested){known=Some(p.to_owned());}
+        });
+    }
+    known.ok_or_else(|| "File not observed in active DME; no reliable annotation context".into())
+}
+
+fn read_position_source(requested: &Path) -> Result<Vec<u8>, String> {
+    let mut bytes=Vec::new();
+    std::fs::File::open(requested).map_err(|e|e.to_string())?.take(4*1024*1024+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+    if bytes.len()>4*1024*1024{return Err("Position source exceeds 4 MiB".into());}
+    Ok(bytes)
+}
+
 impl PositionIndex{
+    pub(super) fn restore_shards(&mut self, ctx: &dm::Context, tree: &ObjectTree, q: &Value) -> Result<Value, String> {
+        let files = q["files"].as_array().filter(|files| (1..=MAX_SHARD_FILES).contains(&files.len()))
+            .ok_or("Invalid restore file count")?;
+        let shards = q["shards"].as_array().filter(|shards| shards.len() == files.len())
+            .ok_or("Invalid restore shard count")?;
+        if self.cached.is_some() || !self.semantic_references.files.is_empty() {
+            return Err("Restore requires a fresh worker".into());
+        }
+        let mut next = SemanticReferenceIndex::default();
+        for (file, saved) in files.iter().zip(shards) {
+            let requested = Path::new(file.as_str().ok_or("Invalid restore path")?).canonicalize().map_err(|e| e.to_string())?;
+            if next.files.iter().any(|(path, _)| path == &requested) { return Err("Duplicate restored source".into()); }
+            let known = observed_file(ctx, &requested)?;
+            let shard = ReferenceShard::restore(tree, saved, &known.to_string_lossy(), &read_position_source(&requested)?)?;
+            next.candidates += shard.candidates;
+            next.string_bytes += shard.string_bytes;
+            if next.candidates > MAX_RETAINED_CANDIDATES || next.string_bytes > MAX_RETAINED_STRING_BYTES {
+                return Err("Restored shards exceed resident cache capacity".into());
+            }
+            next.files.push_back((requested, Some(shard)));
+        }
+        next.restored = next.files.len();
+        self.semantic_references = next;
+        Ok(json!({"restoredShards":self.semantic_references.restored,"builtShards":0}))
+    }
+
     fn load<'a>(&'a mut self,ctx:&dm::Context,history:&DefineHistory,path:&str)->Result<&'a FileAnnotations,String>{
         let requested=Path::new(path).canonicalize().map_err(|e|e.to_string())?;
         if self.cached.as_ref().is_some_and(|c|c.key==requested){return Ok(self.cached.as_ref().unwrap());}
-        let mut known=None;
-        // Only files seen by this DME are annotated; never invent macro context
-        // for inactive/unincluded sources.
-        ctx.files().for_each(|p|{
-            if known.is_none()&&p.file_name()==requested.file_name()&&p.canonicalize().ok().as_ref()==Some(&requested){
-                known=Some(p.to_owned());
-            }
-        });
-        // Windows file name comparisons can differ in case.
-        if known.is_none()&&cfg!(windows){
-            ctx.files().for_each(|p|{
-                if known.is_none()&&p.file_name().and_then(|n|n.to_str()).zip(requested.file_name().and_then(|n|n.to_str()))
-                    .is_some_and(|(a,b)|a.eq_ignore_ascii_case(b))&&p.canonicalize().ok().as_ref()==Some(&requested){known=Some(p.to_owned());}
-            });
-        }
-        let known=known.ok_or("File not observed in active DME; no reliable annotation context")?;
+        let known=observed_file(ctx,&requested)?;
         let file=ctx.files().get_id(&known).ok_or("Unknown source file ID")?;
-        let mut bytes=Vec::new();
-        std::fs::File::open(&requested).map_err(|e|e.to_string())?.take(4*1024*1024+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
-        if bytes.len()>4*1024*1024{return Err("Position source exceeds 4 MiB".into());}
+        let bytes=read_position_source(&requested)?;
         // Clone the diagnostics context so a branch parse cannot change the
         // shared semantic diagnostics. Existing file IDs remain identical.
         let branch_ctx=ctx.clone();
@@ -674,7 +811,13 @@ impl PositionIndex{
         // Never export partial contents of an oversized negative-cache entry.
         // Do not count this as a targeted lookup fallback: no scan is run.
         let mut result=match self.semantic_references.files.back().and_then(|(_,s)|s.as_ref()){
-            Some(shard)=>shard.export(offset,counts_offset,limit),
+            Some(shard)=>{
+                let mut result=shard.export(offset,counts_offset,limit);
+                if q["includeDependencies"].as_bool()==Some(true)&&offset==0&&counts_offset==0{
+                    result["dependencies"]=super::semantic_dependencies::references(ctx,tree,&key,shard.by_id.keys());
+                }
+                result
+            },
             None=>json!({"format":"dm-mcp-reference-shard","formatVersion":1,"symbolIdVersion":1,
                 "status":"oversized","complete":false,"semanticReuseAllowed":false,
                 "uses":export_page(std::iter::empty::<Value>(),0,offset,limit),

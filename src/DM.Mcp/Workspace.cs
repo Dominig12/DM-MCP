@@ -344,6 +344,8 @@ public sealed class Workspace : IDisposable
         finally { gate.Release(); }
     }
     internal async Task<JsonElement> ExportSnapshotDependencies(string executable,long expectedRevision,CancellationToken token,bool environment=false,string[]? shardFiles=null,
+        bool collectSemanticDependencies=false,
+        JsonElement? restoreShards=null,
         Func<JsonElement,CancellationToken,Task<bool>>? acceptWorker=null)
     {
         using var timeout=CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -360,17 +362,32 @@ public sealed class Workspace : IDisposable
             await fresh.Initialize(timeout.Token);
             var initMs=Stopwatch.GetElapsedTime(started).TotalMilliseconds;
             var parsedUtc=DateTime.UtcNow;
-            var response=await fresh.Query(new {method=environment?"semantic_environment":"pp_snapshot_edges"},timeout.Token);
+            var response=await fresh.Query(new {method=environment?"semantic_environment":"pp_snapshot_edges",compact=true},timeout.Token);
             if(response.TryGetProperty("error",out var error))throw new InvalidOperationException(error.GetString());
             var result=response.GetProperty("result");
             if(result.GetProperty("partial").GetBoolean()||CurrentRevision!=expectedRevision)
                 throw new InvalidOperationException("Cannot save baseline from partial or changed parse.");
             if(shardFiles is null)return result.Clone();
+            var dependencyParts=new List<JsonElement>();
+            double? dependencyMs=null;
+            if(collectSemanticDependencies)
+            {
+                var dependencyStarted=Stopwatch.GetTimestamp();
+                var dependencies=await fresh.Query(new {method="semantic_dependencies",path="/",files=shardFiles},timeout.Token);
+                dependencyMs=Stopwatch.GetElapsedTime(dependencyStarted).TotalMilliseconds;
+                if(dependencies.TryGetProperty("error",out var dependencyError))
+                {
+                    if(dependencyError.GetString()!="Unknown graph method")
+                        throw new InvalidOperationException(dependencyError.GetString());
+                }
+                else dependencyParts.Add(dependencies.GetProperty("result").Clone());
+            }
             // Export from the SAME fresh worker as the dependency observation,
             // inside the hash bracket. No second parse or resident graph.
+            var shardStarted=Stopwatch.GetTimestamp();
             var shards=new List<object>();long totalBytes=0;
             int retainedShards=0;
-            foreach(var file in shardFiles)
+            foreach(var file in restoreShards.HasValue?Array.Empty<string>():shardFiles)
             {
                 var uses=new List<JsonElement>();var counts=new List<JsonElement>();
                 int offset=0,countsOffset=0,usesTotal=-1,countsTotal=-1,pages=0;
@@ -379,13 +396,18 @@ public sealed class Workspace : IDisposable
                 {
                     if(++pages>256)throw new InvalidOperationException("Shard export page limit exceeded.");
                     var pageResponse=await fresh.Query(new {method="native_reference_shard",path=file,
-                        name=JsonSerializer.Serialize(new {countsOffset}),offset,limit=100},timeout.Token);
+                        name=JsonSerializer.Serialize(new {countsOffset}),offset,limit=100,
+                        includeDependencies=pages==1&&dependencyParts.Count>0},timeout.Token);
                     if(pageResponse.TryGetProperty("error",out var pageError))throw new InvalidOperationException(pageError.GetString());
                     var page=pageResponse.GetProperty("result");
                     if(page.GetProperty("status").GetString()!="exported"||page.GetProperty("partial").GetBoolean()||
                         page.GetProperty("accessScanTruncated").GetBoolean()||page.GetProperty("formatVersion").GetInt32()!=1)
                         throw new InvalidOperationException("Cannot capture an oversized, partial or access-truncated shard: "+file);
-                    if(pages==1)header=page.Clone();
+                    if(pages==1)
+                    {
+                        header=page.Clone();
+                        if(dependencyParts.Count>0)dependencyParts.Add(page.GetProperty("dependencies").Clone());
+                    }
                     retainedShards=page.GetProperty("semanticReferenceIndex").GetProperty("files").GetInt32();
                     var up=page.GetProperty("uses");var cp=page.GetProperty("candidateCounts");
                     if(pages==1){usesTotal=up.GetProperty("total").GetInt32();countsTotal=cp.GetProperty("total").GetInt32();}
@@ -424,11 +446,31 @@ public sealed class Workspace : IDisposable
             var combined=JsonSerializer.Deserialize<Dictionary<string,JsonElement>>(result.GetRawText())!;
             combined["capturedShards"]=JsonSerializer.SerializeToElement(shards);
             combined["retainedShards"]=JsonSerializer.SerializeToElement(retainedShards);
-            var observation=JsonSerializer.SerializeToElement(combined);
+            if(dependencyParts.Count>0)combined["semanticDependencyParts"]=JsonSerializer.SerializeToElement(dependencyParts);
+            combined["captureMetrics"]=JsonSerializer.SerializeToElement(new {
+                workerStartupAndParseMs=initMs,dependencyExportMs=dependencyMs,
+                shardExportMs=Stopwatch.GetElapsedTime(shardStarted).TotalMilliseconds,
+                workerPeakWorkingSetBytes=fresh.Sample()?.peakWorkingSetBytes,
+                shardBuilds=shards.Count,retainedShards,workerStarts=1});
             // The caller's final hash scan and exact row comparison run under
             // this gate. No query can observe the candidate worker beforehand.
-            if(acceptWorker is not null&&await acceptWorker(observation,timeout.Token))
+            if(acceptWorker is not null&&await acceptWorker(JsonSerializer.SerializeToElement(combined),timeout.Token))
             {
+                if(restoreShards.HasValue)
+                {
+                    var importStarted=Stopwatch.GetTimestamp();
+                    var restored=await fresh.Query(new {method="native_restore_reference_shards",
+                        files=shardFiles,shards=restoreShards.Value},timeout.Token);
+                    if(restored.TryGetProperty("error",out var restoreError))
+                        throw new InvalidOperationException(restoreError.GetString());
+                    retainedShards=restored.GetProperty("result").GetProperty("restoredShards").GetInt32();
+                    if(retainedShards!=shardFiles.Length)throw new InvalidOperationException("Incomplete reference shard restore.");
+                    combined["retainedShards"]=JsonSerializer.SerializeToElement(retainedShards);
+                    combined["captureMetrics"]=JsonSerializer.SerializeToElement(new {
+                        workerStartupAndParseMs=initMs,restoreMs=Stopwatch.GetElapsedTime(importStarted).TotalMilliseconds,
+                        workerPeakWorkingSetBytes=fresh.Sample()?.peakWorkingSetBytes,
+                        shardBuilds=0,retainedShards,workerStarts=1});
+                }
                 timeout.Token.ThrowIfCancellationRequested();
                 if(CurrentRevision!=expectedRevision||!fresh.IsAlive)
                     throw new InvalidOperationException("Workspace or worker changed before adoption.");
@@ -439,7 +481,7 @@ public sealed class Workspace : IDisposable
                 graphStarts++;
                 lastGraphInitMs=initMs;
             }
-            return observation;
+            return JsonSerializer.SerializeToElement(combined);
         }
         finally{fresh?.Dispose();gate.Release();}
     }

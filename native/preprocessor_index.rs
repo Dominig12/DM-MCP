@@ -4,7 +4,7 @@ use dreammaker as dm;
 use dm::annotation::{Annotation,AnnotationTree};
 use dm::preprocessor::DefineHistory;
 use serde_json::{Value,json};
-use std::collections::{BTreeMap,BTreeSet,VecDeque};
+use std::collections::{BTreeMap,BTreeSet,HashMap,VecDeque};
 use std::path::{Path,PathBuf};
 
 struct Definition {
@@ -41,6 +41,13 @@ pub(super) fn path_key(path:&Path)->String {
     let mut key=canonical.to_string_lossy().replace('\\',"/");
     if cfg!(windows) {key=key.trim_start_matches("//?/").to_ascii_lowercase();}
     key
+}
+fn edge_path_id<'a>(path: &'a str, ids: &mut HashMap<&'a str, usize>, paths: &mut Vec<&'a str>) -> usize {
+    *ids.entry(path).or_insert_with(|| {
+        let id = paths.len();
+        paths.push(path);
+        id
+    })
 }
 fn bounded_page<I,F>(items:I,total:usize,offset:usize,limit:usize,mut render:F)->Value
 where I:IntoIterator, F:FnMut(I::Item)->Value {
@@ -162,9 +169,22 @@ impl PreprocessorIndex {
                         if macros.len()>100_000{return Err("Snapshot macro edge limit exceeded".into());}
                     }
                 }
-                let result=json!({"includes":includes.into_iter().map(|((from,to),sites)|json!({"from":from,"to":to,"sites":sites})).collect::<Vec<_>>(),
-                    "macroUses":macros.into_iter().map(|((from,to),sites)|json!({"from":from,"to":to,"sites":sites})).collect::<Vec<_>>(),
-                    "unknownMacroLocations":unknown});
+                let result=if q["compact"].as_bool()==Some(true){
+                    // Intern paths across both edge lists. BlueMoon can
+                    // repeat the same absolute path tens of thousands of times.
+                    let mut paths=Vec::new();
+                    let mut ids=HashMap::new();
+                    let mut packed=|from,to,sites|[
+                        edge_path_id(from,&mut ids,&mut paths),edge_path_id(to,&mut ids,&mut paths),sites
+                    ];
+                    let include_rows=includes.iter().map(|(&(from,to),&sites)|packed(from,to,sites)).collect::<Vec<_>>();
+                    let macro_rows=macros.iter().map(|((from,to),&sites)|packed(from,to,sites)).collect::<Vec<_>>();
+                    json!({"dependencyPaths":paths,"includes":include_rows,"macroUses":macro_rows,"unknownMacroLocations":unknown})
+                }else{
+                    json!({"includes":includes.into_iter().map(|((from,to),sites)|json!({"from":from,"to":to,"sites":sites})).collect::<Vec<_>>(),
+                        "macroUses":macros.into_iter().map(|((from,to),sites)|json!({"from":from,"to":to,"sites":sites})).collect::<Vec<_>>(),
+                        "unknownMacroLocations":unknown})
+                };
                 if result.to_string().len()>8*1024*1024{return Err("Snapshot dependency export exceeds 8 MiB".into());}
                 result
             }

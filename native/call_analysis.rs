@@ -31,6 +31,29 @@ impl Site {
             "kind":self.kind,"resolution":self.resolution,"target":self.target.as_ref().map(Key::value),"receiverType":self.receiver_type})
     }
 }
+pub(super) fn dependency_sites(tree: &ObjectTree, proc: ProcRef<'_>,
+    index: &mut super::semantic_dependencies::Dependencies<'_>) {
+    let source = super::position_index::proc_id(&proc.ty().path, proc.name(), proc.index());
+    for site in sites(tree, proc) {
+        if !index.step() { break; }
+        let Some(target) = site.target else {
+            index.unresolved_call();
+            continue;
+        };
+        let Some(value) = tree.find(&target.owner).and_then(|ty| ty.get().procs.get(target.name.as_str()))
+            .and_then(|group| group.value.get(target.index)) else {
+            index.unresolved_call();
+            continue;
+        };
+        let kind = if site.resolution == "exact" { "call_exact" } else { "call_candidate" };
+        index.add(site.location, value.location, kind, Some(source.clone()),
+            super::position_index::proc_id(&target.owner, &target.name, target.index));
+        if let Some(receiver) = site.receiver_type.and_then(|path| tree.find(&path)) {
+            index.add(site.location, receiver.location, "call_receiver", Some(source.clone()),
+                super::position_index::type_id(&receiver.path));
+        }
+    }
+}
 // Access locations use the AST's term/operator positions. Navigation
 // reconciles them with the exact source token before reporting a mode.
 pub(super) type AccessSites=BTreeMap<(dm::Location,bool),&'static str>;

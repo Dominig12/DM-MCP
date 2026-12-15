@@ -1,11 +1,15 @@
-import json, os, queue, subprocess, sys, threading
+import json, os, queue, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 
 root = Path(sys.argv[1]).resolve()
-native_navigation = "--native-navigation" in sys.argv[3:]
+reference_cache = "--reference-cache" in sys.argv[3:]
+native_navigation = "--native-navigation" in sys.argv[3:] or reference_cache
 semantic_only = "--semantic-only" in sys.argv[3:] or native_navigation
 compile_only = "--compile-only" in sys.argv[3:]
 env = dict(os.environ, DM_MCP_ROOT=str(root), DM_MCP_DME="tgstation.dme", DM_MCP_ALLOW_BUILD="0" if semantic_only else "1")
+storage = tempfile.TemporaryDirectory(prefix="dm-mcp-bluemoon-cache-") if reference_cache else None
+if storage is not None:
+    env["DM_MCP_REFERENCE_CACHE_DIR"] = storage.name
 if native_navigation:
     env.update(DM_MCP_NAVIGATION_BACKEND="native",DM_MCP_SEMANTIC_RESIDENCY="single")
 else:
@@ -66,6 +70,19 @@ try:
         perf=call(45,"dm_get_performance",{})
         assert perf["processes"]["languageServer"] is None and perf["processes"]["semanticWorker"]["workingSetBytes"]>0,perf
         print("BlueMoon native navigation performance:",perf["startup"],perf["processes"],flush=True)
+        if reference_cache:
+            started=time.perf_counter()
+            captured=call(47,"dm_reference_cache_capture",dict(files=[source_file]))
+            print("BlueMoon reference capture:",
+                  {"rpcMs":(time.perf_counter()-started)*1000,**captured},flush=True)
+            started=time.perf_counter()
+            restored=call(48,"dm_reference_cache_validate",dict(expectedBundleId=captured["bundle"]["id"],restore=True))
+            print("BlueMoon reference restoration:",
+                  {"rpcMs":(time.perf_counter()-started)*1000,**restored},flush=True)
+            assert restored["persistedRowsImported"] and restored["metrics"]["shardBuilds"]==0,restored
+            page=call(49,"dm_export_reference_shard",dict(file=source_file,limit=1,expectedRevision=restored["revision"]))
+            assert page["cacheHit"] and page["semanticReferenceIndex"]["restoredFiles"]==1,page
+            assert page["uses"]["total"]==captured["bundle"]["shards"][0]["uses"],page
     if not compile_only and not native_navigation:
         found = call(4, "dm_search_symbols", dict(query="/datum/controller/subsystem", limit=10))
         assert found["total"] > 0, found
@@ -164,3 +181,5 @@ finally:
         except subprocess.TimeoutExpired:
             p.kill()
             p.wait(timeout=5)
+    if storage is not None:
+        storage.cleanup()

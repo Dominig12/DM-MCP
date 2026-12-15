@@ -4,6 +4,7 @@ $revision = 'a3889854c71b9a259a64092d8937fef60666e668'
 $Destination = [IO.Path]::GetFullPath($Destination)
 New-Item -ItemType Directory -Force $Destination | Out-Null
 $checkout = Join-Path ([IO.Path]::GetTempPath()) ('dm-tree-' + [guid]::NewGuid())
+$targetDirectory = if ($env:CARGO_TARGET_DIR) { [IO.Path]::GetFullPath($env:CARGO_TARGET_DIR) } else { Join-Path $checkout 'target' }
 function Assert-Native { if ($LASTEXITCODE -ne 0) { throw "Native build command failed ($LASTEXITCODE)" } }
 try {
     git init --quiet $checkout
@@ -50,18 +51,19 @@ try {
     Copy-Item (Join-Path $PSScriptRoot '../native/resource_index.rs') (Join-Path $examples 'resource_index.rs')
     Copy-Item (Join-Path $PSScriptRoot '../native/navigation.rs') (Join-Path $examples 'navigation.rs')
     Copy-Item (Join-Path $PSScriptRoot '../native/position_index.rs') (Join-Path $examples 'position_index.rs')
+    Copy-Item (Join-Path $PSScriptRoot '../native/semantic_dependencies.rs') (Join-Path $examples 'semantic_dependencies.rs')
     Push-Location $checkout
     try {
         rustup toolchain install 1.95.0 --profile minimal
         Assert-Native
-        cargo +1.95.0 build --locked --release -p dreamchecker --example dm_mcp_tree
+        cargo +1.95.0 build --locked --release --target-dir $targetDirectory -p dreamchecker --example dm_mcp_tree
         Assert-Native
-        cargo +1.95.0 build --locked --release -p dmm-tools-cli --example dm_mcp_resources
+        cargo +1.95.0 build --locked --release --target-dir $targetDirectory -p dmm-tools-cli --example dm_mcp_resources
         Assert-Native
     } finally { Pop-Location }
     $suffix = if ($IsWindows) { '.exe' } else { '' }
-    Copy-Item (Join-Path $checkout "target/release/examples/dm_mcp_tree$suffix") (Join-Path $Destination "dm-mcp-tree$suffix") -Force
-    Copy-Item (Join-Path $checkout "target/release/examples/dm_mcp_resources$suffix") (Join-Path $Destination "dm-mcp-resources$suffix") -Force
+    Copy-Item (Join-Path $targetDirectory "release/examples/dm_mcp_tree$suffix") (Join-Path $Destination "dm-mcp-tree$suffix") -Force
+    Copy-Item (Join-Path $targetDirectory "release/examples/dm_mcp_resources$suffix") (Join-Path $Destination "dm-mcp-resources$suffix") -Force
     Copy-Item (Join-Path $checkout 'LICENSE') (Join-Path $Destination 'SpacemanDMM-LICENSE.txt') -Force
     Copy-Item (Join-Path $PSScriptRoot '../native/README.md') (Join-Path $Destination 'dm-mcp-tree-SOURCE.md') -Force
     if ($IsLinux) { chmod +x (Join-Path $Destination "dm-mcp-tree$suffix") (Join-Path $Destination "dm-mcp-resources$suffix"); Assert-Native }

@@ -1,0 +1,54 @@
+# Incremental index benchmarks
+
+## Fixture procedure
+
+Build both revisions with the same .NET and Rust versions, using the worker and dependencies from each corresponding build. The baseline for this iteration is `f3c6c21be388654ea255d9c6ab924ab8cc80e8b9`.
+
+```powershell
+python tests/benchmark_incremental.py dist/app/dm-mcp.exe --baseline dist/baseline-sdk10/app/dm-mcp.exe --runs 3 --output dist/benchmark-incremental.json
+```
+
+The harness generates an isolated DME with two selected shards and a 600-procedure source file. Each sample measures a cold request, repeated reference queries and a separate warm host. Reference results are checked against clean rebuilds after changing a procedure body, a declaration, a macro, inheritance and 128 additional source files. It reports client RPC time, native worker startup and parse time, the available native dependency/shard phase times, process peak working set, cache bytes, reference batch hits, shard counts and worker starts. The 350 ms edit-settle delay occurs outside the reported query times. The baseline warm step rebuilds and compares rows. The new warm step requests persistent restoration.
+
+## Windows fixture results
+
+Medians of three paired runs on Windows 11 with an Intel Core i5-11400F, Python 3.12.9, .NET SDK 10.0.405 and Rust 1.95.0. Timings include MCP transport and host processing unless the row names a worker phase.
+
+| Metric | Baseline | This change |
+| --- | ---: | ---: |
+| Cold reference query | 190.4 ms | 177.1 ms |
+| Cold worker startup and parse | 62.1 ms | 60.3 ms |
+| Cold worker peak RSS | 14.11 MiB | 14.16 MiB |
+| Repeated reference query | 5.63 ms | 5.00 ms |
+| Bundle capture | 351.5 ms | 415.1 ms |
+| Bundle bytes | 526,636 | 666,308 |
+| Warm validation or restoration RPC | 379.6 ms | 237.3 ms |
+| First reference query after warm-up | 25.29 ms | 21.18 ms |
+| Shards rebuilt during warm-up | 2 | 0 |
+| Shards loaded from disk | 0 | 2 |
+| Worker shard hit fraction after the first warmed query | 93% | 100% |
+| Resident native worker starts by the first warmed query | 1 | 1 |
+
+Restoration used a median of 48.2 ms for worker startup and parse, then 17.7 ms for the restore request and its IPC inside the host’s workspace gate. Its worker peaked at 12.85 MiB. The new capture spent a median of 10.3 ms exporting dependency evidence and 147.5 ms exporting shard rows. The timing comparison characterizes this fixture and machine. The capture now collects additional dependency evidence and the bundle stores it.
+
+| Edit | Changed files | Baseline plan / reference RPC | This change plan / reference RPC |
+| --- | ---: | ---: | ---: |
+| Procedure body | 1 | 57.4 / 128.5 ms | 62.2 / 131.4 ms |
+| Declaration | 1 | 53.4 / 124.0 ms | 66.7 / 131.7 ms |
+| Macro | 1 | 56.6 / 129.7 ms | 62.4 / 143.5 ms |
+| Inheritance | 1 | 56.7 / 130.4 ms | 60.8 / 115.0 ms |
+| Bulk source changes | 130 | 172.0 / 148.7 ms | 179.2 / 121.1 ms |
+
+All edit results matched clean reference runs. Each DM edit caused one native worker replacement and two fresh shard builds in both versions. These edit measurements therefore characterize conservative invalidation, including the cost of loading the expanded dependency graph.
+
+## BlueMoon navigation procedure
+
+```powershell
+python tests/bluemoon.py C:/path/to/BlueMoon-Station dist/app/dm-mcp.exe --native-navigation
+```
+
+Use the revision pinned in [the BlueMoon workflow](.github/workflows/bluemoon.yml). This scenario checks native navigation, bounded pages, a repeated query, annotation loading and single-worker residency. Keep the fixture measurements and large-project navigation measurements distinct. A navigation run does not exercise persistent cache capture or restoration on BlueMoon.
+
+Use `--reference-cache` to add explicit capture and restoration on the subsystem source file. Run this variant on a clean source checkout so build output, package directories and links do not consume the workspace scan budget or make reference input coverage incomplete.
+
+On the pinned BlueMoon revision `5114c946b581d1d3e13f455f44e52dd680d65fc8`, the Windows reference-cache runs captured 265 uses and 151 candidate-count rows for `code/controllers/subsystem.dm`. Native navigation used one worker with a peak RSS of 936 MiB. The bundle was 11,234,016 bytes. Capture took 24.4–27.0 s and restoration took 22.8–28.2 s end to end. Within restoration, startup and parse took 11.5–16.2 s, and the restore request took 4.2–5.0 ms with zero shard builds. The restoration worker peaked at 963 MiB. A shard export after restoration hit the live cache and found the original count. The original verbose edge transport reached its existing 8 MiB limit on this project. The compact preprocessor path table allowed capture under the same limit.

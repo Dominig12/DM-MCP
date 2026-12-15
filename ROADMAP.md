@@ -1,0 +1,20 @@
+# DM-MCP roadmap
+
+The host runs on .NET 10. The primary semantic backend embeds pinned SpacemanDMM in a separate Rust worker. LSP remains available for comparison and DAP. DreamMaker and DreamDaemon are authoritative for compile and runtime behavior. The core stays independent of specific DM games.
+
+| Priority | Milestone | Acceptance criteria |
+| --- | --- | --- |
+| P0 | Baseline | Build and run all six MCP integration suites on Windows and Linux. Record the CI revision and distinguish fixture results from BlueMoon results. |
+| P0 | Semantic dependency index | Persist bounded directional evidence for active include and macro dependencies, inheritance, member ownership and overrides, and observed symbol and call resolution. Test changed providers across files, negative dependencies, incomplete coverage and old bundles. |
+| P0 | Fingerprints and invalidation | Version source, preprocessor, declaration, implementation, inheritance and resolution fingerprints. Compare pre-edit and post-edit dependency evidence. Require a conservative rebuild when affected files and symbols cannot be proven. Compare selective results with clean runs for the edit matrix in [BENCHMARKS.md](BENCHMARKS.md). |
+| P0 | Persistent restoration | Restore at least one derived index without rebuilding its rows. Check provenance, schema, bounds, coordinates, dependency equivalence and revision before atomic installation. Exercise corruption, concurrency, storage quotas, cancellation and source changes. Keep the fresh rebuild as a fallback. |
+| P0 | Incremental index performance | Record cold/warm startup, repeated queries and targeted edits on small fixtures and a pinned BlueMoon checkout. Report phase times, RSS, cache bytes, hits, rebuilt/retained shards and worker restarts. Demonstrate equivalent output and measurable saved work before enabling automatic reuse. |
+| P0 | Semantic core | Use the same versioned symbol IDs and revision semantics across navigation, graphs, diagnostics and refactoring. Test exact, candidate and unknown coverage for project references, pagination, shadowing and macros. |
+| P0 | Refactoring | Return reviewable symbol-aware edits with old text, file SHA-256, range, replacement, confidence and reason. Cover rename, conflicts and impact before signature changes or type moves. Verify preconditions before any separately authorized application. |
+| P0 | Build and test | Provide a bounded validation report over changed paths, dependencies, diagnostics, optional DreamMaker compilation and configured runtime tests. Exercise timeouts, permission gates and revision drift. Put project-specific behavior behind adapters. |
+| P1 | Static analysis | Model unsupported control flow explicitly, then extend CFG, SSA and interprocedural summaries with bounded fixed points. Test switch, exceptions, jumps, recursion, type refinement and conservative side effects against fixtures. |
+| P1 | Runtime intelligence | Tie build artifacts, runtime incidents, DAP frames and profile samples to source revisions and symbol IDs. Demonstrate lifecycle ownership and distinguish observed runtime evidence from static candidates. |
+| P1 | Resources | Join DMM/TGM, DMI, DMF and DME to semantic identity. Check overrides, resource use and icon states, map differences and rename impact with explicit uncertainty. |
+| P1 | Agent experience and 1.0 | Verify bounded pages, structured failures, tool-group behavior, high-level workflows and accurate documentation. Require passing Windows/Linux and pinned BlueMoon integration runs, along with documented resource limits and limitations. |
+
+[Development progress](DEVELOPMENT_PROGRESS.md) records verification by stage.

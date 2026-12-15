@@ -1,4 +1,4 @@
-import json, os, queue, subprocess, sys, tempfile, threading, time
+import hashlib, json, os, queue, re, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 exe=str(Path(sys.argv[1]).resolve())
 with tempfile.TemporaryDirectory() as temp:
@@ -55,7 +55,8 @@ with tempfile.TemporaryDirectory() as temp:
         bundle=h.call("dm_reference_cache_capture",files=["nested.dm"])["bundle"]
         assert bundle["fingerprint"]==fingerprint["fingerprint"] and not bundle["semanticReuseAllowed"],bundle
         assert bundle["shards"][0]["file"]=="nested.dm" and bundle["shards"][0]["uses"]>=1,bundle
-        assert bundle["schema"]==2 and bundle["hasDependencyManifest"],bundle
+        assert bundle["schema"]==3 and bundle["hasDependencyManifest"],bundle
+        assert len(bundle["semanticDependencyFingerprint"])==64,bundle
         plan=h.call("dm_reference_cache_plan",expectedBundleId=bundle["id"])
         assert plan["status"]=="planned" and plan["changedFiles"]["total"]==0 and not plan["semanticReuseAllowed"],plan
         assert plan["shards"][0]["status"] in ("unchanged_candidate","revalidation_required"),plan
@@ -78,6 +79,35 @@ with tempfile.TemporaryDirectory() as temp:
         assert refs["total"]==1 and refs["annotationFreeFiles"]==1 and refs["referenceScanAnnotationLoads"]==0,refs
         assert h.call("dm_index_status")["graphStarts"]==1
         h.deny("dm_reference_cache_validate",expectedBundleId="wrong")
+    with Host() as h:
+        restored=h.call("dm_reference_cache_validate",expectedBundleId=bundle["id"],restore=True)
+        assert restored["status"]=="restored" and restored["persistedRowsImported"],restored
+        assert restored["retainedShards"]==1 and restored["metrics"]["shardBuilds"]==0,restored
+        restored_refs=h.call("dm_find_references",file="nested.dm",line=4,column=17)
+        assert restored_refs["items"]==refs["items"] and restored_refs["symbol"]==refs["symbol"],restored_refs
+        assert restored_refs["semanticReferenceIndex"]["restoredFiles"]==1,restored_refs
+        assert restored_refs["semanticReferenceIndex"]["builds"]==0 and restored_refs["referenceScanAnnotationLoads"]==0,restored_refs
+        assert h.call("dm_index_status")["graphStarts"]==1
+    with Host() as h:
+        # Preserve the JSON encoding and refresh both digests. The invalid
+        # source coordinate must still fail the native restore validator.
+        original_path=next(cache.glob("dm-mcp-references-*.json"))
+        raw=original_path.read_bytes()
+        payload=raw.split(b',"payload":',1)[1][:-1]
+        start=payload.index(b'"shards":[')+len(b'"shards":[')
+        end=start+json.JSONDecoder().raw_decode(payload[start:].decode("ascii"))[1]
+        shard=payload[start:end]
+        corrupt=re.sub(rb'("start":\{"column":\d+,"line":)\d+',rb'\g<1>99999999',shard,count=1)
+        assert corrupt!=shard
+        tampered=(payload[:start]+corrupt+payload[end:]).replace(
+            hashlib.sha256(shard).hexdigest().encode(),hashlib.sha256(corrupt).hexdigest().encode())
+        tampered_id=hashlib.sha256(tampered).hexdigest()
+        original_path.write_bytes(b'{"sha256":"'+tampered_id.encode()+b'","payload":'+tampered+b"}")
+        try:
+            h.deny("dm_reference_cache_validate",expectedBundleId=tampered_id,restore=True)
+            assert h.call("dm_index_status")["graphStarts"]==0
+        finally:
+            original_path.write_bytes(raw)
     old=root/"macros.dm";before=old.stat()
     old.write_text(old.read_text(encoding="utf-8").replace("VALUE 1","VALUE 2"),encoding="utf-8")
     os.utime(old,ns=(before.st_atime_ns,before.st_mtime_ns))
@@ -108,6 +138,8 @@ with tempfile.TemporaryDirectory() as temp:
         time.sleep(.3)
         rejected=h.call("dm_reference_cache_validate",expectedBundleId=bundle["id"])
         assert rejected["status"]=="fingerprint_mismatch" and not rejected["workerAdopted"],rejected
+        rejected_restore=h.call("dm_reference_cache_validate",expectedBundleId=bundle["id"],restore=True)
+        assert rejected_restore["status"]=="fingerprint_mismatch" and not rejected_restore["persistedRowsImported"],rejected_restore
         assert h.call("dm_index_status")["graphStarts"]==0
         changed_fingerprint=h.call("dm_get_semantic_fingerprint",expectedFingerprint=fingerprint["fingerprint"])
         assert "error" in changed_fingerprint and changed_fingerprint["fingerprint"]!=fingerprint["fingerprint"],changed_fingerprint
@@ -115,7 +147,15 @@ with tempfile.TemporaryDirectory() as temp:
         assert new["id"]!=saved["id"],new
         h.deny("dm_snapshot_compare",expectedSnapshot=saved["id"])
         assert h.call("dm_snapshot_compare")["files"]["total"]==0
+        old_path=next(cache.glob("dm-mcp-references-*.json"))
+        abandoned=cache/(old_path.name+"."+("a"*32)+".tmp")
+        recent=cache/(old_path.name+"."+("b"*32)+".tmp")
+        abandoned.write_bytes(b"old")
+        recent.write_bytes(b"recent")
+        two_days_ago=time.time()-2*86400
+        os.utime(abandoned,(two_days_ago,two_days_ago))
         replacement=h.call("dm_reference_cache_capture",files=["nested.dm"],expectedBundleId=bundle["id"])["bundle"]
+        assert not abandoned.exists() and recent.read_bytes()==b"recent"
         assert replacement["fingerprint"]!=bundle["fingerprint"] and replacement["id"]!=bundle["id"],replacement
         # A newly added unrelated file has no historical edge. It is still
         # not safe to reuse the existing shard without semantic validation.
@@ -130,4 +170,97 @@ with tempfile.TemporaryDirectory() as temp:
         stored.write_text(json.dumps(tampered),encoding="utf-8")
         h.deny("dm_reference_cache_info")
         h.deny("dm_reference_cache_validate",expectedBundleId=replacement["id"])
-    print("Persistent snapshot cross-process content and dependency checks passed",flush=True)
+
+    # Independent provider, inheritance and call paths. Only selected files
+    # contribute resolved reference/call edges, including negative evidence.
+    graph_cache=Path(temp)/"graph-cache";graph_cache.mkdir()
+    env["DM_MCP_REFERENCE_CACHE_DIR"]=str(graph_cache)
+    graph_files=("base","middle","leaf","grandchild","global","unrelated")
+    (root/"probe.dme").write_text("".join(f'#include "{name}.dm"\n' for name in graph_files)+
+                                 '#include "included.dmm"\n',encoding="utf-8")
+    (root/"included.dmm").write_bytes(b"initial included map")
+    (root/"unobserved.dmm").write_bytes(b"initial unobserved map")
+    (root/"base.dm").write_text(
+        "/datum/planner_base\n    var/marker = 1\n    proc/sample()\n        return marker\n",encoding="utf-8")
+    (root/"middle.dm").write_text(
+        "/datum/planner_middle\n    parent_type = /datum/planner_base\n    marker = 2\n    sample()\n        return ..()\n",
+        encoding="utf-8")
+    (root/"leaf.dm").write_text(
+        "/datum/planner_leaf\n    parent_type = /datum/planner_middle\n    proc/read(datum/planner_base/peer)\n"
+        "        var/type_path = /datum/planner_base\n        call(src, \"dynamic\")()\n"
+        "        return marker + peer.sample() + planner_global()\n",encoding="utf-8")
+    (root/"global.dm").write_text("/proc/planner_global()\n    return 3\n",encoding="utf-8")
+    (root/"grandchild.dm").write_text("/datum/planner_grandchild\n    parent_type = /datum/planner_leaf\n",encoding="utf-8")
+    (root/"unrelated.dm").write_text("/datum/planner_unrelated\n",encoding="utf-8")
+    with Host() as h:
+        graph_bundle=h.call("dm_reference_cache_capture",files=["leaf.dm","unrelated.dm","grandchild.dm"])["bundle"]
+        args=dict(expectedBundleId=graph_bundle["id"])
+        providers=h.call("dm_reference_cache_plan",**args,dependencyFile="leaf.dm",limit=100)
+        assert providers["semanticDependencies"]["unresolvedCalls"]>=1,providers
+        edges=providers["dependencyEdges"]["items"]
+        kinds={edge["kind"] for edge in edges}
+        assert {"inheritance","resolved_reference","call_candidate","call_exact"}<=kinds,edges
+        identity=next(edge["providerSymbol"] for edge in edges if edge["kind"]=="call_exact")
+        reverse=h.call("dm_reference_cache_plan",**args,dependencySymbolId=identity,dependencyDirection="dependents")
+        assert any(edge["dependent"]=="leaf.dm" and edge["kind"]=="call_exact" for edge in reverse["dependencyEdges"]["items"]),reverse
+        middle=h.call("dm_reference_cache_plan",**args,dependencyFile="middle.dm",limit=100)["dependencyEdges"]["items"]
+        assert {"field_override","procedure_override"}<={edge["kind"] for edge in middle},middle
+        base=h.call("dm_reference_cache_plan",**args,dependencyFile="base.dm",limit=100)["dependencyEdges"]["items"]
+        assert any(edge["provider"]=="middle.dm" and edge["kind"]=="dispatch_override_candidate" for edge in base),base
+        first=h.call("dm_reference_cache_plan",**args,dependencyFile="leaf.dm",limit=1)
+        second=h.call("dm_reference_cache_plan",**args,dependencyFile="leaf.dm",limit=1,
+                      dependencyOffset=first["dependencyEdges"]["nextOffset"],expectedSourceFingerprint=first["sourceFingerprint"])
+        assert first["dependencyEdges"]["items"]+second["dependencyEdges"]["items"]==edges[:2],second
+        h.deny("dm_reference_cache_plan",**args,dependencyFile="../leaf.dm")
+        h.deny("dm_reference_cache_plan",**args,dependencyFile="leaf.dm",dependencySymbolId=identity)
+
+        (root/"unobserved.dmm").write_bytes(b"changed unobserved map")
+        time.sleep(.3)
+        map_restore=h.call("dm_reference_cache_validate",**args,restore=True)
+        assert map_restore["persistedRowsImported"] and map_restore["retainedShards"]==3,map_restore
+        assert not map_restore["wholeWorkspaceFingerprintMatches"],map_restore
+        (root/"included.dmm").write_bytes(b"changed included map")
+        time.sleep(.3)
+        included=h.call("dm_reference_cache_validate",**args,restore=True)
+        assert included["status"]=="fingerprint_mismatch" and not included["workerAdopted"],included
+        (root/"included.dmm").write_bytes(b"initial included map")
+        (root/"unobserved.dmm").write_bytes(b"initial unobserved map")
+
+        # A changed provider must invalidate a byte-identical consumer. A
+        # file outside observed edges can still acquire a new binding.
+        started_workers=h.call("dm_index_status")["graphStarts"]
+        (root/"global.dm").write_text("/proc/planner_global()\n    return 4\n",encoding="utf-8")
+        time.sleep(.3)
+        edited=h.call("dm_reference_cache_plan",**args)
+        shard_by_file={shard["file"]:shard for shard in edited["shards"]}
+        leaf,unrelated=shard_by_file["leaf.dm"],shard_by_file["unrelated.dm"]
+        assert leaf["status"]=="rebuild_required" and leaf["previousSha256"]==leaf["currentSha256"],edited
+        assert leaf["historicalWitness"]["via"]["kind"]=="call_exact",edited
+        assert shard_by_file["grandchild.dm"]["historicalWitness"]["distance"]==2,edited
+        assert shard_by_file["grandchild.dm"]["historicalWitness"]["changedProvider"]=="global.dm",edited
+        assert unrelated["status"]=="revalidation_required" and edited["nextSemanticAction"]=="full_reparse",edited
+        (root/"middle.dm").write_text("/datum/planner_middle\n    parent_type = /datum\n    var/marker = 2\n",encoding="utf-8")
+        time.sleep(.3)
+        edited=h.call("dm_reference_cache_plan",**args)
+        leaf=next(shard for shard in edited["shards"] if shard["file"]=="leaf.dm")
+        assert leaf["status"]=="rebuild_required" and h.call("dm_index_status")["graphStarts"]==started_workers,edited
+
+        # Changing a schema-valid graph while recomputing the envelope
+        # checksum must still fail the independent dependency fingerprint.
+        graph_path=next(graph_cache.glob("dm-mcp-references-*.json"))
+        raw=graph_path.read_bytes()
+        payload=raw.split(b',"payload":',1)[1][:-1]
+        changed_payload=payload.replace(b'"kind":"call_exact"',b'"kind":"call_candidate"',1)
+        assert changed_payload!=payload
+        def rewrap(payload):
+            bundle_id=hashlib.sha256(payload).hexdigest()
+            graph_path.write_bytes(b'{"sha256":"'+bundle_id.encode()+b'","payload":'+payload+b"}")
+            return bundle_id
+        changed_id=rewrap(changed_payload)
+        assert h.call("dm_reference_cache_info")["bundle"]["id"]==changed_id
+        h.deny("dm_reference_cache_plan",expectedBundleId=changed_id)
+        legacy_id=rewrap(payload.replace(b'"schema":3',b'"schema":2',1))
+        legacy=h.call("dm_reference_cache_plan",expectedBundleId=legacy_id)
+        assert legacy["semanticDependencies"] is None and legacy["status"]=="planned",legacy
+        assert h.call("dm_reference_cache_validate",expectedBundleId=legacy_id,restore=True)["status"]=="recapture_required"
+    print("Persistent snapshot, semantic dependency and cross-process invalidation checks passed",flush=True)

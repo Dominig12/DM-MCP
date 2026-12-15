@@ -257,13 +257,16 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> ReferenceCacheInfo(CancellationToken cancellationToken=default)
         =>workspace.ShardStore.Info(cancellationToken);
 
-    [McpServerTool(Name = "dm_reference_cache_plan"), Description("Plan conservative file-level invalidation of a version 2 saved reference bundle using current SHA-256 source manifest and historical include/macro edges. No parse, disk writes, index mutation or reuse authorization. Pass exact bundle ID and expectedSourceFingerprint when paging changed files.")]
-    public Task<string> ReferenceCachePlan(string expectedBundleId,string? expectedSourceFingerprint=null,int offset=0,int limit=30,CancellationToken cancellationToken=default)
-        =>workspace.ShardStore.PlanInvalidation(expectedBundleId,expectedSourceFingerprint,offset,limit,cancellationToken);
+    [McpServerTool(Name = "dm_reference_cache_plan"), Description("Plan file-level invalidation from the current source hashes and saved dependency evidence. Select a historical workspace-relative file or SymbolId to page direct providers or dependents. Pass the exact bundle ID and expectedSourceFingerprint when paging changed files. Reports conservative actions without mutating the live index.")]
+    public Task<string> ReferenceCachePlan(string expectedBundleId,string? expectedSourceFingerprint=null,
+        int offset=0,int limit=30,string? dependencyFile=null,string? dependencySymbolId=null,
+        string dependencyDirection="providers",int dependencyOffset=0,CancellationToken cancellationToken=default)
+        =>workspace.ShardStore.PlanInvalidation(expectedBundleId,expectedSourceFingerprint,offset,limit,
+            dependencyFile,dependencySymbolId,dependencyDirection,dependencyOffset,cancellationToken);
 
-    [McpServerTool(Name = "dm_reference_cache_validate"), Description("Validate a saved reference bundle against a fresh semantic parse and exact shard row comparison, then retain the verified newly built worker if all selected shards fit. Requires exact bundle ID. Never imports persisted rows; no cold-start speedup.")]
-    public Task<string> ReferenceCacheValidate(string expectedBundleId,CancellationToken cancellationToken=default)
-        =>workspace.ShardStore.ValidateAndWarm(expectedBundleId,cancellationToken);
+    [McpServerTool(Name = "dm_reference_cache_validate"), Description("Validate a bundle against a fresh DME parse. By default, compare freshly rebuilt rows. Pass restore=true to restore bounded rows from an operator-controlled version 3 cache when reference inputs and restore coverage checks match. Requires the exact bundle ID.")]
+    public Task<string> ReferenceCacheValidate(string expectedBundleId,bool restore=false,CancellationToken cancellationToken=default)
+        =>workspace.ShardStore.ValidateAndWarm(expectedBundleId,restore,cancellationToken);
 
     [McpServerTool(Name = "dm_reference_cache_capture"), Description("Explicitly capture up to eight active DM files from the same fresh semantic parse used for a source/dependency fingerprint, and atomically save a bounded bundle. Supply expectedBundleId to replace an existing bundle. Requires external DM_MCP_REFERENCE_CACHE_DIR. Never restores semantic data.")]
     public Task<string> ReferenceCacheCapture(string[] files,string? expectedBundleId=null,CancellationToken cancellationToken=default)

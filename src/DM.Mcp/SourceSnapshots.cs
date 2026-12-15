@@ -121,18 +121,55 @@ internal sealed class SourceSnapshots(Workspace workspace)
         }
         finally{control.Release();}
     }
-    private Edge[] ReadEdges(JsonElement data,string key,ref int external)
+    private (Edge[] includes,Edge[] macros,int external) ReadEdges(JsonElement data,CancellationToken token)
     {
-        var list=new List<Edge>();
-        foreach(var v in data.GetProperty(key).EnumerateArray())
+        string? Local(string? path)=>path is not null&&Path.IsPathFullyQualified(path)&&Inside(workspace.Root,path)?Relative(path):null;
+        string?[]? paths=null;
+        if(data.TryGetProperty("dependencyPaths",out var pathTable))
         {
-            var from=v.GetProperty("from").GetString()!;
-            var to=v.GetProperty("to").GetString()!;
-            if(!Path.IsPathFullyQualified(from)||!Path.IsPathFullyQualified(to)||!Inside(workspace.Root,from)||!Inside(workspace.Root,to))
-            {external++;continue;}
-            list.Add(new(Relative(from),Relative(to),v.GetProperty("sites").GetInt32()));
+            int pathCount=pathTable.GetArrayLength();
+            if(pathCount>200_000)throw new InvalidOperationException("Dependency export exceeds path limit.");
+            paths=new string?[pathCount];
+            for(int i=0;i<paths.Length;i++)
+            {
+                token.ThrowIfCancellationRequested();
+                paths[i]=Local(pathTable[i].GetString());
+            }
         }
-        return list.ToArray();
+        int external=0;
+        Edge[] Read(string key)
+        {
+            var rows=data.GetProperty(key);
+            if(rows.GetArrayLength()>100_000)throw new InvalidOperationException("Dependency export exceeds edge limit.");
+            var list=new List<Edge>(rows.GetArrayLength());
+            foreach(var row in rows.EnumerateArray())
+            {
+                token.ThrowIfCancellationRequested();
+                string? from,to;
+                int sites;
+                if(paths is null)
+                {
+                    from=Local(row.GetProperty("from").GetString());
+                    to=Local(row.GetProperty("to").GetString());
+                    sites=row.GetProperty("sites").GetInt32();
+                }
+                else
+                {
+                    if(row.GetArrayLength()!=3)throw new InvalidOperationException("Invalid compact dependency row.");
+                    int source=row[0].GetInt32(),target=row[1].GetInt32();
+                    if((uint)source>=(uint)paths.Length||(uint)target>=(uint)paths.Length)
+                        throw new InvalidOperationException("Invalid dependency path index.");
+                    from=paths[source];
+                    to=paths[target];
+                    sites=row[2].GetInt32();
+                }
+                if(sites<=0)throw new InvalidOperationException("Invalid dependency site count.");
+                if(from is null||to is null)external++;
+                else list.Add(new(from,to,sites));
+            }
+            return list.ToArray();
+        }
+        return(Read("includes"),Read("macroUses"),external);
     }
     internal async Task<string> Capture(string? expectedSnapshot,CancellationToken token)
     {
@@ -150,8 +187,7 @@ internal sealed class SourceSnapshots(Workspace workspace)
             if(Fingerprint(before.files)!=fingerprint||workspace.CurrentRevision!=revision||
                 analyzerHash!=await HashFile(analyzer,token))
                 throw new InvalidOperationException("Sources or analyzer changed during capture; retry.");
-            int external=0;
-            var includes=ReadEdges(result,"includes",ref external);var macros=ReadEdges(result,"macroUses",ref external);
+            var (includes,macros,external)=ReadEdges(result,token);
             var snapshot=new Snapshot(Schema,Path.TrimEndingDirectorySeparator(workspace.Root),dme,analyzerHash,
                 typeof(Workspace).Assembly.GetName().Version?.ToString()??"unknown",DateTimeOffset.UtcNow,
                 fingerprint,after.files,includes,macros,external,result.GetProperty("unknownMacroLocations").GetInt32(),after.skippedLinks,after.skippedVcs);
@@ -184,7 +220,8 @@ internal sealed class SourceSnapshots(Workspace workspace)
     }
     // A conservative, read-only environment observation. Fresh parse
     // between two byte-hash scans; never authorizes semantic cache reuse.
-    internal async Task<string> SemanticFingerprint(string? expectedFingerprint,int offset,int limit,CancellationToken token,string[]? shardFiles=null,JsonElement? expectedShards=null)
+    internal async Task<string> SemanticFingerprint(string? expectedFingerprint,int offset,int limit,CancellationToken token,
+        string[]? shardFiles=null,JsonElement? expectedShards=null,JsonElement? restoreShards=null,string? expectedReferenceFingerprint=null)
     {
         await control.WaitAsync(token);
         try
@@ -207,6 +244,7 @@ internal sealed class SourceSnapshots(Workspace workspace)
                 throw new InvalidOperationException("Sources or analyzer changed during semantic fingerprint; retry.");
             var inventory=after.files.ToDictionary(e=>e.file,Paths);
             var observed=new List<object>();
+            var observedPaths=new HashSet<string>(Paths);
             int untracked=0,external=0,tracked=0;
             foreach(var row in graph.GetProperty("observedFiles").EnumerateArray())
             {
@@ -225,44 +263,79 @@ internal sealed class SourceSnapshots(Workspace workspace)
                     continue;
                 }
                 tracked++;
+                observedPaths.Add(entry.file);
                 observed.Add(new {file=entry.file,status="hashed",sha256=(string?)entry.sha256});
             }
-            int externalEdges=0;
-            var includes=ReadEdges(graph,"includes",ref externalEdges);
-            var macros=ReadEdges(graph,"macroUses",ref externalEdges);
+            var (includes,macros,externalEdges)=ReadEdges(graph,checkToken);
             var unresolved=graph.GetProperty("unresolvedObservedFiles").GetInt32();
             var unknownMacros=graph.GetProperty("unknownMacroLocations").GetInt32();
             var directoryEntries=graph.GetProperty("observedDirectoryEntries").GetInt32();
             // The whole workspace manifest deliberately includes inactive
             // candidate files and configuration. Do not equate equal file
             // hashes or observed edges with a verified semantic snapshot.
-            var dependencyFingerprint=Hash(JsonSerializer.SerializeToUtf8Bytes(new {
+            var dependencyInput=new {
                 includes=graph.GetProperty("includes"),macroUses=graph.GetProperty("macroUses"),
-                unknownMacros,observedFiles=graph.GetProperty("observedFiles"),unresolved,directoryEntries}));
+                unknownMacros,observedFiles=graph.GetProperty("observedFiles"),unresolved,directoryEntries};
+            var dependencyFingerprint=graph.TryGetProperty("dependencyPaths",out var dependencyPaths)?
+                SemanticDependencyIndex.Fingerprint(new {version=2,dependencyPaths,dependencyInput}):
+                SemanticDependencyIndex.Fingerprint(dependencyInput);
+            var platform=System.Runtime.InteropServices.RuntimeInformation.OSDescription;
+            var architecture=System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture.ToString();
             var fingerprint=Hash(JsonSerializer.SerializeToUtf8Bytes(new {
                 schema=1,root=Path.TrimEndingDirectorySeparator(workspace.Root),dme,analyzerHash,
-                platform=System.Runtime.InteropServices.RuntimeInformation.OSDescription,
-                architecture=System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture.ToString(),
+                platform,architecture,
                 sourceFingerprint,dependencyFingerprint,after.skippedLinks,after.skippedVcs}));
-            if(expectedFingerprint is not null&&!string.Equals(expectedFingerprint,fingerprint,StringComparison.Ordinal))
+            bool allObservedHashed=external==0&&untracked==0&&unresolved==0;
+            bool closedInputs=allObservedHashed&&after.skippedLinks==0&&externalEdges==0;
+            string? referenceEnvironmentFingerprint=null;
+            var dmeDirectory=Path.TrimEndingDirectorySeparator(Path.GetDirectoryName(workspace.Dme())!);
+            // Pinned configure_from_dme may register its parent during DME
+            // discovery. The selected DME always overrides that discovery.
+            if(closedInputs&&unknownMacros==0&&graph.TryGetProperty("observedDirectories",out var directories)&&
+                directoryEntries<=1&&directories.EnumerateArray().All(
+                    dir=>Paths.Equals(dir.GetString()?.Replace('/',Path.DirectorySeparatorChar),dmeDirectory)))
+            {
+                foreach(var edge in includes.Concat(macros))
+                {
+                    observedPaths.Add(edge.from);
+                    observedPaths.Add(edge.to);
+                }
+                // Map bytes outside both the input inventory and active
+                // directive edges cannot affect Spaceman's DM reference
+                // analysis. Keep their paths so additions/removals are stale.
+                var referenceFiles=after.files.Select(entry=>
+                    Path.GetExtension(entry.file).Equals(".dmm",StringComparison.OrdinalIgnoreCase)&&!observedPaths.Contains(entry.file)?
+                        new Entry(entry.file,0,""):entry).ToArray();
+                referenceEnvironmentFingerprint=Hash(JsonSerializer.SerializeToUtf8Bytes(new {
+                    schema=1,root=Path.TrimEndingDirectorySeparator(workspace.Root),dme,analyzerHash,platform,architecture,
+                    sources=Fingerprint(referenceFiles),dependencyFingerprint,directories,after.skippedVcs}));
+            }
+            bool restorable=restoreShards.HasValue&&referenceEnvironmentFingerprint is not null&&
+                referenceEnvironmentFingerprint==expectedReferenceFingerprint;
+            bool fingerprintMismatch=expectedFingerprint is not null&&expectedFingerprint!=fingerprint;
+            if(fingerprintMismatch&&!restorable)
                 return JsonSerializer.Serialize(new {error="Semantic fingerprint changed; restart pagination.",fingerprint,revision});
             if(workspace.CurrentRevision!=revision)throw new InvalidOperationException("Workspace changed during fingerprint.");
-            bool allObservedHashed=external==0&&untracked==0&&unresolved==0;
             bool? rowsMatch=expectedShards.HasValue?JsonElement.DeepEquals(expectedShards.Value,graph.GetProperty("capturedShards")):null;
             int retained=shardFiles is null?0:graph.GetProperty("retainedShards").GetInt32();
-            bool canAdopt=rowsMatch==true&&allObservedHashed&&after.skippedLinks==0&&externalEdges==0&&
-                retained==shardFiles!.Length;
+            bool canAdopt=restoreShards.HasValue?restorable:closedInputs&&rowsMatch==true&&retained==shardFiles!.Length;
+            var semantic=graph.TryGetProperty("semanticDependencyParts",out var parts)?
+                SemanticDependencyIndex.Capture(parts,workspace.Root,inventory,checkToken):null;
+            var semanticDependencyFingerprint=semantic is null?null:SemanticDependencyIndex.Fingerprint(semantic);
             return JsonSerializer.Serialize(new {schema=1,fingerprint,revision,dme,analyzerSha256=analyzerHash,
                 sourceFingerprint,dependencyFingerprint,sourceFiles=after.files.Length,sourceBytes=after.bytes,
                 observedFiles=Page(observed.ToArray(),offset,limit),trackedObservedFiles=tracked,externalObservedFiles=external,
                 untrackedObservedFiles=untracked,unresolvedObservedFiles=unresolved,externalEdges,unknownMacroLocations=unknownMacros,
                 includeEdges=includes.Length,macroEdges=macros.Length,after.skippedLinks,after.skippedVcs,
                 allObservedFilesHashed=allObservedHashed,
+                referenceEnvironmentFingerprint,referenceInputsMatch=restorable,wholeWorkspaceFingerprintMatches=!fingerprintMismatch,
                 bundleRowsMatch=rowsMatch,retainedShards=retained,canAdoptVerifiedWorker=canAdopt,
                 observedDirectoryEntries=directoryEntries,
                 capturedShards=shardFiles is null?(JsonElement?)null:graph.GetProperty("capturedShards"),
+                captureMetrics=shardFiles is null?(JsonElement?)null:graph.GetProperty("captureMetrics"),
                 captureManifest=shardFiles is null?null:new {files=after.files,includes,macroUses=macros,
-                    externalEdges,unknownMacroLocations=unknownMacros,after.skippedLinks,after.skippedVcs},
+                    externalEdges,unknownMacroLocations=unknownMacros,after.skippedLinks,after.skippedVcs,
+                    semantic,semanticDependencyFingerprint},
                 semanticReuseAllowed=false,elapsedMs=Stopwatch.GetElapsedTime(started).TotalMilliseconds,
                 coverage="Fresh parse between two bounded workspace source/config SHA-256 scans. Observed file inventory and include/macro edges participate in the fingerprint. External/untracked files are not hashed; parser observations may omit other inputs. This is not a transactional snapshot or permission to reuse resolved semantic shards. Each page performs a fresh observation."});
             }
@@ -274,7 +347,15 @@ internal sealed class SourceSnapshots(Workspace workspace)
                 return doc.RootElement.TryGetProperty("canAdoptVerifiedWorker",out var allowed)&&allowed.GetBoolean();
             }
             var graph=await workspace.ExportSnapshotDependencies(analyzer,revision,token,environment:true,shardFiles:shardFiles,
-                acceptWorker:expectedShards.HasValue?Accept:null);
+                collectSemanticDependencies:shardFiles is not null&&!expectedShards.HasValue&&!restoreShards.HasValue,
+                restoreShards:restoreShards,acceptWorker:expectedShards.HasValue||restoreShards.HasValue?Accept:null);
+            if(restoreShards.HasValue&&verifiedObservation is not null)
+            {
+                var result=JsonSerializer.Deserialize<Dictionary<string,JsonElement>>(verifiedObservation)!;
+                result["retainedShards"]=graph.GetProperty("retainedShards");
+                result["captureMetrics"]=graph.GetProperty("captureMetrics");
+                return JsonSerializer.Serialize(result);
+            }
             return verifiedObservation??await Finish(graph,token);
         }
         finally{control.Release();}
