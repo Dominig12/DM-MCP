@@ -15,6 +15,8 @@ struct FileAnnotations {
     annotations:AnnotationTree,
     key:PathBuf,
     errors:usize,
+    source:Vec<u8>,
+    line_starts:Vec<usize>,
 }
 #[derive(Default)]
 pub(super) struct PositionIndex {cached:Option<FileAnnotations>}
@@ -87,6 +89,29 @@ fn enrich_hover(tree:&ObjectTree,v:&mut Value){
         _=>{}
     }
 }
+// Scoped annotations do not encode dot versus dynamic colon operators.
+// Accept only a directly observed same-line identifier chain with checked dots.
+// Macro substitutions, continuations and complex receivers remain conservative.
+fn checked_chain(f:&FileAnnotations,start:dm::Location,priors:&[Ident],name:&str)->bool{
+    if priors.is_empty()||priors.len()>16{return false;}
+    let Some(line_index)=(start.line as usize).checked_sub(1) else{return false;};
+    let Some(&begin)=f.line_starts.get(line_index) else{return false;};
+    let end=f.line_starts.get(line_index+1).copied().unwrap_or(f.source.len());
+    let Ok(line)=std::str::from_utf8(&f.source[begin..end]) else{return false;};
+    let Some(column)=(start.column as usize).checked_sub(1) else{return false;};
+    let Some(mut prefix)=line.get(..column) else{return false;};
+    if !prefix.is_ascii(){return false;}
+    let Some(suffix)=line.get(column..).and_then(|s|s.strip_prefix(name)) else{return false;};
+    if suffix.starts_with(|c:char|c.is_ascii_alphanumeric()||c=='_'){return false;}
+    for prior in priors.iter().rev(){
+        prefix=prefix.trim_end_matches([' ','\t']);
+        let Some(rest)=prefix.strip_suffix('.') else{return false;};
+        prefix=rest.strip_suffix('?').unwrap_or(rest).trim_end_matches([' ','\t']);
+        let Some(rest)=prefix.strip_suffix(prior.as_str()) else{return false;};
+        prefix=rest;
+    }
+    !prefix.ends_with(|c:char|c.is_ascii_alphanumeric()||matches!(c,'_'|'.'|':'|'?'))
+}
 fn resolve_point(f:&FileAnnotations,tree:&ObjectTree,location:dm::Location,hover:bool)->(Option<Value>,bool){
     let ctx=&f.context;
         let mut at:Vec<_>=f.annotations.get_location(location).filter(|(s,_)|s.start.file==f.file&&s.end.file==f.file&&s.start<=location&&location<=s.end).collect();
@@ -105,7 +130,7 @@ fn resolve_point(f:&FileAnnotations,tree:&ObjectTree,location:dm::Location,hover
             .find(|p|p.get().body_range.as_ref().is_some_and(|range|range.start.file==f.file&&range.start<=location&&location<=range.end)));
         let mut target=None;
         let mut recognized=false;
-        for (_,a) in &at{
+        for (span,a) in &at{
             match a{
                 Annotation::MacroUse{name,definition_location,docs}=>{
                     target=Some(json!({"kind":"macro","name":name,"location":source_location(ctx,*definition_location),"resolution":"preprocessor_definition"}));
@@ -131,9 +156,10 @@ fn resolve_point(f:&FileAnnotations,tree:&ObjectTree,location:dm::Location,hover
                 Annotation::ScopedCall(priors,name)|Annotation::ScopedVar(priors,name)=>{
                     recognized=true;
                     let is_call=matches!(a,Annotation::ScopedCall(..));
-                    // Explicit src/global and declared receiver types. Do not
-                    // guess dynamic receiver types or call-return chains.
-                    let receiver=if priors.len()!=1{None}else{match priors[0].as_str(){
+                    // The initial receiver respects lexical shadowing; each
+                    // subsequent receiver must have a declared semantic type.
+                    if !checked_chain(f,span.start,priors,name.as_str()){break;}
+                    let mut receiver=match priors[0].as_str(){
                         "src"=>Some(ty),"global"=>Some(tree.root()),"usr"=>tree.find("/mob"),
                         first=>{
                             if let Some((_,Annotation::LocalVarScope(v,_)))=at.iter().find(|(_,a)|matches!(a,Annotation::LocalVarScope(_,n) if n.as_str()==first)){
@@ -141,15 +167,21 @@ fn resolve_point(f:&FileAnnotations,tree:&ObjectTree,location:dm::Location,hover
                             }else if let Some(p)=active_proc.and_then(|p|p.get().parameters.iter().find(|p|p.name.as_str()==first)){
                                 if p.var_type.type_path.is_empty(){None}else{tree.type_by_path(p.var_type.type_path.iter())}
                             }else if current.is_none()||active_proc.is_some(){
-                                ty.get_var_declaration(first).and_then(|v|{
+                                ty.get_var_declaration(first).or_else(||tree.root().get_var_declaration(first)).and_then(|v|{
                                     let v=v.get();
                                     if v.var_type.type_path.is_empty(){None}else{tree.type_by_path(v.var_type.type_path.iter())}
                                 })
                             }else{None}
                         }
-                    }};
+                    };
+                    for part in &priors[1..]{
+                        receiver=receiver.and_then(|r|r.get_var_declaration(part.as_str())).and_then(|decl|{
+                            if decl.var_type.type_path.is_empty(){None}else{tree.type_by_path(decl.var_type.type_path.iter())}
+                        });
+                        if receiver.is_none(){break;}
+                    }
                     target=receiver.and_then(|r|if is_call{r.get_proc(name.as_str()).map(|p|{let mut v=proc_value(ctx,p,"static_candidate");v["receiverType"]=json!(owner(r));v})}
-                        else{resolve_var(r,name.as_str()).map(|(t,l)|var_value(ctx,t,name.as_str(),l,"static_candidate"))});
+                        else{resolve_var(r,name.as_str()).map(|(t,l)|{let mut v=var_value(ctx,t,name.as_str(),l,"static_candidate");v["receiverType"]=json!(owner(r));v})});
                     break;
                 }
                 // The parser preserves explicit type qualification independently
@@ -223,14 +255,16 @@ impl PositionIndex{
         let branch_ctx=ctx.clone();
         let before=branch_ctx.errors().len();
         let mut pp=history.branch_at_file(file,&branch_ctx);
-        let id=pp.push_file(known,std::io::Cursor::new(bytes)).map_err(|e|e.to_string())?;
+        let mut line_starts=vec![0];
+        line_starts.extend(bytes.iter().enumerate().filter_map(|(i,b)|(*b==b'\n').then_some(i+1)));
+        let id=pp.push_file(known,std::io::Cursor::new(bytes.clone())).map_err(|e|e.to_string())?;
         pp.enable_annotations();
         let mut annotations=AnnotationTree::default();
         dm::Parser::new(&branch_ctx,&mut pp).parse_annotations_only(&mut annotations);
         annotations.merge(pp.take_annotations().unwrap_or_default());
         drop(pp);
         let errors=branch_ctx.errors().len().saturating_sub(before);
-        self.cached=Some(FileAnnotations{file:id,context:branch_ctx,annotations,key:requested,errors});
+        self.cached=Some(FileAnnotations{file:id,context:branch_ctx,annotations,key:requested,errors,source:bytes,line_starts});
         Ok(self.cached.as_ref().unwrap())
     }
     pub(super) fn variable_type_references(&mut self,ctx:&dm::Context,tree:&ObjectTree,history:&DefineHistory,q:&Value,
@@ -348,6 +382,6 @@ impl PositionIndex{
         let status=if target.is_some(){"resolved_candidate"}else if recognized{"unresolved"}else{"unsupported_position"};
         Ok(json!({"file":path,"line":line,"column":column,"status":status,"total":target.is_some() as usize,
             "items":target.into_iter().collect::<Vec<_>>(),"annotationDiagnostics":f.errors,
-            "coverage":"Active-branch parser annotations. Static candidates are not runtime dispatch targets. Dynamic/complex receivers, relative paths and unsupported positions may be unresolved; no textual name guessing."}))
+            "coverage":"Active-branch parser annotations. Static candidates are not runtime dispatch targets. Checked same-line dot chains use declared field types; dynamic colon, complex receivers, relative paths and unsupported positions may be unresolved; no textual name guessing."}))
     }
 }

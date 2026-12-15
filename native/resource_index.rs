@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use super::{loc,page,call_analysis};
+use super::{loc,call_analysis};
 use dreammaker as dm;
 use dm::constants::Constant;
 use dm::objtree::ObjectTree;

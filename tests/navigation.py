@@ -9,6 +9,8 @@ with tempfile.TemporaryDirectory() as temp:
     # Separate fixture keeps the original field-reference counts unchanged.
     with (root/"other.dm").open("a",encoding="utf-8") as fixture:
         fixture.write("/datum/static_reference_probe\n    var/static_probe_value = 11\n/datum/static_reference_probe/child\n/proc/static_reference_read()\n    return /datum/static_reference_probe::static_probe_value\n/proc/static_reference_child_read()\n    return /datum/static_reference_probe/child::static_probe_value\n/datum/static_reference_other\n    var/static_probe_value = 22\n/proc/static_reference_other_read()\n    return /datum/static_reference_other::static_probe_value\n")
+    with (root/"other.dm").open("a",encoding="utf-8") as fixture:
+        fixture.write("/datum/chain_leaf\n    var/chain_value = 1\n    proc/chain_action()\n        return chain_value\n/datum/chain_middle\n    var/datum/chain_leaf/leaf\n/datum/chain_holder\n    var/datum/chain_middle/middle\n    proc/from_src()\n        return src.middle.leaf.chain_value\n    proc/from_parameter(datum/chain_middle/input)\n        return input.leaf.chain_value\n    proc/from_local()\n        var/datum/chain_middle/local_middle\n        return local_middle.leaf.chain_value\n    proc/from_call()\n        return src.middle.leaf.chain_action()\n    proc/from_safe_dot()\n        return src.middle?.leaf.chain_value\n    proc/dynamic_access()\n        return src.middle:leaf.chain_value\n    proc/untyped_shadow()\n        var/middle\n        return middle.leaf.chain_value\n")
     (root/"inactive.dm").write_text('// deliberately not included\n',encoding="utf-8")
     env=dict(os.environ,DM_MCP_ROOT=str(root),DM_MCP_TOOL_GROUPS="all")
     for key in ("DM_MCP_CONFIG","DM_MCP_DME","DM_MCP_NAVIGATION_BACKEND","DM_MCP_SEMANTIC_RESIDENCY"):env.pop(key,None)
@@ -126,6 +128,23 @@ with tempfile.TemporaryDirectory() as temp:
         qualified_refs=qualified_at("return /datum/static_reference_probe::","dm_find_references")
         assert qualified_refs["status"]=="scoped_symbol_uses" and qualified_refs["total"]==2,qualified_refs
         assert all(v["resolution"]=="absolute_type_field" for v in qualified_refs["items"]),qualified_refs
+        chain_source=(root/"other.dm").read_text(encoding="utf-8").splitlines()
+        def chain_at(needle,token,tool="dm_get_definition",**kwargs):
+            number=next(i for i,v in enumerate(chain_source,1) if needle in v)
+            col=chain_source[number-1].index(token)+2
+            return call(tool,file="other.dm",line=number,column=col,**kwargs)
+        for expression in ("return src.middle.leaf.chain_value","return input.leaf.chain_value",
+                           "return local_middle.leaf.chain_value","return src.middle?.leaf.chain_value"):
+            definition=chain_at(expression,"chain_value")
+            assert definition["items"][0]["owner"]=="/datum/chain_leaf",definition
+            assert definition["items"][0]["receiverType"]=="/datum/chain_leaf",definition
+        chained_proc=chain_at("return src.middle.leaf.chain_action()","chain_action","dm_hover")
+        assert chained_proc["items"][0]["owner"]=="/datum/chain_leaf",chained_proc
+        for expression in ("return src.middle:leaf.chain_value","return middle.leaf.chain_value"):
+            negative=chain_at(expression,"chain_value")
+            assert negative["status"]=="unresolved" and not negative["items"],negative
+        chain_refs=chain_at("return src.middle.leaf.chain_value","chain_value","dm_find_references")
+        assert chain_refs["total"]==5 and chain_refs["unresolvedCandidates"]>=2,chain_refs
         # Remaining LSP-only rename preview exercises residency switching.
         call("dm_prepare_rename",file="probe.dm",line=5,column=17,newName="probe_value_new")
         switched=call("dm_get_performance")
