@@ -1,6 +1,10 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 
+// A pre-launch observation, not an assertion about bytes loaded by BYOND.
+internal sealed record RuntimeBuildLink(string buildId,long buildRevision,long observedRevision,string sourceFingerprint,
+    string artifactSha256,string artifactFile,DateTimeOffset observedUtc,bool complete=false);
+
 internal sealed class BuildArtifacts(Workspace workspace)
 {
     private readonly SemaphoreSlim control=new(1,1);
@@ -98,6 +102,39 @@ internal sealed class BuildArtifacts(Workspace workspace)
             }
             return JsonSerializer.Serialize(new {plan.backend,plan.profile,result=output,exitCode=exit,diagnostics=CompilerDiagnostics.Extract(output),
                 buildEvidence=new {status,detail,evidence=latest,complete=false}});
+        }
+        finally{control.Release();}
+    }
+
+    // Serialize the optional launch guard with MCP compilation. The callback
+    // must not enter this service again. External processes and filesystem
+    // edits are not locked; the link records only the observed pre-launch state.
+    internal async Task WithLaunchGuard(string expectedBuildId,string file,Func<RuntimeBuildLink,CancellationToken,Task> launch,CancellationToken token)
+    {
+        if(string.IsNullOrWhiteSpace(expectedBuildId))throw new ArgumentException("Expected a nonempty build ID.");
+        using var timeout=CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(120));
+        var ct=timeout.Token;
+        await control.WaitAsync(ct);
+        try
+        {
+            var evidence=latest;
+            if(evidence is null||evidence.id!=expectedBuildId)
+                throw new InvalidOperationException("Expected tracked build is unavailable or superseded.");
+            var relative=Path.GetRelativePath(workspace.Root,file).Replace('\\','/');
+            if(!Paths.Equals(relative,evidence.artifact.file))
+                throw new InvalidOperationException("Requested runtime artifact differs from tracked build path.");
+            var revision=workspace.CurrentRevision;
+            var current=await workspace.Snapshots.ObserveBuildSources(ct);
+            var artifact=await ObserveArtifact(file,ct);
+            if(current.revision!=revision||workspace.CurrentRevision!=revision||current.skippedLinks!=0||
+                current.fingerprint!=evidence.sourceFingerprint||
+                !Paths.Equals(Path.GetRelativePath(workspace.Root,workspace.Dme()).Replace('\\','/'),evidence.dme)||
+                artifact is null||artifact.bytes!=evidence.artifact.bytes||artifact.sha256!=evidence.artifact.sha256)
+                throw new InvalidOperationException("Tracked build sources or artifact no longer match; compile and track again.");
+            var link=new RuntimeBuildLink(evidence.id,evidence.revision,revision,evidence.sourceFingerprint,
+                artifact.sha256,relative,DateTimeOffset.UtcNow);
+            await launch(link,ct);
         }
         finally{control.Release();}
     }

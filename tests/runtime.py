@@ -58,6 +58,9 @@ with tempfile.TemporaryDirectory() as temp:
         request("initialize",dict(protocolVersion="2025-03-26",capabilities={},clientInfo=dict(name="runtime-smoke",version="1")))
         p.stdin.write(json.dumps(dict(jsonrpc="2.0",method="notifications/initialized"))+"\n");p.stdin.flush()
         assert call("dm_build_artifact_status")["status"]=="no_observed_build"
+        deny("dm_runtime_start",file="probe.dmb",expectedBuildId="unknown")
+        assert call("dm_runtime_status")["state"]=="idle"
+        build_id=None
         if real:
             artifact.unlink()
             compiled=call("dm_compile",profile="direct",trackArtifact=True,timeoutSeconds=60)
@@ -74,6 +77,8 @@ with tempfile.TemporaryDirectory() as temp:
                 time.sleep(.3)
                 changed=call("dm_build_artifact_status",expectedBuildId=build_id)
             assert changed["status"]=="observed_inputs_changed" and not changed["sourceMatches"] and changed["artifactMatches"],changed
+            deny("dm_runtime_start",file="probe.dmb",expectedBuildId=build_id)
+            assert call("dm_runtime_status")["state"]=="idle"
             source.write_bytes(original)
             time.sleep(.3)
         info=call("dm_runtime_info",file="probe.dmb")
@@ -82,8 +87,21 @@ with tempfile.TemporaryDirectory() as temp:
         deny("dm_runtime_start",file="probe.dmb",security="trusted")
         deny("dm_runtime_start",file="../probe.dmb")
         deny("dm_runtime_start",file="probe.dmb",port=80)
-        start=call("dm_runtime_start",file="probe.dmb")
+        if real:
+            other=root/"other.dmb"
+            other.write_bytes(artifact.read_bytes())
+            deny("dm_runtime_start",file="other.dmb",expectedBuildId=build_id)
+            saved_dmb=artifact.read_bytes()
+            artifact.write_bytes(saved_dmb+b"corrupt")
+            deny("dm_runtime_start",file="probe.dmb",expectedBuildId=build_id)
+            artifact.write_bytes(saved_dmb)
+        start=call("dm_runtime_start",file="probe.dmb",**({"expectedBuildId":build_id} if real else {}))
         sid=start["sessionId"]
+        if real:
+            assert start["buildLinkStatus"]=="observed_before_launch" and start["buildLink"]["buildId"]==build_id,start
+            assert not start["buildLink"]["complete"],start
+        else:
+            assert start["buildLink"] is None and start["buildLinkStatus"]=="untracked",start
         deny("dm_runtime_start",file="probe.dmb")
         if real:
             wait_logs(sid,"DM_MCP_RUNTIME_READY")
@@ -98,6 +116,8 @@ with tempfile.TemporaryDirectory() as temp:
                 if errors["items"]:break
                 time.sleep(.1)
             assert errors["items"],errors
+            incidents=call("dm_runtime_incidents",sessionId=sid)
+            assert incidents["buildLink"]==start["buildLink"],incidents
         else:
             wait_logs(sid,"DM_MCP_FILL_DONE")
             long_line=call("dm_runtime_logs",expectedSession=sid,query="x"*40)
@@ -119,6 +139,7 @@ with tempfile.TemporaryDirectory() as temp:
             assert matches[0]["candidates"][0]["location"]["file"].endswith("probe.dm"),analysis
             assert not any(v["stream"]!="stderr" for v in analysis["incident"]["context"]),analysis
             assert analysis["through"]==incidents["through"],analysis
+            assert analysis["buildLink"] is None and analysis["observedBuildLaunchRevisionMatches"] is None,analysis
             empty=call("dm_runtime_incidents",sessionId=sid,after=incident["sequence"],through=incidents["through"])
             assert not empty["items"],empty
             assert "error" in call("dm_runtime_analyze",sessionId=sid,sequence=1)
@@ -132,8 +153,16 @@ with tempfile.TemporaryDirectory() as temp:
         status=call("dm_runtime_status")
         assert status["state"]=="running" and status["pid"]==start["pid"],status
         deny("dm_runtime_stop",expectedSession="stale")
+        if real:
+            source.write_bytes(original+b"\\n// changed before restart\\n")
+            deny("dm_runtime_restart",expectedSession=sid)
+            assert call("dm_runtime_status")["sessionId"]==sid
+            source.write_bytes(original)
+            time.sleep(.3)
         restarted=call("dm_runtime_restart",expectedSession=sid)
         assert restarted["sessionId"]!=sid,restarted
+        if real:
+            assert restarted["buildLink"]["buildId"]==build_id,restarted
         deny("dm_runtime_logs",expectedSession=sid)
         stopped=call("dm_runtime_stop",expectedSession=restarted["sessionId"])
         assert stopped["state"] in ("stopped","exited"),stopped

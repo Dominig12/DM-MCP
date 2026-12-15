@@ -441,9 +441,9 @@ public sealed class DmTools(Workspace workspace)
     public string RuntimeInfo(string file = "", int port = 0, string security = "safe")
         => workspace.Runtime.Info(file, port, security);
 
-    [McpServerTool(Name = "dm_runtime_start"), Description("Start one managed DreamDaemon from an existing workspace DMB. Requires DM_MCP_ALLOW_RUNTIME=1. Requests loopback and invisible hosting. Trusted mode requires a separate environment opt-in. Process start is not world readiness.")]
-    public Task<string> RuntimeStart(string file = "", int port = 0, string security = "safe", CancellationToken cancellationToken = default)
-        => workspace.Runtime.Start(file, port, security, cancellationToken);
+    [McpServerTool(Name = "dm_runtime_start"), Description("Start one managed DreamDaemon from an existing workspace DMB. Requires DM_MCP_ALLOW_RUNTIME=1. Requests loopback and invisible hosting. Trusted mode requires a separate environment opt-in. Optional expectedBuildId checks tracked source and DMB hashes before launch. Process start is not world readiness or proof of loaded bytes.")]
+    public Task<string> RuntimeStart(string file = "", int port = 0, string security = "safe", string? expectedBuildId=null,CancellationToken cancellationToken = default)
+        => workspace.Runtime.Start(file, port, security, cancellationToken,expectedBuildId);
 
     [McpServerTool(Name = "dm_runtime_status"), Description("Inspect the managed DreamDaemon state, PID, elapsed time, memory, CPU time and capture status. No arbitrary PID attachment.")]
     public Task<string> RuntimeStatus(CancellationToken cancellationToken = default)
@@ -453,9 +453,9 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> RuntimeStop(string? expectedSession = null, CancellationToken cancellationToken = default)
         => workspace.Runtime.Stop(expectedSession, cancellationToken);
 
-    [McpServerTool(Name = "dm_runtime_restart"), Description("Force-stop and relaunch the last managed DreamDaemon plan; requires runtime permission. New session ID and fresh log buffer.")]
-    public Task<string> RuntimeRestart(string? expectedSession = null, CancellationToken cancellationToken = default)
-        => workspace.Runtime.Restart(expectedSession, cancellationToken);
+    [McpServerTool(Name = "dm_runtime_restart"), Description("Force-stop and relaunch the last managed DreamDaemon plan; requires runtime permission. Retains the previous expectedBuildId guard unless a different tracked ID is supplied. New session ID and fresh log buffer.")]
+    public Task<string> RuntimeRestart(string? expectedSession = null,string? expectedBuildId=null,CancellationToken cancellationToken = default)
+        => workspace.Runtime.Restart(expectedSession, cancellationToken,expectedBuildId);
 
     [McpServerTool(Name = "dm_runtime_logs"), Description("Read bounded retained stdout/stderr using a sequence cursor. Optional session ID, stream and substring filters. Reports dropped log history.")]
     public Task<string> RuntimeLogs(long after = 0, int limit = 30, string stream = "all", string query = "", string? expectedSession = null, CancellationToken cancellationToken = default)

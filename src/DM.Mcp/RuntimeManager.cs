@@ -15,6 +15,7 @@ internal sealed class RuntimeManager(Workspace workspace) : IDisposable
         internal readonly string Id=Guid.NewGuid().ToString("N");
         internal readonly DateTimeOffset Started=DateTimeOffset.UtcNow;
         internal long SourceRevision;
+        internal RuntimeBuildLink? BuildLink;
         internal readonly object Sync=new();
         internal readonly Queue<RuntimeIncidents.Line> Lines=new();
         internal readonly CancellationTokenSource CaptureCancellation=new();
@@ -84,7 +85,9 @@ internal sealed class RuntimeManager(Workspace workspace) : IDisposable
         lock(s.Sync)
         {
             return new {state=alive?"running":s.StopRequested?"stopped":"exited",sessionId=s.Id,pid=s.Process.Id,
-                file=s.Plan.file,sourceRevision=s.SourceRevision,requestedPort=s.Plan.port,bindAddress="127.0.0.1",security=s.Plan.security,
+                file=s.Plan.file,sourceRevision=s.SourceRevision,buildLink=s.BuildLink,
+                buildLinkStatus=s.BuildLink is null?"untracked":"observed_before_launch",
+                requestedPort=s.Plan.port,bindAddress="127.0.0.1",security=s.Plan.security,
                 startedUtc=s.Started,uptimeSeconds=alive?(double?)(DateTimeOffset.UtcNow-s.Started).TotalSeconds:null,
                 exitCode=alive?(int?)null:s.Process.ExitCode,process=alive?ProcessTelemetry.Sample(s.Process):null,
                 stopRequested=s.StopRequested,captureComplete=s.Capture.IsCompleted,captureError=s.CaptureError,
@@ -145,7 +148,7 @@ internal sealed class RuntimeManager(Workspace workspace) : IDisposable
         s.Process.Dispose();
         s.CaptureCancellation.Dispose();
     }
-    private async Task StartCore(Plan plan,CancellationToken token)
+    private async Task StartCore(Plan plan,CancellationToken token,RuntimeBuildLink? buildLink=null)
     {
         if(session is not null)
         {
@@ -154,10 +157,14 @@ internal sealed class RuntimeManager(Workspace workspace) : IDisposable
             session=null;
         }
         token.ThrowIfCancellationRequested();
+        Authorize(plan.security);
+        var revision=workspace.CurrentRevision;
+        if(buildLink is not null&&revision!=buildLink.observedRevision)
+            throw new InvalidOperationException("Source revision changed after build observation; runtime not launched.");
         var start=workspace.StartInfo(plan.executable,plan.arguments);
         start.WorkingDirectory=Path.GetDirectoryName(plan.file)!;
         var process=Process.Start(start)??throw new InvalidOperationException("Could not start DreamDaemon.");
-        var s=new Session(plan,process){SourceRevision=workspace.CurrentRevision};
+        var s=new Session(plan,process){SourceRevision=revision,BuildLink=buildLink};
         session=s;
         try
         {
@@ -170,14 +177,16 @@ internal sealed class RuntimeManager(Workspace workspace) : IDisposable
             throw;
         }
     }
-    public async Task<string> Start(string file,int port,string security,CancellationToken token)
+    public async Task<string> Start(string file,int port,string security,CancellationToken token,string? expectedBuildId=null)
     {
         Authorize(security);
         await control.WaitAsync(token);
         try
         {
             var plan=MakePlan(file,port,security);
-            await StartCore(plan,token);
+            if(session is not null&&Running(session))throw new InvalidOperationException("A managed runtime is already running. Stop or restart it first.");
+            if(expectedBuildId is null)await StartCore(plan,token);
+            else await workspace.Builds.WithLaunchGuard(expectedBuildId,plan.file,(link,ct)=>StartCore(plan,ct,link),token);
             return JsonSerializer.Serialize(State(session));
         }
         finally{control.Release();}
@@ -208,7 +217,7 @@ internal sealed class RuntimeManager(Workspace workspace) : IDisposable
         }
         finally{control.Release();}
     }
-    public async Task<string> Restart(string? expectedSession,CancellationToken token)
+    public async Task<string> Restart(string? expectedSession,CancellationToken token,string? expectedBuildId=null)
     {
         await control.WaitAsync(token);
         try
@@ -217,8 +226,23 @@ internal sealed class RuntimeManager(Workspace workspace) : IDisposable
             CheckSession(previous,expectedSession);
             Authorize(previous.Plan.security);
             var plan=MakePlan(previous.Plan.file,previous.Plan.port,previous.Plan.security);
-            await StopCore(previous);
-            await StartCore(plan,token);
+            // Preserve a previously guarded session's requirement unless
+            // the caller explicitly selects another tracked build.
+            var buildId=expectedBuildId??previous.BuildLink?.buildId;
+            if(buildId is null)
+            {
+                await StopCore(previous);
+                await StartCore(plan,token);
+            }
+            else await workspace.Builds.WithLaunchGuard(buildId,plan.file,async (link,ct)=>{
+                // Check before stopping the old process. A failure after
+                // stopping (e.g. a concurrent edit) may leave it stopped.
+                ct.ThrowIfCancellationRequested();
+                if(workspace.CurrentRevision!=link.observedRevision)
+                    throw new InvalidOperationException("Source revision changed before restart.");
+                await StopCore(previous);
+                await StartCore(plan,ct,link);
+            },token);
             return JsonSerializer.Serialize(State(session));
         }
         finally{control.Release();}
@@ -264,7 +288,7 @@ internal sealed class RuntimeManager(Workspace workspace) : IDisposable
         }
         finally{control.Release();}
     }
-    private async Task<(string id,long revision,long last,long oldest,bool complete,RuntimeIncidents.Line[] lines)> Snapshot(string id,long? through,CancellationToken token)
+    private async Task<(string id,long revision,long last,long oldest,bool complete,RuntimeIncidents.Line[] lines,RuntimeBuildLink? buildLink)> Snapshot(string id,long? through,CancellationToken token)
     {
         await control.WaitAsync(token);
         try
@@ -276,7 +300,7 @@ internal sealed class RuntimeManager(Workspace workspace) : IDisposable
                 var last=through??s.Sequence;
                 if(last<0||last>s.Sequence)throw new ArgumentException("Snapshot cursor outside current session.");
                 var oldest=s.Lines.Count==0?s.Sequence+1:s.Lines.Peek().sequence;
-                return(s.Id,s.SourceRevision,last,oldest,s.Capture.IsCompleted,s.Lines.Where(l=>l.sequence<=last).ToArray());
+                return(s.Id,s.SourceRevision,last,oldest,s.Capture.IsCompleted,s.Lines.Where(l=>l.sequence<=last).ToArray(),s.BuildLink);
             }
         }
         finally{control.Release();}
@@ -297,7 +321,7 @@ internal sealed class RuntimeManager(Workspace workspace) : IDisposable
             if(bytes>80_000)break;
             page.Add(v);cursor=i.sequence;
         }
-        return JsonSerializer.Serialize(new {sessionId=snap.id,sourceRevision=snap.revision,through=snap.last,after,
+        return JsonSerializer.Serialize(new {sessionId=snap.id,sourceRevision=snap.revision,buildLink=snap.buildLink,through=snap.last,after,
             nextAfter=cursor,hasMore=page.Count<matches.Length,oversizedItem=matches.Length>0&&page.Count==0,
             oldestSequence=snap.oldest,droppedBeforeCursor=after<snap.oldest-1,captureComplete=snap.complete,
             retainedIncidents=parsed.Length,items=page,coverage=RuntimeIncidents.Coverage});
@@ -321,9 +345,10 @@ internal sealed class RuntimeManager(Workspace workspace) : IDisposable
             result=JsonSerializer.SerializeToElement(new {error=ex.Message,semanticUnavailable=true});
         }
         long? revision=result.TryGetProperty("revision",out var rev)&&rev.TryGetInt64(out var value)?value:null;
-        return JsonSerializer.Serialize(new {sessionId=snap.id,sourceRevision=snap.revision,through=snap.last,incident,
+        return JsonSerializer.Serialize(new {sessionId=snap.id,sourceRevision=snap.revision,buildLink=snap.buildLink,through=snap.last,incident,
             semantic=result,sourceRevisionMatches=revision.HasValue&&revision.Value==snap.revision,
-            coverage=RuntimeIncidents.Coverage+" Semantic candidates refer to the current DME, not a verified source-to-DMB mapping. A matching revision does not prove that the artifact was compiled from these sources."});
+            observedBuildLaunchRevisionMatches=snap.buildLink is null?(bool?)null:revision==snap.buildLink.observedRevision,
+            coverage=RuntimeIncidents.Coverage+" Semantic candidates refer to the current DME, not a verified source-to-DMB mapping. A build link is historical pre-launch evidence only; neither loaded bytes nor all compiler inputs are proven."});
     }
     public void Dispose()
     {

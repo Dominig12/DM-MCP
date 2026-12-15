@@ -35,3 +35,7 @@ IMPLEMENTED (pending local/CI verification): dm_validate_changes combines bounde
 ## Build artifact observation
 
 IMPLEMENTED (pending CI): opt-in direct compiler source/DMB hash observations and session-local build identity; status checks current contents. No claim of full input provenance or runtime-loaded artifact identity. Added real BYOND integration scenario and no-record check. Project-native pipeline artifact selection remains unsupported.
+
+## Runtime build correlation
+
+IMPLEMENTED (pending CI): optional expectedBuildId on managed starts/restarts, guarded by current source and artifact hashes under the build service lock. Session status and incident/semantic reports retain pre-launch evidence, not a proof of loaded bytes. Real BYOND tests cover changed sources/artifacts, wrong path, preserved restart guard and untracked starts. No new tool declarations.
