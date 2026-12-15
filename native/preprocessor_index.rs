@@ -133,6 +133,28 @@ impl PreprocessorIndex {
                 let included:BTreeSet<_>=self.includes.iter().flat_map(|i|[i.from_key.as_str(),i.target_key.as_str()]).collect();
                 json!({"files":files.iter().map(|f|json!({"file":f,"observedInIncludes":included.contains(path_key(Path::new(f)).as_str())})).collect::<Vec<_>>()})
             }
+            "pp_snapshot_edges"=>{
+                let mut includes=BTreeMap::<(&str,&str),usize>::new();
+                for i in &self.includes{
+                    *includes.entry((&i.from_key,&i.target_key)).or_default()+=1;
+                    if includes.len()>100_000{return Err("Snapshot include edge limit exceeded".into());}
+                }
+                let mut file_keys=BTreeMap::new();let mut macros=BTreeMap::<(String,String),usize>::new();let mut unknown=0usize;
+                for uses in self.uses.values(){
+                    for u in uses{
+                        if u.definition.file==dm::FileId::UNKNOWN||u.location.file==dm::FileId::UNKNOWN{unknown+=1;continue;}
+                        let from=file_keys.entry(u.definition.file).or_insert_with(||path_key(&ctx.file_path(u.definition.file))).clone();
+                        let to=file_keys.entry(u.location.file).or_insert_with(||path_key(&ctx.file_path(u.location.file))).clone();
+                        *macros.entry((from,to)).or_default()+=1;
+                        if macros.len()>100_000{return Err("Snapshot macro edge limit exceeded".into());}
+                    }
+                }
+                let result=json!({"includes":includes.into_iter().map(|((from,to),sites)|json!({"from":from,"to":to,"sites":sites})).collect::<Vec<_>>(),
+                    "macroUses":macros.into_iter().map(|((from,to),sites)|json!({"from":from,"to":to,"sites":sites})).collect::<Vec<_>>(),
+                    "unknownMacroLocations":unknown});
+                if result.to_string().len()>8*1024*1024{return Err("Snapshot dependency export exceeds 8 MiB".into());}
+                result
+            }
             "pp_edit_impact"=>{
                 let paths:Vec<String>=serde_json::from_str(name).map_err(|e|e.to_string())?;
                 if paths.len()>100{return Err("At most 100 changed paths".into());}

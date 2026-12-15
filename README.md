@@ -55,6 +55,9 @@ If several .dme files exist, configure SpacemanDMM.toml's environment option for
 | dm_refresh_index | invalidate and rebuild lazily on next query |
 | dm_list_project_files | bounded project file inventory and optional active include membership |
 | dm_get_index_changes | bounded revision-based filesystem event journal |
+| dm_snapshot_info | inspect saved source baseline |
+| dm_snapshot_capture | save SHA-256 source and active dependency baseline |
+| dm_snapshot_compare | compare source content to saved baseline offline |
 | dm_get_index_change_impact | historical pre-edit include/macro impact without rebuilding |
 | dm_get_file_dependencies | transitive active include graph and reverse dependents |
 | dm_search_symbols | semantic symbol search, paginated |
@@ -205,6 +208,12 @@ dm_get_index_changes returns a bounded host-local revision journal (2048 events,
 
 A separate bounded graph-response cache reuses deterministic results within a graph worker revision (128 entries, 2 million characters). It excludes diagnostics and stateful index queries with counters; dropped with the worker. dm_get_index_status and dm_get_performance expose graph cache hit/miss and size statistics. BlueMoon CI measures first and repeated dependency query latency plus semantic worker startup; these are observations, not timing assertions. No persistent on-disk AST or true incremental parsing yet.
 
+## Persistent source and dependency baselines
+
+Opt in with DM_MCP_SNAPSHOT_DIR pointing to an existing directory outside the workspace. dm_snapshot_capture saves a per-workspace/DME manifest of SHA-256 hashes for .dm, .dme, .dmm, .dmf, .dms, .dmp and .toml files, plus active include and macro-definition-to-use file edges from a fresh native parse. The native worker must be available by absolute path (the packaged tool is found automatically). Capture hashes sources before and after the fresh parse, checks the host revision and native worker fingerprint, rejects partial parses and records excluded external edges/unknown macro locations. It intentionally drops the old semantic graph; ordinary queries subsequently reparse. Existing baseline replacement requires its exact ID; writes use an exclusive lock and staged replacement. dm_snapshot_info returns that ID. dm_snapshot_compare works across host restarts, including same-size edits with preserved timestamps, reports historical reverse includes and macro use candidates and does not start a semantic worker. Pass expectedSnapshot and expectedFingerprint for pagination.
+
+Limits: 50,000 source files, 200,000 filesystem entries, 64 MiB per file, 2 GiB hashed content per scan, 100,000 edges of each kind, 8 MiB native edge export and 32 MiB manifest. VCS directories and links are skipped; unsupported extensions, external dependencies and runtime data are not fingerprinted. Hashes are observations, not a transactional filesystem snapshot. Matching hashes do not authorize semantic reuse. No automatic baseline updates, remote sync, or source modification.
+
 ## Native semantic graph
 
 The release includes a separate GPL-3.0-or-later Rust worker dm-mcp-tree built from the pinned SpacemanDMM parser. It reads the selected DME, uses actual parent_type edges (not path prefixes), and keeps its object tree alive across graph queries. It reports source locations (one-based), nearest effective member owners, descendant overrides and partial results when parser errors exist; fatal parses fail. Global members are excluded from type ancestry. Graph and LSP workers have separate in-memory trees, so memory and initial parse cost increase when both are used. DM_MCP_TREE can override the native executable path. Source and reproducible build instructions: [native/README.md](native/README.md).
@@ -222,7 +231,7 @@ python tests/smoke.py ./dist/app/dm-mcp.exe
 # python tests/smoke.py ./dist/app/dm-mcp
 ```
 
-CI builds and integration-tests on Windows and Linux against real upstream SpacemanDMM. A successful build of the current main HEAD publishes version v0.1.RUN_NUMBER; superseded commits retain their CI artifacts but do not publish a release with ZIP archives and SHA-256 files; PRs only produce CI artifacts. No secrets required beyond the standard GitHub Actions token with repository contents write permission. This avoids GitHub's restriction on creating release tags for older commits with differing workflow files.
+CI builds and integration-tests on Windows and Linux against real upstream SpacemanDMM. A successful main build attempts to publish its exact tested SHA as v0.1.RUN_NUMBER, even if main has advanced. Existing releases are immutable and older versions are not marked latest when a newer stable DM-MCP release exists. If GitHub refuses tag creation for an older workflow revision, the release job fails explicitly and tested ZIP archives/SHA-256 files remain in CI artifacts. PRs only produce artifacts. No additional secrets required.
 
 ## Scope / limitations
 

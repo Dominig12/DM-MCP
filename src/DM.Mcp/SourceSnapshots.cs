@@ -1,0 +1,243 @@
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+
+internal sealed class SourceSnapshots(Workspace workspace)
+{
+    private const int Schema=1, MaxBytes=32*1024*1024, MaxFiles=50_000;
+    private static readonly HashSet<string> Extensions=new(StringComparer.OrdinalIgnoreCase)
+        {".dm",".dme",".dmm",".dmf",".dms",".dmp",".toml"};
+    private static readonly HashSet<string> Skip=new(StringComparer.OrdinalIgnoreCase){".git",".hg",".svn"};
+    private static StringComparer Paths=>OperatingSystem.IsWindows()?StringComparer.OrdinalIgnoreCase:StringComparer.Ordinal;
+    private readonly SemaphoreSlim control=new(1,1);
+    public sealed record Entry(string file,long bytes,string sha256);
+    private sealed record Scan(Entry[] files,long bytes,int skippedLinks,int skippedVcs);
+    public sealed record Edge(string from,string to,int sites);
+    public sealed record Snapshot(int schema,string root,string dme,string analyzerSha256,string hostVersion,DateTimeOffset createdUtc,
+        string contentFingerprint,Entry[] files,Edge[] includes,Edge[] macroUses,int externalEdges,int unknownMacroLocations,int skippedLinks,int skippedVcs);
+    private sealed record Loaded(Snapshot snapshot,string id);
+    private static string Hash(byte[] bytes)=>Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+    private static async Task<string> HashFile(string path,CancellationToken token)
+    {
+        await using var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read,65536,true);
+        return Convert.ToHexString(await SHA256.HashDataAsync(stream,token)).ToLowerInvariant();
+    }
+    private static string Fingerprint(Entry[] entries)=>Hash(JsonSerializer.SerializeToUtf8Bytes(entries));
+    private static bool Inside(string root,string full)
+    {
+        var relative=Path.GetRelativePath(root,full);
+        return relative!=".."&&!relative.StartsWith(".."+Path.DirectorySeparatorChar,StringComparison.Ordinal)&&!Path.IsPathRooted(relative);
+    }
+    private string Relative(string full)=>Path.GetRelativePath(workspace.Root,full).Replace('\\','/');
+    private string? DirectoryPath()=>Environment.GetEnvironmentVariable("DM_MCP_SNAPSHOT_DIR");
+    private (string path,string dme) Location()
+    {
+        var raw=DirectoryPath();
+        if(string.IsNullOrWhiteSpace(raw))throw new InvalidOperationException("Set DM_MCP_SNAPSHOT_DIR to an existing directory outside the workspace.");
+        var dir=Path.GetFullPath(raw);
+        if(!Directory.Exists(dir)||Inside(workspace.Root,dir))
+            throw new ArgumentException("Snapshot directory must exist and be outside the workspace.");
+        for(var item=new DirectoryInfo(dir);item is not null;item=item.Parent)
+            if((item.Attributes&FileAttributes.ReparsePoint)!=0)throw new ArgumentException("Linked snapshot directories are unsupported.");
+        var dme=Relative(workspace.Dme());
+        var root=Path.TrimEndingDirectorySeparator(workspace.Root);
+        var key=root+"\n"+dme;
+        if(OperatingSystem.IsWindows())key=key.ToLowerInvariant();
+        return(Path.Combine(dir,"dm-mcp-"+Hash(Encoding.UTF8.GetBytes(key))+".json"),dme);
+    }
+    private async Task<Scan> ScanFiles(CancellationToken token)
+    {
+        var pending=new Stack<string>();pending.Push(workspace.Root);
+        var entries=new List<Entry>();
+        long total=0;int examined=0,links=0,vcs=0;
+        while(pending.TryPop(out var folder))
+        {
+            foreach(var path in Directory.EnumerateFileSystemEntries(folder))
+            {
+                token.ThrowIfCancellationRequested();
+                if(++examined>200_000)throw new InvalidOperationException("Snapshot traversal exceeds 200,000 filesystem entries.");
+                var attributes=File.GetAttributes(path);
+                if((attributes&FileAttributes.ReparsePoint)!=0){links++;continue;}
+                if((attributes&FileAttributes.Directory)!=0)
+                {
+                    if(Skip.Contains(Path.GetFileName(path)))vcs++;else pending.Push(path);
+                    continue;
+                }
+                if(!Extensions.Contains(Path.GetExtension(path)))continue;
+                var before=new FileInfo(path);
+                var length=before.Length;var modified=before.LastWriteTimeUtc;
+                if(entries.Count>=MaxFiles||length>64L*1024*1024||total+length>2L*1024*1024*1024)
+                    throw new InvalidOperationException("Snapshot source file/count/total byte limit exceeded.");
+                var hash=await HashFile(path,token);
+                var after=new FileInfo(path);
+                if(length!=after.Length||modified!=after.LastWriteTimeUtc)
+                    throw new InvalidOperationException("Source changed during fingerprint scan: "+Relative(path));
+                entries.Add(new(Relative(path),length,hash));total+=length;
+            }
+        }
+        entries.Sort((a,b)=>StringComparer.Ordinal.Compare(a.file,b.file));
+        return new(entries.ToArray(),total,links,vcs);
+    }
+    private async Task<Loaded?> Load(string path,string dme,CancellationToken token)
+    {
+        if(!File.Exists(path))return null;
+        if((File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)throw new ArgumentException("Linked snapshot file is unsupported.");
+        await using var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read,65536,true);
+        if(stream.Length>MaxBytes)throw new InvalidOperationException("Snapshot exceeds size limit.");
+        using var buffer=new MemoryStream();var chunk=new byte[65536];int n;
+        while((n=await stream.ReadAsync(chunk.AsMemory(),token))>0)
+        {
+            if(buffer.Length+n>MaxBytes)throw new InvalidOperationException("Snapshot exceeds size limit.");
+            buffer.Write(chunk,0,n);
+        }
+        var bytes=buffer.ToArray();
+        var value=JsonSerializer.Deserialize<Snapshot>(bytes)??throw new InvalidOperationException("Invalid snapshot.");
+        if(value.schema!=Schema||!Paths.Equals(value.root,Path.TrimEndingDirectorySeparator(workspace.Root))||
+            !Paths.Equals(value.dme,dme)||value.files.Length>MaxFiles||value.includes.Length>100_000||
+            value.macroUses.Length>100_000||value.contentFingerprint!=Fingerprint(value.files))
+            throw new InvalidOperationException("Snapshot schema, workspace or fingerprint mismatch.");
+        return new(value,Hash(bytes));
+    }
+    private string Analyzer()
+    {
+        var exe=workspace.Tool("dm-mcp-tree","DM_MCP_TREE");
+        if(!Path.IsPathFullyQualified(exe)||!File.Exists(exe))
+            throw new InvalidOperationException("Snapshots require an absolute path to the native semantic worker.");
+        return exe;
+    }
+    private static object Identity(Loaded v)=>new {id=v.id,v.snapshot.createdUtc,v.snapshot.contentFingerprint,
+        v.snapshot.analyzerSha256,v.snapshot.hostVersion,files=v.snapshot.files.Length,
+        includeEdges=v.snapshot.includes.Length,macroEdges=v.snapshot.macroUses.Length,
+        v.snapshot.externalEdges,v.snapshot.unknownMacroLocations,v.snapshot.skippedLinks,v.snapshot.skippedVcs};
+    internal async Task<string> Info(CancellationToken token)
+    {
+        if(string.IsNullOrWhiteSpace(DirectoryPath()))return JsonSerializer.Serialize(new {enabled=false});
+        await control.WaitAsync(token);
+        try
+        {
+            var (path,dme)=Location();var v=await Load(path,dme,token);
+            return JsonSerializer.Serialize(new {enabled=true,dme,exists=v is not null,snapshot=v is null?null:Identity(v)});
+        }
+        finally{control.Release();}
+    }
+    private Edge[] ReadEdges(JsonElement data,string key,ref int external)
+    {
+        var list=new List<Edge>();
+        foreach(var v in data.GetProperty(key).EnumerateArray())
+        {
+            var from=v.GetProperty("from").GetString()!;
+            var to=v.GetProperty("to").GetString()!;
+            if(!Path.IsPathFullyQualified(from)||!Path.IsPathFullyQualified(to)||!Inside(workspace.Root,from)||!Inside(workspace.Root,to))
+            {external++;continue;}
+            list.Add(new(Relative(from),Relative(to),v.GetProperty("sites").GetInt32()));
+        }
+        return list.ToArray();
+    }
+    internal async Task<string> Capture(string? expectedSnapshot,CancellationToken token)
+    {
+        await control.WaitAsync(token);
+        try
+        {
+            var (path,dme)=Location();var previous=await Load(path,dme,token);
+            if(previous?.id!=expectedSnapshot)throw new InvalidOperationException("Baseline differs; supply its exact ID for replacement.");
+            var started=Stopwatch.GetTimestamp();var revision=workspace.CurrentRevision;
+            var analyzer=Analyzer();var analyzerHash=await HashFile(analyzer,token);
+            var before=await ScanFiles(token);
+            var result=await workspace.ExportSnapshotDependencies(analyzer,revision,token);
+            var after=await ScanFiles(token);
+            var fingerprint=Fingerprint(after.files);
+            if(Fingerprint(before.files)!=fingerprint||workspace.CurrentRevision!=revision||
+                analyzerHash!=await HashFile(analyzer,token))
+                throw new InvalidOperationException("Sources or analyzer changed during capture; retry.");
+            int external=0;
+            var includes=ReadEdges(result,"includes",ref external);var macros=ReadEdges(result,"macroUses",ref external);
+            var snapshot=new Snapshot(Schema,Path.TrimEndingDirectorySeparator(workspace.Root),dme,analyzerHash,
+                typeof(Workspace).Assembly.GetName().Version?.ToString()??"unknown",DateTimeOffset.UtcNow,
+                fingerprint,after.files,includes,macros,external,result.GetProperty("unknownMacroLocations").GetInt32(),after.skippedLinks,after.skippedVcs);
+            var bytes=JsonSerializer.SerializeToUtf8Bytes(snapshot);
+            if(bytes.Length>MaxBytes)throw new InvalidOperationException("Snapshot exceeds size limit.");
+            var lockPath=path+".lock";
+            if(File.Exists(lockPath)&&(File.GetAttributes(lockPath)&FileAttributes.ReparsePoint)!=0)
+                throw new ArgumentException("Linked snapshot lock is unsupported.");
+            await using var handle=new FileStream(lockPath,FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
+            var current=await Load(path,dme,token);
+            if(current?.id!=previous?.id)throw new InvalidOperationException("Baseline changed during capture.");
+            var temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
+            try
+            {
+                await using(var output=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None,65536,true))
+                {
+                    await output.WriteAsync(bytes.AsMemory(),token);
+                    await output.FlushAsync(token);output.Flush(true);
+                }
+                token.ThrowIfCancellationRequested();
+                if(workspace.CurrentRevision!=revision)throw new InvalidOperationException("Workspace changed before save.");
+                File.Move(temp,path,true);
+            }
+            finally{if(File.Exists(temp))File.Delete(temp);}
+            return JsonSerializer.Serialize(new {snapshot=Identity(new(snapshot,Hash(bytes))),revision,
+                elapsedMs=Stopwatch.GetElapsedTime(started).TotalMilliseconds,sourceBytes=after.bytes,
+                coverage="Historical fingerprints and active in-workspace preprocessor relationships from a fresh parse. Selected extensions only; external inputs, skipped links, inactive branches and unobserved edits are not verified. No AST reuse."});
+        }
+        finally{control.Release();}
+    }
+    private static object Page<T>(T[] all,int offset,int limit)
+    {
+        int start=Math.Clamp(offset,0,all.Length);var page=new List<T>();int chars=0;
+        foreach(var item in all.Skip(start).Take(Math.Clamp(limit,1,100)))
+        {
+            chars+=JsonSerializer.Serialize(item).Length;if(chars>80_000)break;page.Add(item);
+        }
+        var end=start+page.Count;
+        return new {total=all.Length,offset=start,returned=page.Count,nextOffset=end<all.Length&&end>start?(int?)end:null,
+            oversizedItem=end==start&&start<all.Length,items=page};
+    }
+    internal async Task<string> Compare(string? expectedSnapshot,string? expectedFingerprint,int offset,int limit,CancellationToken token)
+    {
+        await control.WaitAsync(token);
+        try
+        {
+            var (path,dme)=Location();var loaded=await Load(path,dme,token)??throw new InvalidOperationException("No saved source snapshot.");
+            if(expectedSnapshot is not null&&expectedSnapshot!=loaded.id)throw new InvalidOperationException("Baseline changed; restart comparison.");
+            var revision=workspace.CurrentRevision;var now=await ScanFiles(token);var fingerprint=Fingerprint(now.files);
+            if(revision!=workspace.CurrentRevision)throw new InvalidOperationException("Workspace changed during comparison; retry.");
+            if(expectedFingerprint is not null&&expectedFingerprint!=fingerprint)throw new InvalidOperationException("Current fingerprint changed; restart comparison.");
+            var previous=loaded.snapshot;var old=previous.files.ToDictionary(v=>v.file,Paths);var current=now.files.ToDictionary(v=>v.file,Paths);
+            var changed=old.Keys.Union(current.Keys,Paths).Where(file=>!old.TryGetValue(file,out var a)||!current.TryGetValue(file,out var b)||a.sha256!=b.sha256)
+                .ToHashSet(Paths);
+            var reverse=previous.includes.GroupBy(e=>e.to,Paths).ToDictionary(g=>g.Key,g=>g.Select(e=>e.from).Distinct(Paths).ToArray(),Paths);
+            var affected=new Dictionary<string,int>(Paths);var seen=new HashSet<string>(changed,Paths);
+            var pending=new Queue<(string file,int distance)>(changed.Select(f=>(f,0)));
+            int edges=0;bool capped=false;
+            while(pending.TryDequeue(out var item)&&!capped)
+            {
+                if(!reverse.TryGetValue(item.file,out var parents))continue;
+                foreach(var parent in parents)
+                {
+                    if(++edges>100_000||seen.Count>=100_000){capped=true;break;}
+                    if(seen.Add(parent)){affected[parent]=item.distance+1;pending.Enqueue((parent,item.distance+1));}
+                }
+            }
+            var macroSites=previous.macroUses.Where(e=>changed.Contains(e.from)).GroupBy(e=>e.to,Paths)
+                .ToDictionary(g=>g.Key,g=>g.Sum(e=>(long)e.sites),Paths);
+            var rows=changed.Union(affected.Keys,Paths).Union(macroSites.Keys,Paths).OrderBy(f=>f,StringComparer.Ordinal)
+                .Select(file=>{
+                    old.TryGetValue(file,out var a);current.TryGetValue(file,out var b);
+                    return new {file,status=changed.Contains(file)?a is null?"added":b is null?"removed":"modified":"historical_dependent",
+                        previousSha256=a?.sha256,currentSha256=b?.sha256,includeDistance=affected.TryGetValue(file,out var d)?(int?)d:null,
+                        macroUseSites=macroSites.GetValueOrDefault(file)};
+                }).ToArray();
+            string? analyzerHash=null;
+            try{analyzerHash=await HashFile(Analyzer(),token);}catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or InvalidOperationException){}
+            return JsonSerializer.Serialize(new {snapshot=Identity(loaded),currentFingerprint=fingerprint,revision,
+                analyzerMatches=analyzerHash is null?(bool?)null:analyzerHash==previous.analyzerSha256,
+                summary=new {added=rows.Count(r=>r.status=="added"),removed=rows.Count(r=>r.status=="removed"),modified=rows.Count(r=>r.status=="modified"),
+                    historicalIncludeDependents=affected.Count,macroUseFiles=macroSites.Count},
+                files=Page(rows,offset,limit),scanTruncated=capped,sourceChangesObserved=changed.Count>0,
+                semanticReuseAllowed=false,currentSkippedLinks=now.skippedLinks,
+                coverage="Content diff and historical dependency candidates only. Selected source extensions are hashed; new directives, external files, skipped links, inactive branches, unrecognized macro locations and runtime dependencies are not resolved. Matching fingerprints do not prove AST validity."});
+        }
+        finally{control.Release();}
+    }
+}

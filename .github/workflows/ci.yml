@@ -54,6 +54,8 @@ jobs:
           if ($LASTEXITCODE) { throw 'DAP smoke test failed' }
           python tests/tool_groups.py (Join-Path $PWD 'dist/app/${{ matrix.exe }}')
           if ($LASTEXITCODE) { throw 'Tool groups smoke test failed' }
+          python tests/snapshots.py (Join-Path $PWD 'dist/app/${{ matrix.exe }}')
+          if ($LASTEXITCODE) { throw 'Snapshot smoke test failed' }
       - name: Package
         shell: pwsh
         run: |
@@ -90,22 +92,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          head_sha() { gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha; }
-          current="$(head_sha)"
-          if [[ "$current" != "$SHA" ]]; then
-            echo "::notice::Skipping superseded commit $SHA (main is $current); tested artifacts remain available."
-            exit 0
-          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG already exists; leaving immutable assets unchanged."
-          else
-            if ! gh release create "$TAG" release/* --target "$SHA" --title "DM-MCP $TAG" --generate-notes --latest; then
-              current="$(head_sha)"
-              if [[ "$current" != "$SHA" ]]; then
-                echo "::notice::Main advanced while publishing; leaving the tested artifacts on this run."
-                exit 0
-              fi
-              echo "::error::Release failed for current main commit; inspect GitHub permissions or service errors."
-              exit 1
+            exit 0
+          fi
+          tags="$(gh api "repos/$GH_REPO/releases?per_page=100" --paginate --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')"
+          latest_flag=--latest
+          while IFS= read -r tag; do
+            if [[ "$tag" =~ ^v0\.1\.([0-9]+)$ ]] && (( 10#${BASH_REMATCH[1]} > 10#${TAG##*.} )); then
+              latest_flag=--latest=false
             fi
+          done <<< "$tags"
+          if ! gh release create "$TAG" release/* --target "$SHA" --title "DM-MCP $TAG" --generate-notes "$latest_flag"; then
+            echo "::error::Release creation failed for tested SHA $SHA; artifacts remain available. GitHub may restrict release tags for older workflow revisions."
+            exit 1
           fi

@@ -8,6 +8,7 @@ public sealed class Workspace : IDisposable
     public string Root => Options.Root;
     internal long CurrentRevision => Interlocked.Read(ref revision);
     private readonly OperationMetrics metrics = new();
+    internal SourceSnapshots Snapshots { get; }
     internal RuntimeManager Runtime { get; }
     internal DebugManager Debugger { get; }
     private readonly object revisionLock = new();
@@ -46,6 +47,7 @@ public sealed class Workspace : IDisposable
 
     public Workspace()
     {
+        Snapshots = new SourceSnapshots(this);
         Runtime = new RuntimeManager(this);
         Debugger = new DebugManager(this);
         watcher = new FileSystemWatcher(Root) {
@@ -334,6 +336,26 @@ public sealed class Workspace : IDisposable
         }
         catch { DropGraph(); throw; }
         finally { gate.Release(); }
+    }
+    internal async Task<JsonElement> ExportSnapshotDependencies(string executable,long expectedRevision,CancellationToken token)
+    {
+        using var timeout=CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(300));
+        await gate.WaitAsync(timeout.Token);
+        try
+        {
+            if(CurrentRevision!=expectedRevision)throw new InvalidOperationException("Workspace changed before snapshot parse.");
+            DropGraph();
+            using var fresh=new GraphSession(StartInfo(executable,[Dme()]));
+            await fresh.Initialize(timeout.Token);
+            var response=await fresh.Query(new {method="pp_snapshot_edges"},timeout.Token);
+            if(response.TryGetProperty("error",out var error))throw new InvalidOperationException(error.GetString());
+            var result=response.GetProperty("result");
+            if(result.GetProperty("partial").GetBoolean()||CurrentRevision!=expectedRevision)
+                throw new InvalidOperationException("Cannot save baseline from partial or changed parse.");
+            return result.Clone();
+        }
+        finally{gate.Release();}
     }
     private string CacheGraphResult(string? key,string result)
     {

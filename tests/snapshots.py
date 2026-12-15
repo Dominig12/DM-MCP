@@ -1,0 +1,72 @@
+import json, os, queue, subprocess, sys, tempfile, threading, time
+from pathlib import Path
+exe=str(Path(sys.argv[1]).resolve())
+with tempfile.TemporaryDirectory() as temp:
+    root=Path(temp)/"project";root.mkdir()
+    storage=Path(temp)/"snapshots";storage.mkdir()
+    (root/"probe.dme").write_text('#include "macros.dm"\n#include "other.dm"\n',encoding="utf-8")
+    (root/"macros.dm").write_text('#define PROBE_VALUE 1\n#include "nested.dm"\n',encoding="utf-8")
+    (root/"nested.dm").write_text('/datum/probe\n    var/value = PROBE_VALUE\n',encoding="utf-8")
+    (root/"other.dm").write_text('// removable source\n',encoding="utf-8")
+    env=dict(os.environ,DM_MCP_ROOT=str(root),DM_MCP_SNAPSHOT_DIR=str(storage),DM_MCP_TOOL_GROUPS="dependencies")
+    for key in ("DM_MCP_CONFIG","DM_MCP_DME","DM_MCP_TREE"):env.pop(key,None)
+    class Host:
+        def __enter__(self):
+            self.p=subprocess.Popen([exe],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,encoding="utf-8",env=env)
+            self.q=queue.Queue();self.seq=0
+            def reader():
+                try:
+                    for line in self.p.stdout:self.q.put(json.loads(line))
+                finally:self.q.put(None)
+            threading.Thread(target=reader,daemon=True).start()
+            self.request("initialize",dict(protocolVersion="2025-03-26",capabilities={},clientInfo=dict(name="snapshots",version="1")))
+            self.p.stdin.write(json.dumps(dict(jsonrpc="2.0",method="notifications/initialized"))+"\n");self.p.stdin.flush()
+            return self
+        def request(self,method,params=None):
+            self.seq+=1
+            self.p.stdin.write(json.dumps(dict(jsonrpc="2.0",id=self.seq,method=method,params=params or {}))+"\n");self.p.stdin.flush()
+            while True:
+                result=self.q.get(timeout=320)
+                assert result is not None,"MCP exited"
+                if result.get("id")==self.seq:return result
+        def call(self,name,**args):
+            result=self.request("tools/call",dict(name=name,arguments=args))
+            assert "result" in result and not result["result"].get("isError"),result
+            return json.loads(result["result"]["content"][0]["text"])
+        def deny(self,name,**args):
+            result=self.request("tools/call",dict(name=name,arguments=args))
+            assert "error" in result or result["result"].get("isError"),result
+        def __exit__(self,*args):
+            if self.p.poll() is None:
+                self.p.stdin.close()
+                try:self.p.wait(timeout=10)
+                except subprocess.TimeoutExpired:self.p.kill();self.p.wait(timeout=5)
+    with Host() as h:
+        assert not h.call("dm_snapshot_info")["exists"]
+        saved=h.call("dm_snapshot_capture")["snapshot"]
+        assert saved["files"]==4 and saved["includeEdges"]>=3 and saved["macroEdges"]>=1,saved
+        h.deny("dm_snapshot_capture")
+        same=h.call("dm_snapshot_compare")
+        assert same["files"]["total"]==0 and same["analyzerMatches"] and not same["semanticReuseAllowed"],same
+    old=root/"macros.dm";before=old.stat()
+    old.write_text(old.read_text(encoding="utf-8").replace("VALUE 1","VALUE 2"),encoding="utf-8")
+    os.utime(old,ns=(before.st_atime_ns,before.st_mtime_ns))
+    (root/"other.dm").unlink()
+    (root/"added.dm").write_text("// new source\n",encoding="utf-8")
+    with Host() as h:
+        assert h.call("dm_snapshot_info")["snapshot"]["id"]==saved["id"]
+        diff=h.call("dm_snapshot_compare",expectedSnapshot=saved["id"])
+        assert diff["summary"]["modified"]==1 and diff["summary"]["removed"]==1 and diff["summary"]["added"]==1,diff
+        rows={v["file"].lower():v for v in diff["files"]["items"]}
+        assert rows["nested.dm"]["macroUseSites"]>=1 and rows["probe.dme"]["includeDistance"]==1,diff
+        assert h.call("dm_index_status")["graphStarts"]==0,"Comparison unexpectedly parsed the AST"
+        h.deny("dm_snapshot_compare",expectedFingerprint="bad")
+        h.deny("dm_snapshot_capture",expectedSnapshot=saved["id"])
+        assert h.call("dm_snapshot_info")["snapshot"]["id"]==saved["id"]
+        (root/"other.dm").write_text("// restored\n",encoding="utf-8")
+        time.sleep(.3)
+        new=h.call("dm_snapshot_capture",expectedSnapshot=saved["id"])["snapshot"]
+        assert new["id"]!=saved["id"],new
+        h.deny("dm_snapshot_compare",expectedSnapshot=saved["id"])
+        assert h.call("dm_snapshot_compare")["files"]["total"]==0
+    print("Persistent snapshot cross-process content and dependency checks passed",flush=True)

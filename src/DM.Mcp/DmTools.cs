@@ -61,6 +61,17 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> IndexChangeImpact(long? expectedBaseRevision=null,long? expectedThrough=null,int offset=0,int limit=30,CancellationToken cancellationToken=default)
         =>workspace.ChangeImpact(expectedBaseRevision,expectedThrough,offset,limit,cancellationToken);
 
+    [McpServerTool(Name = "dm_snapshot_info"), Description("Inspect saved historical source/dependency baseline. Requires explicit external DM_MCP_SNAPSHOT_DIR; does not parse source.")]
+    public Task<string> SnapshotInfo(CancellationToken cancellationToken=default)=>workspace.Snapshots.Info(cancellationToken);
+
+    [McpServerTool(Name = "dm_snapshot_capture"), Description("Explicitly save SHA-256 source manifest and active include/macro relationships from fresh native parse. Requires external DM_MCP_SNAPSHOT_DIR; replace baseline only with exact expectedSnapshot ID. Does not persist or reuse AST.")]
+    public Task<string> SnapshotCapture(string? expectedSnapshot=null,CancellationToken cancellationToken=default)
+        =>workspace.Snapshots.Capture(expectedSnapshot,cancellationToken);
+
+    [McpServerTool(Name = "dm_snapshot_compare"), Description("Compare current source hashes to saved baseline across host restarts; report added, removed, modified files and historical dependent candidates. Pass expectedSnapshot and expectedFingerprint for pagination.")]
+    public Task<string> SnapshotCompare(string? expectedSnapshot=null,string? expectedFingerprint=null,int offset=0,int limit=30,CancellationToken cancellationToken=default)
+        =>workspace.Snapshots.Compare(expectedSnapshot,expectedFingerprint,offset,limit,cancellationToken);
+
     [McpServerTool(Name = "dm_search_symbols"), Description("Semantic workspace symbol search. Use /type, proc/name, var/name or #macro prefixes. Offset is zero-based.")]
     public Task<string> Search(string query, int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
         => workspace.Semantic("workspace/symbol", new { query }, null, offset, limit, cancellationToken);
