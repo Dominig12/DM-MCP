@@ -18,8 +18,39 @@ struct FileAnnotations {
     source:Vec<u8>,
     line_starts:Vec<usize>,
 }
+// One result batch per semantic worker. No unbounded project-wide
+// annotation or JSON cache; a new query replaces the previous batch.
+struct ReferenceBatch {
+    key:Value,
+    rows:Vec<Value>,
+    metadata:Value,
+    bytes:usize,
+}
+impl ReferenceBatch{
+    fn page(&self,offset:usize,limit:usize,hit:bool)->Value{
+        let total=self.rows.len();
+        let start=offset.min(total);
+        let mut bytes=0;
+        let items:Vec<_>=self.rows.iter().skip(start).take(limit).take_while(|v|{
+            bytes+=v.to_string().len();bytes<=100_000
+        }).cloned().collect();
+        let next=start+items.len();
+        let mut result=self.metadata.clone();
+        result["total"]=json!(total);
+        result["offset"]=json!(start);
+        result["items"]=json!(items);
+        result["nextOffset"]=json!(if next<total&&next>start{Some(next)}else{None});
+        result["oversizedItem"]=json!(next==start&&start<total);
+        result["referenceCache"]=json!({"hit":hit,"retained":self.bytes<=4*1024*1024,
+            "serializedBytes":self.bytes,"maxSerializedBytes":4*1024*1024});
+        result
+    }
+}
 #[derive(Default)]
-pub(super) struct PositionIndex {cached:Option<FileAnnotations>}
+pub(super) struct PositionIndex {
+    cached:Option<FileAnnotations>,
+    reference_batch:Option<ReferenceBatch>,
+}
 fn source_location(ctx:&dm::Context,l:dm::Location)->Value{
     if l.is_builtins()||l.file==dm::FileId::UNKNOWN{Value::Null}else{loc(ctx,l)}
 }
@@ -128,6 +159,55 @@ fn source_identifier<'a>(f:&'a FileAnnotations,location:dm::Location)->Option<(&
     while left>0&&ident(bytes[left-1]){left-=1;}
     while right<bytes.len()&&ident(bytes[right]){right+=1;}
     Some((&line[left..right],&line[..left],&line[right..]))
+}
+// Conservative source classification of simple, direct statements only.
+// This does not claim alias analysis or distinguish complex AST lvalues.
+// In particular, index writes mutate the referenced container, not the
+// variable slot itself, and macro-expanded tokens may not be source tokens.
+fn simple_slot(s:&str)->bool{
+    let valid=|part:&str|{
+        let p=part.trim();
+        p.as_bytes().first().is_some_and(|c|c.is_ascii_alphabetic()||*c==b'_')
+            &&p.bytes().all(|c|c.is_ascii_alphanumeric()||c==b'_')
+    };
+    s.split('.').all(|part|valid(part))
+}
+fn statement_end(s:&str)->bool{
+    let s=s.trim();
+    s.is_empty()||s.starts_with("//")||s.strip_prefix(';').is_some_and(|rest|{
+        let rest=rest.trim();rest.is_empty()||rest.starts_with("//")
+    })
+}
+fn classify_access(f:&FileAnnotations,location:dm::Location,name:&str)->&'static str{
+    let Some((token,before,after))=source_identifier(f,location) else{return "unknown";};
+    if token!=name{return "unknown";}
+    if f.annotations.get_location(location).any(|(span,a)|span.start<=location&&location<=span.end
+        &&matches!(a,Annotation::MacroUse{..})){return "unknown";}
+    // Reject non-ASCII, conditional expressions, multiline statements,
+    // comments, indirect writes and dynamic receivers rather than guessing.
+    let prefix=before.trim_start();
+    let suffix=after.trim_start();
+    let slot=format!("{}{}",prefix,name);
+    if simple_slot(&slot){
+        if let Some(rest)=suffix.strip_prefix("++").or_else(||suffix.strip_prefix("--")){
+            if statement_end(rest){return "read_write";}
+        }
+        for op in ["<<=",">>=","&&=","||=","%%=","+=","-=","*=","/=","%=","&=","|=","^="]{
+            if let Some(rest)=suffix.strip_prefix(op){
+                if !rest.trim().is_empty(){return "read_write";}
+            }
+        }
+        if let Some(rest)=suffix.strip_prefix('='){
+            if !rest.starts_with(['=','>'])&&!rest.trim().is_empty(){return "write";}
+        }
+    }
+    if let Some(rest)=prefix.strip_prefix("++").or_else(||prefix.strip_prefix("--")){
+        if simple_slot(&format!("{}{}",rest.trim_start(),name))&&statement_end(suffix){return "read_write";}
+    }
+    if let Some(rest)=prefix.strip_prefix("return "){
+        if simple_slot(&format!("{}{}",rest.trim_start(),name))&&statement_end(suffix){return "read";}
+    }
+    "unknown"
 }
 fn resolve_point(f:&FileAnnotations,tree:&ObjectTree,location:dm::Location,hover:bool)->(Option<Value>,bool){
     let ctx=&f.context;
@@ -371,6 +451,13 @@ impl PositionIndex{
         let name=target["name"].as_str().ok_or("Missing symbol name")?;
         let source=q["path"].as_str().ok_or("Missing source file")?;
         let input:Value=serde_json::from_str(q["name"].as_str().unwrap_or("{}")).map_err(|e|e.to_string())?;
+        // Offset/limit are outside this payload. Keep the resolved identity
+        // and full file selection in the key; never reuse across symbols.
+        let key=json!({"source":source,"input":input,"symbol":target});
+        if let Some(batch)=self.reference_batch.as_ref(){
+            if batch.key==key{return Ok(batch.page(offset,limit,true));}
+        }
+        self.reference_batch=None;
         let mut files=vec![source.to_owned()];
         let mut project_page=Value::Null;
         if let Some(file_offset)=input["projectFileOffset"].as_u64(){
@@ -445,7 +532,8 @@ impl PositionIndex{
                         matches.push(json!({"location":loc(&f.context,start),
                             "range":{"start":loc(&f.context,start),"endInclusive":loc(&f.context,end)},
                             "kind":if kind=="type"{"type_use"}else{"variable_use"},
-                            "access":"unknown","resolution":other["resolution"]}));
+                            "access":if kind=="type"{"unknown"}else{classify_access(f,start,name)},
+                            "resolution":other["resolution"]}));
                     }
                 }else{unresolved+=1;}
             }
@@ -454,8 +542,15 @@ impl PositionIndex{
             .then_with(||a["location"]["line"].as_u64().cmp(&b["location"]["line"].as_u64()))
             .then_with(||a["location"]["column"].as_u64().cmp(&b["location"]["column"].as_u64())));
         matches.dedup_by(|a,b|a["location"]==b["location"]);
-        let mut result=super::page(matches,offset,limit);
-        result["status"]=json!("scoped_symbol_uses");
+        let mut counts=[0usize;4];
+        let mut serialized_bytes=0usize;
+        for row in &matches{
+            counts[match row["access"].as_str(){Some("read")=>0,Some("write")=>1,Some("read_write")=>2,_=>3}]+=1;
+            serialized_bytes=serialized_bytes.saturating_add(row.to_string().len());
+        }
+        let mut result=json!({"status":"scoped_symbol_uses",
+            "accessCounts":{"read":counts[0],"write":counts[1],"read_write":counts[2],"unknown":counts[3]},
+            "accessCoverage":"Conservative source classification of simple direct assignment, compound assignment, increment/decrement and return statements; not AST lvalue or alias analysis."});
         result["symbol"]=target.clone();
         result["scope"]=json!(if !project_page.is_null(){"project_file_batch"}else if matches!(kind,"local"|"parameter"){"source_file_lexical"}else{"explicit_files"});
         if !project_page.is_null(){result["projectFiles"]=project_page;}
@@ -465,8 +560,12 @@ impl PositionIndex{
         result["unresolvedCandidates"]=json!(unresolved);
         result["annotationDiagnostics"]=json!(diagnostics);
         result["complete"]=json!(false);
-        result["coverage"]=json!("Resolved use-site annotations in the source file, explicit files or one bounded active project file batch. Declaration identities distinguish shadowing and inherited values. Local scope starts are approximate declaration locations. No resident whole-project variable/type index, read/write classification, dynamic access or safe rename guarantee. Type uses cover absolute type expressions only.");
-        Ok(result)
+        result["coverage"]=json!("Resolved use-site annotations in the source file, explicit files or one bounded active project file batch. Declaration identities distinguish shadowing and inherited values. Local scope starts are approximate declaration locations. No resident whole-project variable/type index, complete access classification, dynamic access or safe rename guarantee. Type uses cover absolute type expressions only.");
+        serialized_bytes=serialized_bytes.saturating_add(key.to_string().len()).saturating_add(result.to_string().len());
+        let batch=ReferenceBatch{key,rows:matches,metadata:result,bytes:serialized_bytes};
+        let answer=batch.page(offset,limit,false);
+        if serialized_bytes<=4*1024*1024{self.reference_batch=Some(batch);}
+        Ok(answer)
     }
     pub(super) fn query(&mut self,ctx:&dm::Context,tree:&ObjectTree,history:&DefineHistory,q:&Value,offset:usize,limit:usize)->Result<Value,String>{
         let path=q["path"].as_str().ok_or("Missing source file")?;

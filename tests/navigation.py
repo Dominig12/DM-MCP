@@ -164,6 +164,16 @@ with tempfile.TemporaryDirectory() as temp:
         assert second_batch["projectFiles"]["nextOffset"] is None and second_batch["scannedFiles"]==1,second_batch
         assert first_batch["total"]+second_batch["total"]==cross["total"],(first_batch,second_batch)
         assert first_batch["projectFiles"]["files"]!=second_batch["projectFiles"]["files"],(first_batch,second_batch)
+        # Access modes are conservative and counts describe the entire batch.
+        assert local["accessCounts"]=={"read":1,"write":0,"read_write":1,"unknown":0},local
+        assert {v["access"] for v in local["items"]}=={"read","read_write"},local
+        # A separate query key avoids the host's exact-request cache.
+        cached_first=at("local_value += amount","local_value",limit=1)
+        cached_second=at("local_value += amount","local_value",limit=1,offset=1,
+                         expectedRevision=cached_first["revision"])
+        assert cached_first["total"]==cached_second["total"]==2,(cached_first,cached_second)
+        assert cached_second["referenceCache"]["hit"] and cached_second["referenceCache"]["retained"],cached_second
+        assert cached_first["items"][0]["location"]!=cached_second["items"][0]["location"],cached_second
         # Remaining LSP-only rename preview exercises residency switching.
         call("dm_prepare_rename",file="probe.dm",line=5,column=17,newName="probe_value_new")
         switched=call("dm_get_performance")
