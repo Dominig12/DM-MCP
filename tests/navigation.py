@@ -15,6 +15,7 @@ with tempfile.TemporaryDirectory() as temp:
         fixture.write("/proc/cfg_probe(amount)\n    var/value = 0\n    while(amount)\n        if(amount == 1)\n            break\n        amount--\n        if(amount == 2)\n            continue\n        value += amount\n    if(value)\n        return value\n    else\n        return amount\n    value = 99\n/proc/cfg_opaque()\n    spawn(1)\n        return\n    return 0\n")
         fixture.write("/proc/rd_probe(amount)\n    var/value = 0\n    if(amount)\n        value = 1\n    else\n        value = 2\n    while(amount)\n        value += amount\n        amount--\n    return value\n/proc/rd_shadow(amount)\n    var/value = 0\n    if(amount)\n        var/value = 1\n        return value\n    return value\n")
         fixture.write("/proc/rd_late(amount)\n    amount += 1\n    var/value = amount\n    return value\n")
+        fixture.write("/proc/boundary_add(a,b=2)\n    return a+b\n/proc/boundary_caller(x,y)\n    var/result = boundary_add(x,y*2)\n    result += boundary_add(x)\n    return result\n/proc/boundary_named(x)\n    return boundary_add(a=x,b=3)\n/proc/boundary_nested(x)\n    return boundary_add(boundary_add(x,1),2)\n")
         fixture.write("/datum/access_probe\n    var/access_value = 0\n    proc/test_access()\n        access_value = 1\n        access_value += 2\n        ++access_value\n        if(access_value > 0)\n            src.access_value = access_value + 1\n        return access_value * 2\n")
     (root/"inactive.dm").write_text('// deliberately not included\n',encoding="utf-8")
     env=dict(os.environ,DM_MCP_ROOT=str(root),DM_MCP_TOOL_GROUPS="all")
@@ -329,6 +330,25 @@ with tempfile.TemporaryDirectory() as temp:
             assert ssa_page["undefinedReads"]==ssa["undefinedReads"] and ssa_page["undefinedPhiInputs"]==ssa["undefinedPhiInputs"],ssa_page
         ambiguous_ssa=call("dm_get_ssa",path="/",name="rd_shadow",variable="value")
         assert ambiguous_ssa["status"]=="unsupported" and len(ambiguous_ssa["bindingCandidates"])==2,ambiguous_ssa
+        boundaries=call("dm_get_interprocedural_flow",path="/",name="boundary_caller",limit=100)
+        assert boundaries["hasBody"] and not boundaries["complete"] and boundaries["calls"]["total"]==2,boundaries
+        first,second=boundaries["calls"]["items"]
+        assert first["resolution"]=="exact" and first["target"]["name"]=="boundary_add",first
+        b1,b2=first["boundary"],second["boundary"]
+        assert b1["mappingStatus"]==b2["mappingStatus"]=="positional_candidate",boundaries
+        assert [a["parameter"]["name"] for a in b1["arguments"]]==["a","b"],b1
+        assert b1["returnDependency"]["status"]=="direct_parameter_expression",b1
+        assert b1["returnDependency"]["parameterIndices"]==[0,1] and b1["returnDependency"]["providedArgumentInputs"]==["x","y"],b1
+        assert b2["omittedParameters"]==["b"] and b2["returnDependency"]["status"]=="omitted_parameter_dependency",b2
+        assert b2["returnDependency"]["omittedParameterIndices"]==[1],b2
+        bpage=call("dm_get_interprocedural_flow",path="/",name="boundary_caller",offset=1,limit=1,expectedRevision=boundaries["revision"])
+        assert bpage["calls"]["items"]==[second],bpage
+        named=call("dm_get_interprocedural_flow",path="/",name="boundary_named")
+        assert named["calls"]["items"][0]["boundary"]["mappingStatus"]=="opaque_arguments",named
+        nested=call("dm_get_interprocedural_flow",path="/",name="boundary_nested")
+        assert nested["calls"]["total"]==2 and nested["calls"]["items"][0]["boundary"]["mappingStatus"]=="opaque_arguments",nested
+        forwarded=call("dm_get_interprocedural_flow",path="/datum/probe/child_a",name="probe_run")
+        assert forwarded["calls"]["items"][0]["boundary"]["mappingStatus"]=="implicit_arguments",forwarded
         # Native rename uses the same semantic worker and never writes files.
         before_rename=(root/"probe.dm").read_bytes(),(root/"other.dm").read_bytes()
         rename=call("dm_prepare_rename",file="probe.dm",line=5,column=17,newName="probe_value_new",referenceFiles=["other.dm"])

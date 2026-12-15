@@ -178,6 +178,102 @@ impl FlowCollector{
         self.sites.push(site);
     }
 }
+// On-demand boundary inventory. Never retain argument summaries in the
+// project-wide reverse-call index.
+const MAX_BOUNDARIES:usize=256;
+const MAX_BOUNDARY_ARGS:usize=16;
+#[derive(Default)]
+struct BoundaryCollector{rows:Vec<(Site,Value)>,truncated:bool}
+fn expression_inputs(e:&Expression)->(Vec<String>,bool,bool){
+    let mut site=FlowSite{location:dm::Location::default(),kind:"expression",destination:None,
+        operator:String::new(),inputs:BTreeSet::new(),opaque:false,truncated:false};
+    let mut budget=128;
+    site.collect(e,0,&mut budget);
+    let mut labels=Vec::new();
+    for label in site.inputs{
+        if labels.len()>=8||label.len()>128{site.truncated=true;continue;}
+        labels.push(label);
+    }
+    (labels,site.opaque,site.truncated)
+}
+// Only scalar expressions over named parameters and literals can support
+// the initial return-dependency projection. No guessed locals, call
+// results, member access, mutations or implicit result-slot writes.
+fn direct_return_inputs(e:&Expression,names:&[String],inputs:&mut BTreeSet<usize>,depth:usize,budget:&mut usize)->bool{
+    if depth>=64||*budget==0{return false;}
+    *budget-=1;
+    match e{
+        Expression::BinaryOp{lhs,rhs,..}=>direct_return_inputs(lhs,names,inputs,depth+1,budget)&&direct_return_inputs(rhs,names,inputs,depth+1,budget),
+        Expression::Base{term,follow}=>{
+            if !follow.iter().all(|f|matches!(&f.elem,Follow::Unary(UnaryOp::Neg|UnaryOp::Not|UnaryOp::BitNot))){return false;}
+            match &term.elem{
+                Term::Ident(n) if !matches!(n.as_str(),"args"|"arglist"|"src"|"usr")=>{
+                    if let Some(i)=names.iter().position(|v|v==n.as_str()){inputs.insert(i);true}else{false}
+                }
+                Term::Null|Term::Int(_)|Term::Float(_)|Term::String(_)|Term::Resource(_)=>true,
+                Term::Expr(inner)=>direct_return_inputs(inner,names,inputs,depth+1,budget),
+                _=>false,
+            }
+        }
+        _=>false,
+    }
+}
+fn boundary_details(target:Option<ProcRef<'_>>,args:Option<&[Expression]>,kind:&str)->Value{
+    let params:Vec<String>=target.map(|p|p.get().parameters.iter().take(MAX_BOUNDARY_ARGS).map(|v|v.name.to_string()).collect()).unwrap_or_default();
+    let parameter_count=target.map(|p|p.get().parameters.len());
+    let argument_count=args.map(|v|v.len());
+    let mut summaries=Vec::new();
+    let mut simple=true;
+    if let Some(args)=args{
+        for (i,e) in args.iter().take(MAX_BOUNDARY_ARGS).enumerate(){
+            let (inputs,opaque,truncated)=expression_inputs(e);
+            // Conservatively exclude named assignments, nested calls
+            // (including arglist expansion) and other opaque syntax.
+            simple&=!opaque&&!truncated&&!matches!(e,Expression::AssignOp{..});
+            summaries.push(json!({"index":i,"inputs":inputs,"opaque":opaque,"inputsTruncated":truncated}));
+        }
+    }
+    let status=if target.is_none(){"unresolved_target"}
+        else if args.is_none(){"unmodeled_arguments"}
+        else if matches!(kind,"parent"|"self")&&argument_count==Some(0){"implicit_arguments"}
+        else if target.is_some_and(|p|p.is_varargs()){"varargs_target"}
+        else if argument_count.unwrap_or(0)>MAX_BOUNDARY_ARGS||parameter_count.unwrap_or(0)>MAX_BOUNDARY_ARGS{"capacity"}
+        else if !simple{"opaque_arguments"}
+        else if argument_count.unwrap_or(0)>params.len(){"extra_arguments"}
+        else if params.iter().collect::<BTreeSet<_>>().len()!=params.len(){"ambiguous_parameters"}
+        else{"positional_candidate"};
+    let mut return_projection=json!({"status":"unsupported"});
+    if status=="positional_candidate"{
+        for (i,row) in summaries.iter_mut().enumerate(){row["parameter"]=json!({"index":i,"name":params[i]});}
+        if let Some(p)=target{
+            if let Some(code)=&p.get().code{
+                if code.len()==1{
+                    if let Statement::Return(Some(e))=&code[0].elem{
+                        let mut inputs=BTreeSet::new();let mut budget=128;
+                        if direct_return_inputs(e,&params,&mut inputs,0,&mut budget){
+                            let omitted:Vec<_>=inputs.iter().copied().filter(|&i|i>=summaries.len()).collect();
+                            let mut caller_inputs=BTreeSet::<String>::new();
+                            for &i in &inputs{
+                                if let Some(row)=summaries.get(i){
+                                    if let Some(labels)=row["inputs"].as_array(){
+                                        for label in labels{if let Some(label)=label.as_str(){caller_inputs.insert(label.to_owned());}}
+                                    }
+                                }
+                            }
+                            return_projection=json!({"status":if omitted.is_empty(){"direct_parameter_expression"}else{"omitted_parameter_dependency"},
+                                "parameterIndices":inputs,"providedArgumentInputs":caller_inputs,"omittedParameterIndices":omitted});
+                        }
+                    }
+                }
+            }
+        }
+    }
+    json!({"mappingStatus":status,"argumentCount":argument_count,"parameterCount":parameter_count,
+        "arguments":summaries,"argumentsTruncated":argument_count.is_some_and(|n|n>MAX_BOUNDARY_ARGS),
+        "parameters":params,"parametersTruncated":parameter_count.is_some_and(|n|n>MAX_BOUNDARY_ARGS),
+        "omittedParameters":if status=="positional_candidate"{json!(&params[argument_count.unwrap_or(0)..])}else{Value::Null},
+        "returnDependency":return_projection})
+}
 struct Visitor<'a> {
     tree: &'a ObjectTree,
     proc: ProcRef<'a>,
@@ -185,6 +281,7 @@ struct Visitor<'a> {
     resource_literals: Option<Vec<(String,dm::Location)>>,
     accesses:Option<AccessCollector>,
     flow:Option<FlowCollector>,
+    boundaries:Option<BoundaryCollector>,
     scopes: Vec<BTreeMap<String, Option<TypeRef<'a>>>>,
 }
 impl<'a> Visitor<'a> {
@@ -224,14 +321,18 @@ impl<'a> Visitor<'a> {
         self.opt(v.value.as_ref());
         self.bind(&v.name,Some(&v.var_type));
     }
-    fn add(&mut self, location:dm::Location,name:&str,kind:&'static str,resolution:&'static str,target:Option<ProcRef<'a>>) {
-        self.add_typed(location,name,kind,resolution,target,None);
+    fn add(&mut self, location:dm::Location,name:&str,kind:&'static str,resolution:&'static str,target:Option<ProcRef<'a>>,args:Option<&[Expression]>) {
+        self.add_typed(location,name,kind,resolution,target,None,args);
     }
-    fn add_typed(&mut self,location:dm::Location,name:&str,kind:&'static str,resolution:&'static str,target:Option<ProcRef<'a>>,receiver:Option<TypeRef<'a>>) {
+    fn add_typed(&mut self,location:dm::Location,name:&str,kind:&'static str,resolution:&'static str,target:Option<ProcRef<'a>>,receiver:Option<TypeRef<'a>>,args:Option<&[Expression]>) {
         if self.resource_literals.is_some()||self.accesses.is_some()||self.flow.is_some(){return;}
-        self.sites.push(Site {location,name:name.to_owned(),kind,
+        let site=Site {location,name:name.to_owned(),kind,
             resolution:if target.is_some(){resolution}else{"unresolved"},
-            target:target.map(Key::of),receiver_type:receiver.map(|ty|ty.path.clone())});
+            target:target.map(Key::of),receiver_type:receiver.map(|ty|ty.path.clone())};
+        if let Some(b)=&mut self.boundaries{
+            if b.rows.len()>=MAX_BOUNDARIES{b.truncated=true;return;}
+            b.rows.push((site,boundary_details(target,args,kind)));
+        }else{self.sites.push(site);}
     }
     fn args(&mut self,args:&[Expression]) {for e in args {
         // Named arguments and associative list entries share assignment AST
@@ -317,16 +418,16 @@ impl<'a> Visitor<'a> {
                     Term::Call(name,args)=>{
                         let target=self.proc.ty().get_proc(name).or_else(||self.tree.root().get_proc(name));
                         let resolution=if target.is_some_and(|p|p.ty().is_root()){"exact"}else{"static_candidate"};
-                        self.add_typed(at,name,"unqualified",resolution,target,if resolution=="static_candidate"{Some(self.proc.ty())}else{None});self.args(args);
+                        self.add_typed(at,name,"unqualified",resolution,target,if resolution=="static_candidate"{Some(self.proc.ty())}else{None},Some(args));self.args(args);
                         receiver=self.return_type(target);
                     }
                     Term::GlobalCall(name,args)=>{
                         let target=self.tree.root().get_proc(name);
-                        self.add(at,name,"global","exact",target);self.args(args);
+                        self.add(at,name,"global","exact",target,Some(args));self.args(args);
                         receiver=self.return_type(target);
                     }
-                    Term::SelfCall(args)=>{let p=self.proc;self.add(at,p.name(),"self","exact",Some(p));self.args(args);receiver=self.return_type(Some(p));}
-                    Term::ParentCall(args)=>{let p=self.proc;let target=p.parent_proc();self.add(at,p.name(),"parent","exact",target);self.args(args);receiver=self.return_type(target);}
+                    Term::SelfCall(args)=>{let p=self.proc;self.add(at,p.name(),"self","exact",Some(p),Some(args));self.args(args);receiver=self.return_type(Some(p));}
+                    Term::ParentCall(args)=>{let p=self.proc;let target=p.parent_proc();self.add(at,p.name(),"parent","exact",target,Some(args));self.args(args);receiver=self.return_type(target);}
                     Term::Ident(id)=>{if let Some(c)=&mut self.accesses{c.record(at,false,id.as_str(),base_mode);}receiver=self.identifier(id);}
                     Term::GlobalIdent(id)=>{if let Some(c)=&mut self.accesses{c.record(at,false,id.as_str(),base_mode);}receiver=self.field_type(self.tree.root(),id);}
                     Term::Expr(e)=>{receiver=self.expr_mode(e,base_mode);}
@@ -336,16 +437,16 @@ impl<'a> Visitor<'a> {
                         let path=prefab.path.to_string();
                         receiver=self.tree.find(&path);
                         let target=receiver.and_then(|t|t.get_proc("New"));
-                        self.add_typed(at,"New","constructor","static_candidate",target,receiver);
+                        self.add_typed(at,"New","constructor","static_candidate",target,receiver,None);
                         for (_,v) in prefab.vars.iter(){self.expr(v);}
                         if let Some(args)=args{self.args(args);}
                     }
-                    Term::NewImplicit{args}|Term::NewMiniExpr{args,..}=>{self.add(at,"New","constructor","unresolved",None);if let Some(args)=args{self.args(args);}}
+                    Term::NewImplicit{args}|Term::NewMiniExpr{args,..}=>{self.add(at,"New","constructor","unresolved",None,None);if let Some(args)=args{self.args(args);}}
                     Term::List(args)=>{self.args(args);receiver=self.tree.find("/list");}
                     Term::Input{args,in_list,..}|Term::Locate{args,in_list}=>{self.args(args);self.opt(in_list.as_deref());}
                     Term::Pick(args)=>{for (w,e) in args.iter(){self.opt(w.as_ref());self.expr(e);}}
-                    Term::DynamicCall(a,b)=>{self.add(at,"call","dynamic","unresolved",None);self.args(a);self.args(b);}
-                    Term::ExternalCall{library,function,args}=>{self.add(at,"call_ext","external","unresolved",None);self.opt(library.as_deref());self.expr(function);self.args(args);}
+                    Term::DynamicCall(a,b)=>{self.add(at,"call","dynamic","unresolved",None,None);self.args(a);self.args(b);}
+                    Term::ExternalCall{library,function,args}=>{self.add(at,"call_ext","external","unresolved",None,Some(args));self.opt(library.as_deref());self.expr(function);self.args(args);}
                     Term::Resource(path)=>{if let Some(items)=&mut self.resource_literals{items.push((path.clone(),at));}}
                     Term::Null|Term::Int(_)|Term::Float(_)|Term::String(_)|Term::As(_)|Term::__PROC__|Term::__TYPE__|Term::__IMPLIED_TYPE__=>{}
                 }
@@ -368,7 +469,7 @@ impl<'a> Visitor<'a> {
                                 else if global{("global",self.tree.root().get_proc(name))}
                                 else{(if src{"src"}else{"member"},receiver.and_then(|ty|ty.get_proc(name)))};
                             self.add_typed(f.location,name,kind,if kind=="global"{"exact"}else{"static_candidate"},target,
-                                if checked && !global{receiver}else{None});
+                                if checked && !global{receiver}else{None},Some(args));
                             self.args(args);
                             receiver=self.return_type(target);
                         }
@@ -382,7 +483,7 @@ impl<'a> Visitor<'a> {
     }
 }
 fn sites<'a>(tree:&'a ObjectTree,p:ProcRef<'a>)->Vec<Site>{
-    let mut v=Visitor{tree,proc:p,sites:Vec::new(),resource_literals:None,accesses:None,flow:None,scopes:vec![BTreeMap::new()]};
+    let mut v=Visitor{tree,proc:p,sites:Vec::new(),resource_literals:None,accesses:None,flow:None,boundaries:None,scopes:vec![BTreeMap::new()]};
     for param in p.get().parameters.iter(){
         v.opt(param.default.as_ref());v.opt(param.in_list.as_ref());
         v.bind(&param.name,Some(&param.var_type));
@@ -391,7 +492,7 @@ fn sites<'a>(tree:&'a ObjectTree,p:ProcRef<'a>)->Vec<Site>{
     v.sites
 }
 pub(super) fn resource_literals<'a>(tree:&'a ObjectTree,p:ProcRef<'a>)->Vec<(String,dm::Location)>{
-    let mut v=Visitor{tree,proc:p,sites:Vec::new(),resource_literals:Some(Vec::new()),accesses:None,flow:None,scopes:vec![BTreeMap::new()]};
+    let mut v=Visitor{tree,proc:p,sites:Vec::new(),resource_literals:Some(Vec::new()),accesses:None,flow:None,boundaries:None,scopes:vec![BTreeMap::new()]};
     for param in p.get().parameters.iter(){
         v.opt(param.default.as_ref());v.opt(param.in_list.as_ref());
         v.bind(&param.name,Some(&param.var_type));
@@ -404,7 +505,7 @@ fn build_file_accesses(tree:&ObjectTree,file:dm::FileId)->AccessCollector{
     'types: for ty in tree.iter_types(){for p in ty.iter_self_procs(){
         if p.get().location.file!=file{continue;}
         let mut v=Visitor{tree,proc:p,sites:Vec::new(),resource_literals:None,
-            accesses:Some(result),flow:None,scopes:vec![BTreeMap::new()]};
+            accesses:Some(result),flow:None,boundaries:None,scopes:vec![BTreeMap::new()]};
         for param in p.get().parameters.iter(){
             v.opt(param.default.as_ref());v.opt(param.in_list.as_ref());v.bind(&param.name,Some(&param.var_type));
         }
@@ -416,13 +517,31 @@ fn build_file_accesses(tree:&ObjectTree,file:dm::FileId)->AccessCollector{
 }
 fn data_flow(ctx:&dm::Context,tree:&ObjectTree,p:ProcRef,offset:usize,limit:usize)->Value{
     let mut v=Visitor{tree,proc:p,sites:Vec::new(),resource_literals:None,accesses:None,
-        flow:Some(FlowCollector::default()),scopes:vec![BTreeMap::new()]};
+        flow:Some(FlowCollector::default()),boundaries:None,scopes:vec![BTreeMap::new()]};
     if let Some(code)=&p.get().code{v.block(code);}
     let flow=v.flow.take().expect("flow collector");
     let incomplete=flow.truncated||flow.sites.iter().any(|s|s.opaque||s.truncated);
     json!({"procedure":Key::of(p).value(),"hasBody":p.get().code.is_some(),"events":page(flow.sites.iter().map(|s|s.value(ctx)).collect(),offset,limit),
         "truncated":flow.truncated,"containsOpaqueOrTruncatedInputs":incomplete,"complete":false,
         "maxEvents":MAX_FLOW_EVENTS,"coverage":"Syntactic RHS dependencies, local initializers, explicit assignments and returns in a single parsed procedure. Compound assignments include destination as an input. Names are not resolved binding identities. No CFG, reaching definitions, alias analysis, implicit writes, parameter defaults, loop initializer inventory or interprocedural propagation. Complex destinations and opaque expressions require review."})
+}
+fn interprocedural(ctx:&dm::Context,tree:&ObjectTree,p:ProcRef,offset:usize,limit:usize)->Value{
+    let key=Key::of(p);
+    let mut v=Visitor{tree,proc:p,sites:Vec::new(),resource_literals:None,accesses:None,flow:None,
+        boundaries:Some(BoundaryCollector::default()),scopes:vec![BTreeMap::new()]};
+    // Only the body is visited; parameter default calls are excluded.
+    for param in p.get().parameters.iter(){v.bind(&param.name,Some(&param.var_type));}
+    if let Some(code)=&p.get().code{v.block(code);}
+    let b=v.boundaries.take().expect("boundary collector");
+    let rows=b.rows.iter().map(|(site,details)|{
+        let mut row=site.value(ctx,&key);
+        row["boundary"]=details.clone();
+        row
+    }).collect();
+    json!({"procedure":key.value(),"hasBody":p.get().code.is_some(),"complete":false,
+        "truncated":b.truncated,"maxCallSites":MAX_BOUNDARIES,"maxArguments":MAX_BOUNDARY_ARGS,
+        "calls":page(rows,offset,limit),
+        "coverage":"One-hop syntactic argument-to-parameter candidates and single-return scalar parameter expression dependencies in the statically selected callee. Body calls only; no default evaluation, named/expanded argument resolution, implicit parent/self argument forwarding, constructor mapping, runtime dispatch guarantee, semantic caller binding IDs, side-effect or transitive propagation. Unresolved and opaque cases are explicit."})
 }
 fn find<'a>(tree:&'a ObjectTree,key:&Key)->Option<ProcRef<'a>>{
     tree.find(&key.owner)?.iter_self_procs().find(|p|p.name()==key.name && p.index()==key.index)
@@ -682,6 +801,7 @@ pub(super) fn query(ctx:&dm::Context,tree:&ObjectTree,q:&Value,offset:usize,limi
             super::control_flow::reaching(ctx,proc,name,binding,offset,limit,q["method"].as_str()==Some("ssa"))?
         },
         "data_flow"=>data_flow(ctx,tree,proc,offset,limit),
+        "interprocedural_flow"=>interprocedural(ctx,tree,proc,offset,limit),
         "callees"=>json!({"procedure":key.value(),"coverage":coverage,"calls":page(sites(tree,proc).iter().map(|s|s.value(ctx,&key)).collect(),offset,limit)}),
         "callers"=>{
             reverse.ensure(tree)?;
