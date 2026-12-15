@@ -125,3 +125,13 @@ var/const/dm_mcp_global_mask = (1 << 4) | 3
     dm_mcp_rename_target()
     var/text = "dm_mcp_rename_target"
     return text
+
+
+/obj/dm_mcp_map_probe
+    icon = 'probe.dmi'
+
+/obj/dm_mcp_map_probe/child
+    var/list/resource_list = list('probe.dmi', 'probe.dmi')
+
+/proc/dm_mcp_resource_probe()
+    return 'probe.dmi'

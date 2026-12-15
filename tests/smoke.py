@@ -4,6 +4,14 @@ from pathlib import Path
 temp = tempfile.TemporaryDirectory()
 root = Path(temp.name) / "fixture"
 shutil.copytree(Path(__file__).resolve().parent / "fixture", root)
+import struct, zlib
+def chunk(tag, data):
+    return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+description = b'# BEGIN DMI\nversion = 4.0\n\twidth = 1\n\theight = 1\nstate = "idle"\n\tdirs = 4\n\tframes = 1\nstate = "run"\n\tdirs = 1\n\tframes = 2\n\tdelay = 1,2\n\tmovement = 1\nstate = "idle"\n\tdirs = 1\n\tframes = 1\n# END DMI\n'
+png = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack(">IIBBBBB", 4, 2, 8, 6, 0, 0, 0))
+png += chunk(b'tEXt', b'Description\0' + description)
+png += chunk(b'IDAT', zlib.compress((b'\0' + b'\0'*16)*2)) + chunk(b'IEND', b'')
+(root / "probe.dmi").write_bytes(png)
 env = dict(os.environ, DM_MCP_ROOT=str(root))
 p = subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8", env=env)
 q = queue.Queue()
@@ -228,14 +236,6 @@ try:
     stale_rename = call(264, "dm_prepare_rename", dict(file="probe.dm", line=rename_line, column=5, newName="dm_mcp_rename_collision", expectedRevision=rename["revision"]))
     assert "error" in stale_rename, stale_rename
     # Resource analysis uses real DMM/TGM parser and generated PNG/DMI metadata.
-    import struct, zlib
-    def chunk(tag, data):
-        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
-    description = b'# BEGIN DMI\nversion = 4.0\n\twidth = 1\n\theight = 1\nstate = "idle"\n\tdirs = 4\n\tframes = 1\nstate = "run"\n\tdirs = 1\n\tframes = 2\n\tdelay = 1,2\n\tmovement = 1\nstate = "idle"\n\tdirs = 1\n\tframes = 1\n# END DMI\n'
-    png = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack(">IIBBBBB", 4, 2, 8, 6, 0, 0, 0))
-    png += chunk(b'tEXt', b'Description\0' + description)
-    png += chunk(b'IDAT', zlib.compress((b'\0' + b'\0'*16)*2)) + chunk(b'IEND', b'')
-    (root / "probe.dmi").write_bytes(png)
     map_info = call(270, "dm_get_map_info", dict(file="probe.dmm"))
     assert (map_info["width"], map_info["height"], map_info["levels"]) == (2, 2, 1), map_info
     assert map_info["tileCount"] == 4 and map_info["placedObjects"] == 12, map_info
@@ -258,6 +258,26 @@ try:
     assert "error" in call(278, "dm_get_map_info", dict(file="invalid.dmm"))
     (root / "invalid.dmi").write_bytes(b"not an icon")
     assert "error" in call(279, "dm_get_icon_states", dict(file="invalid.dmi"))
+    call(289, "dm_get_map_info", dict(file="probe_tgm.dmm"))
+    cached = call(280, "dm_get_map_info", dict(file="probe_tgm.dmm"))
+    assert cached["cache"]["hit"], cached
+    before_resource = call(281, "dm_index_status", {})
+    assert before_resource["resourceStarts"] == 1, before_resource
+    refs = call(282, "dm_find_resource_references", dict(query="probe.dmi", exact=True))
+    assert any(v["kind"] == "proc_literal" and v["name"] == "dm_mcp_resource_probe" for v in refs["references"]["items"]), refs
+    assert any(v["kind"] == "initial_value" and v["name"] == "resource_list" for v in refs["references"]["items"]), refs
+    refs2 = call(283, "dm_find_resource_references", dict(query="probe.dmi", exact=True, expectedRevision=refs["revision"]))
+    assert refs2["references"] == refs["references"] and refs2["index"]["hits"] == refs["index"]["hits"] + 1, refs2
+    valid = call(284, "dm_validate_map_types", dict(file="probe.dmm"))
+    assert valid["types"]["unknownOnPage"] == 0, valid
+    bad_map = root / "unknown.dmm"
+    bad_map.write_text('"a" = (/obj/dm_mcp_missing_map_type,/turf,/area)\n(1,1,1) = {"\na\n"}\n', encoding="utf-8")
+    unknown = call(285, "dm_validate_map_types", dict(file="unknown.dmm"))
+    assert unknown["types"]["unknownOnPage"] == 1, unknown
+    bad_map.write_text('"a" = (/obj/dm_mcp_map_probe,/turf,/area)\n(1,1,1) = {"\na\n"}\n', encoding="utf-8")
+    assert "error" in call(286, "dm_validate_map_types", dict(file="unknown.dmm", expectedSha256=unknown["sha256"]))
+    changed = call(287, "dm_validate_map_types", dict(file="unknown.dmm"))
+    assert changed["types"]["unknownOnPage"] == 0, changed
     check = call(7, "dm_check_errors", dict(parseOnly=True))
     assert check["exitCode"] == 0 and "Found " in check["stdout"], check
     assert "unknown argument" not in check["stderr"], check

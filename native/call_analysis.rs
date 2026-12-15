@@ -148,7 +148,8 @@ impl<'a> Visitor<'a> {
                     Term::Pick(args)=>{for (w,e) in args.iter(){self.opt(w.as_ref());self.expr(e);}}
                     Term::DynamicCall(a,b)=>{self.add(at,"call","dynamic","unresolved",None);self.args(a);self.args(b);}
                     Term::ExternalCall{library,function,args}=>{self.add(at,"call_ext","external","unresolved",None);self.opt(library.as_deref());self.expr(function);self.args(args);}
-                    Term::Null|Term::Int(_)|Term::Float(_)|Term::String(_)|Term::Resource(_)|Term::As(_)|Term::__PROC__|Term::__TYPE__|Term::__IMPLIED_TYPE__=>{}
+                    Term::Resource(path)=>{if let Some(items)=&mut self.resource_literals{items.push((path.clone(),at));}}
+                    Term::Null|Term::Int(_)|Term::Float(_)|Term::String(_)|Term::As(_)|Term::__PROC__|Term::__TYPE__|Term::__IMPLIED_TYPE__=>{}
                 }
                 for (i,f) in follow.iter().enumerate(){
                     let global=i==0 && matches!(&term.elem,Term::Ident(id) if id.as_str()=="global");
@@ -179,13 +180,22 @@ impl<'a> Visitor<'a> {
     }
 }
 fn sites<'a>(tree:&'a ObjectTree,p:ProcRef<'a>)->Vec<Site>{
-    let mut v=Visitor{tree,proc:p,sites:Vec::new(),scopes:vec![BTreeMap::new()]};
+    let mut v=Visitor{tree,proc:p,sites:Vec::new(),resource_literals:None,scopes:vec![BTreeMap::new()]};
     for param in p.get().parameters.iter(){
         v.opt(param.default.as_ref());v.opt(param.in_list.as_ref());
         v.bind(&param.name,Some(&param.var_type));
     }
     if let Some(code)=&p.get().code {v.block(code);}
     v.sites
+}
+pub(super) fn resource_literals<'a>(tree:&'a ObjectTree,p:ProcRef<'a>)->Vec<(String,dm::Location)>{
+    let mut v=Visitor{tree,proc:p,sites:Vec::new(),resource_literals:Some(Vec::new()),scopes:vec![BTreeMap::new()]};
+    for param in p.get().parameters.iter(){
+        v.opt(param.default.as_ref());v.opt(param.in_list.as_ref());
+        v.bind(&param.name,Some(&param.var_type));
+    }
+    if let Some(code)=&p.get().code {v.block(code);}
+    v.resource_literals.unwrap_or_default()
 }
 fn find<'a>(tree:&'a ObjectTree,key:&Key)->Option<ProcRef<'a>>{
     tree.find(&key.owner)?.iter_self_procs().find(|p|p.name()==key.name && p.index()==key.index)

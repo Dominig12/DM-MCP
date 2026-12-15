@@ -164,6 +164,14 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> IconStates(string file, string query = "", int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
         => ResourceQueries.Run(workspace, file, ".dmi", new { method = "icon_states", query, offset = Math.Max(0, offset), limit = Math.Clamp(limit, 1, 100) }, cancellationToken);
 
+    [McpServerTool(Name = "dm_find_resource_references"), Description("Find explicit resource literals in visited procedure AST and folded variable initializers. Exact or substring match on raw DM resource path. No dynamic runtime loads or filesystem resolution; paginated per revision.")]
+    public Task<string> ResourceReferences(string query = "", bool exact = false, int offset = 0, int limit = 30, long? expectedRevision = null, CancellationToken cancellationToken = default)
+        => workspace.Graph("resource_refs", "", query, exact, offset, limit, cancellationToken, expectedRevision: expectedRevision);
+
+    [McpServerTool(Name = "dm_validate_map_types"), Description("Validate one page of placed DMM/TGM type paths against the active DME. Reports known/unknown with placement counts. Pass returned expectedRevision and expectedSha256 to continue.")]
+    public Task<string> ValidateMapTypes(string file, int offset = 0, int limit = 30, long? expectedRevision = null, string? expectedSha256 = null, CancellationToken cancellationToken = default)
+        => ResourceQueries.ValidateMap(workspace, file, offset, limit, expectedRevision, expectedSha256, cancellationToken);
+
     [McpServerTool(Name = "dm_get_diagnostics"), Description("Structured parser or DreamChecker diagnostics from the active DME. Mode parse or check; filter severity, exact code and file; paginated. Includes notes, summary, revision and fatal-parse status. Full checker runs once per worker unless invalidated.")]
     public Task<string> Diagnostics(string mode = "parse", string file = "", string severity = "all", string code = "", int offset = 0, int limit = 30, int timeoutSeconds = 300, long? expectedRevision = null, CancellationToken cancellationToken = default)
         => workspace.Graph("diagnostics", file, mode, false, offset, limit, cancellationToken, severity: severity, code: code, timeoutSeconds: timeoutSeconds, expectedRevision: expectedRevision);

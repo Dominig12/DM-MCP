@@ -95,6 +95,13 @@ try:
         assert tile["objects"]["total"] > 0, tile
         icon_info = call(24, "dm_get_icon_states", dict(file=str(icons[0].relative_to(root)), limit=5))
         assert icon_info["bitmapWidth"] > 0, icon_info
+        repeated = call(25, "dm_get_map_info", dict(file=str(maps[0].relative_to(root)), limit=5))
+        assert repeated["cache"]["hit"], repeated
+        refs = call(26, "dm_find_resource_references", dict(query=".dmi", limit=5))
+        assert refs["index"]["sites"] > 1000 and refs["references"]["total"] > 0, refs
+        validated = call(27, "dm_validate_map_types", dict(file=str(maps[0].relative_to(root)), limit=5))
+        assert len(validated["types"]["items"]) > 0, validated
+        print("BlueMoon resource index:", refs["index"], flush=True)
         print("BlueMoon resources:", maps[0].name, map_info["tileCount"], icons[0].name, icon_info["stateCount"], flush=True)
         print("BlueMoon dispatch targets:", dispatch["targets"]["total"], "receiver types:", dispatch["receiverTypesExamined"], flush=True)
         print("BlueMoon variable context:", wait["effective"], flush=True)

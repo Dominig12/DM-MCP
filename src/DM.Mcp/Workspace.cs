@@ -9,6 +9,8 @@ public sealed class Workspace : IDisposable
     private readonly FileSystemWatcher watcher;
     private LspSession? worker;
     private GraphSession? graph;
+    private GraphSession? resources;
+    private int resourceStarts;
     private long graphRevision = -1;
     private DateTime graphStartedUtc;
     private int graphStarts;
@@ -46,11 +48,12 @@ public sealed class Workspace : IDisposable
         await gate.WaitAsync(token);
         try
         {
-            if (refresh) { Invalidate(); DropWorker(); DropGraph(); }
+            if (refresh) { Invalidate(); DropWorker(); DropGraph(); DropResources(); }
             return JsonSerializer.Serialize(new {
                 revision = Interlocked.Read(ref revision), indexedRevision, workerStarts = starts,
                 semanticRequests = requests, cacheHits, cacheEntries = cache.Count, cacheChars, workerPid = worker?.Pid, dirty = worker is null || !worker.IsAlive || indexedRevision != Interlocked.Read(ref revision) || DateTime.UtcNow - lastStartUtc >= MaxIndexAge,
                 graphStarts, graphRevision, graphDirty = graph is null || !graph.IsAlive || graphRevision != Interlocked.Read(ref revision) || DateTime.UtcNow - graphStartedUtc >= MaxIndexAge,
+                resourceStarts, resourceAlive = resources is not null && resources.IsAlive,
                 mode = "persistent-worker/full-reparse-on-invalidation"
             });
         }
@@ -69,6 +72,7 @@ public sealed class Workspace : IDisposable
         watcher.Dispose();
         DropWorker();
         DropGraph();
+        DropResources();
         gate.Dispose();
     }
     private async Task<LspSession> GetWorker(CancellationToken token)
@@ -90,6 +94,36 @@ public sealed class Workspace : IDisposable
             return lsp;
         }
         catch { lsp.Dispose(); throw; }
+    }
+    private void DropResources()
+    {
+        resources?.Dispose();
+        resources = null;
+    }
+    internal async Task ResetResources(CancellationToken token)
+    {
+        await gate.WaitAsync(token);
+        try { DropResources(); }
+        finally { gate.Release(); }
+    }
+    internal async Task<JsonElement> Resource(object query, CancellationToken token)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(120));
+        await gate.WaitAsync(timeout.Token);
+        try
+        {
+            if (resources is null || !resources.IsAlive)
+            {
+                DropResources();
+                resources = new GraphSession(StartInfo(Tool("dm-mcp-resources", "DM_MCP_RESOURCES"), []));
+                await resources.Initialize(timeout.Token);
+                resourceStarts++;
+            }
+            return await resources.Query(query, timeout.Token);
+        }
+        catch { DropResources(); throw; }
+        finally { gate.Release(); }
     }
     private void DropGraph()
     {
@@ -122,7 +156,7 @@ public sealed class Workspace : IDisposable
                 if (current != Interlocked.Read(ref revision)) continue;
                 if (answer.TryGetProperty("error", out var error))
                     return JsonSerializer.Serialize(new { error = error.GetString(), revision = current });
-                if (method is "diagnostics" or "var_context" or "var_list")
+                if (method is "diagnostics" or "var_context" or "var_list" or "resource_refs" or "resource_types")
                 {
                     var data = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(answer.GetProperty("result").GetRawText())!;
                     data["revision"] = JsonSerializer.SerializeToElement(current);

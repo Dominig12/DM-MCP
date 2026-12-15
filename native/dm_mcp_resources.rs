@@ -3,7 +3,8 @@ use dmm_tools::dmm::{Map,Coord3,Key,Prefab};
 use dmm_tools::dmi::{Metadata,State};
 use serde_json::{Value,json};
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path,PathBuf};
+use std::io::{self,BufRead,Write};
 
 const MAX_FILE_BYTES:u64=64*1024*1024;
 const MAX_TILES:usize=4_000_000;
@@ -40,8 +41,7 @@ fn prefab(p:&Prefab)->Value{
     json!({"path":bounded(&p.path,1000),"pathTruncated":p.path.chars().count()>1000,
         "overrides":vars,"overridesTotal":p.vars.len(),"overridesTruncated":vars.len()<p.vars.len()})
 }
-fn map_query(path:&Path,q:&Value,offset:usize,limit:usize)->Result<Value,String>{
-    let map=read_map(path)?;
+fn map_query(map:&Map,q:&Value,offset:usize,limit:usize)->Result<Value,String>{
     let (width,height,levels)=map.dim_xyz();
     let method=q["method"].as_str().unwrap_or("");
     if method=="tile"{
@@ -123,7 +123,7 @@ fn state(s:&State)->Value{
         "spriteOffset":s.offset,"loop":s.loop_,"rewind":s.rewind,"movement":s.movement,
         "delays":delays,"delaysTruncated":n>120})
 }
-fn icon_query(path:&Path,q:&Value,offset:usize,limit:usize)->Result<Value,String>{
+fn read_icon(path:&Path)->Result<(u32,u32,Metadata),String>{
     let bytes=std::fs::read(path).map_err(|e|e.to_string())?;
     if bytes.len()<33||&bytes[..8]!=b"\x89PNG\r\n\x1a\n"||&bytes[12..16]!=b"IHDR"{
         return Err("Expected a PNG-based DMI".into());
@@ -137,6 +137,9 @@ fn icon_query(path:&Path,q:&Value,offset:usize,limit:usize)->Result<Value,String
     if meta.width==0||meta.height==0||meta.width>width||meta.height>height{
         return Err("Invalid DMI frame dimensions".into());
     }
+    Ok((width,height,meta))
+}
+fn icon_query(width:u32,height:u32,meta:&Metadata,q:&Value,offset:usize,limit:usize)->Result<Value,String>{
     let capacity=u64::from(width/meta.width)*u64::from(height/meta.height);
     let declared=meta.states.iter().try_fold(0u64,|sum,s|{
         sum.checked_add((s.dirs.count() as u64).checked_mul(s.frames.count() as u64)?)
@@ -149,25 +152,63 @@ fn icon_query(path:&Path,q:&Value,offset:usize,limit:usize)->Result<Value,String
         "states":page(matches.iter().map(|s|state(s)),matches.len(),offset,limit),
         "delayUnit":"DMI ticks (deciseconds)","query":filter}))
 }
-fn run()->Result<Value,String>{
-    let arg=std::env::args().nth(1).ok_or("Expected JSON query")?;
-    let q:Value=serde_json::from_str(&arg).map_err(|e|e.to_string())?;
-    let file=q["file"].as_str().ok_or("Missing file")?;
-    let path=Path::new(file);
-    if std::fs::metadata(path).map_err(|e|e.to_string())?.len()>MAX_FILE_BYTES{return Err("Resource file exceeds 64 MiB".into());}
-    let offset=q["offset"].as_u64().unwrap_or(0).min(u32::MAX as u64) as usize;
-    let limit=q["limit"].as_u64().unwrap_or(30).clamp(1,100) as usize;
-    match q["method"].as_str().unwrap_or(""){
-        "map_info"|"map_find"|"tile"=>map_query(path,&q,offset,limit),
-        "icon_states"=>icon_query(path,&q,offset,limit),
-        _=>Err("Unknown resource query".into())
+#[derive(Default)]
+struct Cache{
+    map:Option<(PathBuf,String,Map)>,
+    icon:Option<(PathBuf,String,(u32,u32,Metadata))>,
+    hits:u64,
+    loads:u64,
+}
+impl Cache{
+    fn query(&mut self,q:&Value)->Result<Value,String>{
+        let file=q["file"].as_str().ok_or("Missing file")?;
+        let path=Path::new(file);
+        if std::fs::metadata(path).map_err(|e|e.to_string())?.len()>MAX_FILE_BYTES{return Err("Resource file exceeds 64 MiB".into());}
+        let hash=q["sha256"].as_str().ok_or("Missing content fingerprint")?;
+        let offset=q["offset"].as_u64().unwrap_or(0).min(u32::MAX as u64) as usize;
+        let limit=q["limit"].as_u64().unwrap_or(30).clamp(1,100) as usize;
+        let hit;
+        let mut result=match q["method"].as_str().unwrap_or(""){
+            "map_info"|"map_find"|"tile"=>{
+                hit=self.map.as_ref().is_some_and(|(p,h,_)|p==path&&h==hash);
+                if !hit{
+                    self.map=None;
+                    self.map=Some((path.to_owned(),hash.to_owned(),read_map(path)?));
+                    self.loads+=1;
+                }
+                map_query(&self.map.as_ref().unwrap().2,q,offset,limit)?
+            },
+            "icon_states"=>{
+                hit=self.icon.as_ref().is_some_and(|(p,h,_)|p==path&&h==hash);
+                if !hit{
+                    self.icon=None;
+                    self.icon=Some((path.to_owned(),hash.to_owned(),read_icon(path)?));
+                    self.loads+=1;
+                }
+                let (width,height,meta)=&self.icon.as_ref().unwrap().2;
+                icon_query(*width,*height,meta,q,offset,limit)?
+            },
+            _=>return Err("Unknown resource query".into())
+        };
+        if hit{self.hits+=1;}
+        result["cache"]=json!({"hit":hit,"hits":self.hits,"loads":self.loads,"maps":usize::from(self.map.is_some()),"icons":usize::from(self.icon.is_some())});
+        Ok(result)
     }
 }
-fn main(){
-    // Some upstream parsers assert on malformed input. Keep the MCP host alive.
-    let answer=match std::panic::catch_unwind(run){
-        Ok(Ok(v))=>v,Ok(Err(e))=>json!({"error":bounded(&e,2000)}),
-        Err(_)=>json!({"error":"Malformed resource or upstream parser assertion"})
-    };
-    println!("{answer}");
+fn main()->io::Result<()>{
+    let mut cache=Cache::default();
+    let mut out=io::stdout().lock();
+    writeln!(out,"{}",json!({"ready":true}))?;out.flush()?;
+    for line in io::stdin().lock().lines(){
+        let line=line?;
+        let answer=match serde_json::from_str::<Value>(&line){
+            Ok(q)=>match std::panic::catch_unwind(std::panic::AssertUnwindSafe(||cache.query(&q))){
+                Ok(Ok(v))=>v,Ok(Err(e))=>json!({"error":bounded(&e,2000)}),
+                Err(_)=>{cache=Cache::default();json!({"error":"Malformed resource or upstream parser assertion"})}
+            },
+            Err(e)=>json!({"error":e.to_string()}),
+        };
+        writeln!(out,"{answer}")?;out.flush()?;
+    }
+    Ok(())
 }

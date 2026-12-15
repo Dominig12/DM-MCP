@@ -43,7 +43,10 @@ try {
     $anchor = '                    max_x = max(max_x, curr_x);'
     if (-not $reader.Contains($anchor)) { throw 'DMM sparse grid guard anchor changed' }
     $reader = $reader.Replace($anchor, '                    if grid.len() > 4_000_000 { return Err(DMError::new(chars.location(), "Map tile count exceeds DM-MCP resource limit")); }' + "`n" + $anchor)
+    $reader = $reader.Replace('let mut curr_num = 0;', 'let mut curr_num: usize = 0;')
+    $reader = $reader.Replace('let (mut max_x, mut max_y, mut max_z) = (0, 0, 0);', 'let (mut max_x, mut max_y, mut max_z) = (0usize, 0usize, 0usize);')
     [IO.File]::WriteAllText($readerPath, $reader)
+    Copy-Item (Join-Path $PSScriptRoot '../native/resource_index.rs') (Join-Path $examples 'resource_index.rs')
     Push-Location $checkout
     try {
         rustup toolchain install 1.95.0 --profile minimal

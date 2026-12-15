@@ -4,6 +4,7 @@ mod call_analysis;
 mod preprocessor_index;
 mod diagnostics;
 mod constant_values;
+mod resource_index;
 use dreammaker as dm;
 use dm::objtree::{ObjectTree, TypeRef};
 use serde_json::{Value, json};
@@ -54,7 +55,7 @@ fn member(ctx: &dm::Context, ty: TypeRef<'_>, name: &str, proc_kind: bool) -> Op
             "location":loc(ctx,v.value.location)}))
     }
 }
-fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse: &mut call_analysis::ReverseIndex, pp: &preprocessor_index::PreprocessorIndex, diagnostics: &mut diagnostics::Diagnostics, fatal: bool) -> Result<Value,String> {
+fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse: &mut call_analysis::ReverseIndex, pp: &preprocessor_index::PreprocessorIndex, diagnostics: &mut diagnostics::Diagnostics, fatal: bool, resources: &mut resource_index::ResourceIndex) -> Result<Value,String> {
     let method=q["method"].as_str().ok_or("Missing method")?;
     if method=="diagnostics" {
         let offset=q["offset"].as_u64().unwrap_or(0).min(u32::MAX as u64) as usize;
@@ -65,6 +66,14 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse
         return constant_values::evaluate(q["name"].as_str().unwrap_or(""));
     }
     if fatal {return Err("Fatal parse: inspect dm_get_diagnostics before semantic queries".into());}
+    if matches!(method,"resource_refs"|"resource_types"){
+        let offset=q["offset"].as_u64().unwrap_or(0).min(u32::MAX as u64) as usize;
+        let limit=q["limit"].as_u64().unwrap_or(30).clamp(1,100) as usize;
+        let mut result=if method=="resource_refs"{resources.query(ctx,tree,q,offset,limit)?}else{resource_index::types(tree,q)?};
+        result["parseErrors"]=json!(errors);
+        result["partial"]=json!(errors>0||result["index"]["partial"].as_bool().unwrap_or(false));
+        return Ok(result);
+    }
     if method.starts_with("pp_") {
         let offset=q["offset"].as_u64().unwrap_or(0).min(u32::MAX as u64) as usize;
         let limit=q["limit"].as_u64().unwrap_or(30).clamp(1,100) as usize;
@@ -196,10 +205,11 @@ fn main() -> Result<(),Box<dyn std::error::Error>> {
     writeln!(out,"{}",json!({"ready":true,"fatalParse":fatal,"parseErrors":errors}))?;
     out.flush()?;
     let mut reverse = call_analysis::ReverseIndex::default();
+    let mut resources = resource_index::ResourceIndex::default();
     for line in io::stdin().lock().lines() {
         let line=line?;
         let answer=match serde_json::from_str::<Value>(&line) {
-            Ok(q)=>match query(&ctx,&tree,&q,errors,&mut reverse,&preprocessor,&mut diagnostics,fatal) {Ok(v)=>json!({"result":v}),Err(e)=>json!({"error":e})},
+            Ok(q)=>match query(&ctx,&tree,&q,errors,&mut reverse,&preprocessor,&mut diagnostics,fatal,&mut resources) {Ok(v)=>json!({"result":v}),Err(e)=>json!({"error":e})},
             Err(e)=>json!({"error":e.to_string()}),
         };
         writeln!(out,"{answer}")?;
