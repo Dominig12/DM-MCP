@@ -149,6 +149,7 @@ internal sealed class BuildArtifacts(Workspace workspace)
             if(expectedBuildId is not null&&expectedBuildId!=evidence.id)
                 return JsonSerializer.Serialize(new {status="build_id_mismatch",complete=false});
             string status;
+            string? detail=null;
             bool? sourceMatches=null,artifactMatches=null;
             long revision=workspace.CurrentRevision;
             try
@@ -161,8 +162,12 @@ internal sealed class BuildArtifacts(Workspace workspace)
                 status=revision!=current.revision||revision!=workspace.CurrentRevision?"changed_during_inspection":
                     sourceMatches==true&&artifactMatches==true?"observed_inputs_match":"observed_inputs_changed";
             }
-            catch(Exception e) when(ObservationFailure(e)){status="observation_unavailable";}
-            return JsonSerializer.Serialize(new {status,evidence,currentRevision=workspace.CurrentRevision,
+            catch(Exception e) when(ObservationFailure(e))
+            {
+                status=revision!=workspace.CurrentRevision?"changed_during_inspection":"observation_unavailable";
+                detail=e.Message;
+            }
+            return JsonSerializer.Serialize(new {status,detail,evidence,currentRevision=workspace.CurrentRevision,
                 revisionMatches=evidence.revision==workspace.CurrentRevision,sourceMatches,artifactMatches,complete=false,
                 coverage="Session-local observation of direct DreamMaker exit, selected source/config extension hashes and DMB bytes. Does not cover every compiler input, external dependencies, resources, compiler identity or runtime loaded bytes; not a build attestation. No disk writes."});
         }

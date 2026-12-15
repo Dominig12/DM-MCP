@@ -48,9 +48,9 @@ with tempfile.TemporaryDirectory() as temp:
     def deny(name,**args):
         result=request("tools/call",dict(name=name,arguments=args))
         assert result.get("isError"),result
-    def wait_logs(session,query):
+    def wait_logs(session,query,stream="all"):
         for _ in range(150):
-            data=call("dm_runtime_logs",expectedSession=session,query=query)
+            data=call("dm_runtime_logs",expectedSession=session,query=query,stream=stream)
             if data["items"]:return data
             time.sleep(.1)
         raise AssertionError("Missing runtime log: "+query)
@@ -72,10 +72,12 @@ with tempfile.TemporaryDirectory() as temp:
             assert call("dm_build_artifact_status",expectedBuildId="wrong")["status"]=="build_id_mismatch"
             source=root/"probe.dm";original=source.read_bytes()
             source.write_bytes(original+b"\\n// changed after build\\n")
-            changed=call("dm_build_artifact_status",expectedBuildId=build_id)
-            if changed["status"]=="changed_during_inspection":
-                time.sleep(.3)
+            # Source writes and watcher delivery are independent. Require
+            # the exact changed-content result once observation stabilizes.
+            for _ in range(20):
                 changed=call("dm_build_artifact_status",expectedBuildId=build_id)
+                if changed["status"]!="changed_during_inspection":break
+                time.sleep(.1)
             assert changed["status"]=="observed_inputs_changed" and not changed["sourceMatches"] and changed["artifactMatches"],changed
             deny("dm_runtime_start",file="probe.dmb",expectedBuildId=build_id)
             assert call("dm_runtime_status")["state"]=="idle"
@@ -120,14 +122,16 @@ with tempfile.TemporaryDirectory() as temp:
             assert incidents["buildLink"]==start["buildLink"],incidents
         else:
             wait_logs(sid,"DM_MCP_FILL_DONE")
-            long_line=call("dm_runtime_logs",expectedSession=sid,query="x"*40)
+            # The stdout marker does not order the separate stderr pump.
+            # Wait for the stderr end marker before inspecting its contents.
+            wait_logs(sid,"DM_MCP_INCIDENT_DONE",stream="stderr")
+            long_line=call("dm_runtime_logs",expectedSession=sid,query="x"*40,stream="stderr")
             assert long_line["items"][0]["truncated"] and len(long_line["items"][0]["text"])==2048,long_line
             for _ in range(50):
                 errors=call("dm_runtime_errors",expectedSession=sid)
                 if errors["items"]:break
                 time.sleep(.1)
             assert errors["items"][0]["message"]=="probe failure",errors
-            wait_logs(sid,"DM_MCP_INCIDENT_DONE")
             incidents=call("dm_runtime_incidents",sessionId=sid)
             assert incidents["retainedIncidents"]==1,incidents
             incident=incidents["items"][0]
