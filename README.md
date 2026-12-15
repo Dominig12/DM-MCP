@@ -71,7 +71,7 @@ When the workspace contains tgstation.dme, dependencies.sh and the standard tool
 
 Profiles: auto, direct, dm, low-memory, full, tgui, test-hermetic, test-full-map. The last two build test artifacts only; they do not start a world. The native pipeline may download dependencies or generate files as documented by the project. DM_MCP_ALLOW_BUILD=1 authorizes running trusted local project code; it is disabled by default. DM_MCP_DREAMMAKER only applies to direct mode; project builds use the project's compiler discovery. The MCP client timeout should exceed the selected compilation timeout (up to 1800 seconds). For workspaces with additional generated DME files, set DM_MCP_DME=tgstation.dme explicitly. Compilation returns the exit code, elapsed time, and bounded stdout/stderr with both start and end preserved.
 
-An independent BlueMoon compatibility workflow checks out a pinned revision and runs the semantic tools and native DM build on Linux. It does not publish releases or modify BlueMoon. Normal releases still depend on the cross-platform core CI.
+An independent BlueMoon compatibility workflow checks out a pinned revision, restores an exact-version BYOND cache, and runs semantic tools on Linux even if the official BYOND download fails. Native compilation runs only if the pinned compiler is installed. A blocked installation is explicitly reported as a failed compatibility check, not as a successful build. It does not publish releases or modify BlueMoon. Normal releases still depend on the cross-platform core CI.
 
 ## Build and test
 

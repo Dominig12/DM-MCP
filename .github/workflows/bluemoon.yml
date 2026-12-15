@@ -14,7 +14,7 @@ concurrency:
   group: bluemoon-compat-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  native-build:
+  compatibility:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -35,7 +35,20 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24.23.0'
+      - name: Read pinned BYOND version
+        id: versions
+        working-directory: station
+        run: |
+          source dependencies.sh
+          echo "byond=$BYOND_MAJOR.$BYOND_MINOR" >> "$GITHUB_OUTPUT"
+      - name: Restore exact BYOND cache
+        uses: actions/cache@v4
+        with:
+          path: ~/BYOND
+          key: bluemoon-byond-${{ runner.os }}-${{ steps.versions.outputs.byond }}
       - name: Install BYOND from BlueMoon's pinned setup
+        id: byond
+        continue-on-error: true
         working-directory: station
         env:
           BYOND_ALLOW_STALE_CACHE: '0'
@@ -50,8 +63,16 @@ jobs:
       - name: Install semantic tools
         shell: pwsh
         run: ./toolkit/scripts/install-deps.ps1 -Destination (Join-Path $PWD 'toolkit/dist/tools')
-      - name: Native compile and semantic smoke test through MCP
-        run: python3 toolkit/tests/bluemoon.py "$PWD/station" "$PWD/toolkit/dist/app/dm-mcp"
+      - name: Semantic smoke test through MCP
+        run: python3 toolkit/tests/bluemoon.py "$PWD/station" "$PWD/toolkit/dist/app/dm-mcp" --semantic-only
+      - name: Native compile through MCP
+        if: steps.byond.outcome == 'success'
+        run: python3 toolkit/tests/bluemoon.py "$PWD/station" "$PWD/toolkit/dist/app/dm-mcp" --compile-only
+      - name: Report blocked native build
+        if: always() && steps.byond.outcome == 'failure'
+        run: |
+          echo "::error::Pinned BYOND installation failed. Native compilation is unverified; see installer log. Semantic check runs independently."
+          exit 1
       - name: Upload compilation log
         if: always()
         uses: actions/upload-artifact@v4

@@ -2,7 +2,9 @@ import json, os, queue, subprocess, sys, threading
 from pathlib import Path
 
 root = Path(sys.argv[1]).resolve()
-env = dict(os.environ, DM_MCP_ROOT=str(root), DM_MCP_DME="tgstation.dme", DM_MCP_ALLOW_BUILD="1")
+semantic_only = "--semantic-only" in sys.argv[3:]
+compile_only = "--compile-only" in sys.argv[3:]
+env = dict(os.environ, DM_MCP_ROOT=str(root), DM_MCP_DME="tgstation.dme", DM_MCP_ALLOW_BUILD="0" if semantic_only else "1")
 p = subprocess.Popen([sys.argv[2]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8", env=env)
 q = queue.Queue()
 def reader():
@@ -35,20 +37,22 @@ try:
     assert plan["backend"] == "ss13" and plan["profile"] == "low-memory", plan
     assert plan["dependencies"]["BYOND"] == "516.1689", plan
     print("Build plan:", plan, flush=True)
-    build = call(3, "dm_compile", dict(profile="low-memory", timeoutSeconds=1800), timeout=1860)
-    Path("bluemoon-mcp-build.json").write_text(json.dumps(build, indent=2), encoding="utf-8")
-    print(build["result"]["stdout"], flush=True)
-    print(build["result"]["stderr"], flush=True)
-    assert build["exitCode"] == 0, build
-    assert (root / "tgstation.dmb").is_file() and (root / "tgstation.rsc").is_file()
-    found = call(4, "dm_search_symbols", dict(query="/datum/controller/subsystem", limit=10))
-    assert found["total"] > 0, found
-    tree = call(5, "dm_get_type", dict(path="/datum/controller/subsystem"))
-    assert tree.get("name") and "procs" in tree, tree
-    assert call(6, "dm_get_type", dict(path="/datum/controller/subsystem")) == tree
-    status = call(7, "dm_index_status", {})
-    assert status["workerStarts"] == 1 and status["cacheHits"] >= 1, status
-    print("BlueMoon real compilation and semantic queries passed:", status, flush=True)
+    if not semantic_only:
+        build = call(3, "dm_compile", dict(profile="low-memory", timeoutSeconds=1800), timeout=1860)
+        Path("bluemoon-mcp-build.json").write_text(json.dumps(build, indent=2), encoding="utf-8")
+        print(build["result"]["stdout"], flush=True)
+        print(build["result"]["stderr"], flush=True)
+        assert build["exitCode"] == 0, build
+        assert (root / "tgstation.dmb").is_file() and (root / "tgstation.rsc").is_file()
+    if not compile_only:
+        found = call(4, "dm_search_symbols", dict(query="/datum/controller/subsystem", limit=10))
+        assert found["total"] > 0, found
+        tree = call(5, "dm_get_type", dict(path="/datum/controller/subsystem"))
+        assert tree.get("name") and "procs" in tree, tree
+        assert call(6, "dm_get_type", dict(path="/datum/controller/subsystem")) == tree
+        status = call(7, "dm_index_status", {})
+        assert status["workerStarts"] == 1 and status["cacheHits"] >= 1, status
+        print("BlueMoon semantic queries passed:", status, flush=True)
 finally:
     p.stdin.close()
     try:
