@@ -41,11 +41,11 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> ProcContext(string path, string name, int offset = 0, int limit = 20, CancellationToken cancellationToken = default)
         => workspace.Graph("proc", path, name, false, offset, limit, cancellationToken);
 
-    [McpServerTool(Name = "dm_get_callees"), Description("List AST call sites in the effective procedure or a specific same-type definitionIndex. Exact parent/global/self targets, static candidates and unresolved calls are explicitly distinguished. Use / for global procs.")]
+    [McpServerTool(Name = "dm_get_callees"), Description("List AST call sites in the effective procedure or a specific same-type definitionIndex. Exact parent/global/self targets, declared receiver type static candidates and unresolved calls are explicitly distinguished. Use / for global procs.")]
     public Task<string> Callees(string path, string name, int? definitionIndex = null, int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
         => workspace.Graph("callees", path, name, false, offset, limit, cancellationToken, definitionIndex);
 
-    [McpServerTool(Name = "dm_get_callers"), Description("Find AST call sites targeting a specific effective procedure/definition. Optional unresolved same-name candidates are not confirmed callers. Uses a lazy per-revision reverse call index; paginated.")]
+    [McpServerTool(Name = "dm_get_callers"), Description("Find AST call sites targeting a specific effective procedure/definition, including statically typed receivers. Optional unresolved same-name candidates are not confirmed callers. Uses a lazy per-revision reverse call index; paginated.")]
     public Task<string> Callers(string path, string name, int? definitionIndex = null, bool includeUnresolved = false, int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
         => workspace.Graph("callers", path, name, includeUnresolved, offset, limit, cancellationToken, definitionIndex);
 

@@ -67,7 +67,10 @@ try:
         assert incoming["index"]["ready"] and incoming["index"]["scannedProcedures"] > 1000, incoming["index"]
         impact = call(13, "dm_get_change_impact", dict(path="/datum/controller/subsystem", name="fire", depth=2, maxAffected=10))
         assert impact["index"]["builds"] == 1 and impact["index"]["hits"] >= 1, impact["index"]
-        print("BlueMoon reverse index:", impact["index"], flush=True)
+        stats = impact["index"]
+        assert stats["callSites"] == stats["exactSites"] + stats["staticCandidateSites"] + stats["unresolvedSites"], stats
+        assert stats["typedMemberSites"] > 0, stats
+        print("BlueMoon reverse index:", stats, flush=True)
         print("BlueMoon semantic queries passed:", status, flush=True)
 finally:
     p.stdin.close()

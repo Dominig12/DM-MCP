@@ -31,6 +31,8 @@
         src.helper()
     ::dm_mcp_global_helper()
     other.helper()
+    var/unknown = other
+    unknown:helper()
     call(src, "helper")()
     return .()
 
@@ -39,3 +41,35 @@
 
 /proc/dm_mcp_global_caller()
     ::dm_mcp_global_helper()
+
+
+/datum/dm_mcp_receiver
+    var/datum/dm_mcp_receiver/next_receiver
+
+/datum/dm_mcp_receiver/proc/ping()
+    return 1
+
+/datum/dm_mcp_receiver/proc/get_receiver() as /datum/dm_mcp_receiver
+    return src
+
+/datum/dm_mcp_receiver_holder
+    var/datum/dm_mcp_receiver/peer
+
+/datum/dm_mcp_receiver_holder/child
+
+/datum/dm_mcp_receiver_holder/child/proc/typed_calls(datum/dm_mcp_receiver/arg)
+    arg.ping()
+    var/datum/dm_mcp_receiver/local = arg
+    local.ping()
+    peer.ping()
+    src.peer.next_receiver.ping()
+    arg.get_receiver().ping()
+    for(var/datum/dm_mcp_receiver/item in list(arg))
+        item.ping()
+    if(arg)
+        var/peer = arg
+        peer:ping()
+    peer.ping()
+    arg:ping()
+    var/untyped = arg
+    untyped:ping()

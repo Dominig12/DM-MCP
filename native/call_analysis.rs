@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::{loc, page};
 use dreammaker as dm;
-use dm::ast::{Block, Case, Expression, Follow, Statement, Term};
-use dm::objtree::{ObjectTree, ProcRef};
+use dm::ast::{Block, Case, Expression, Follow, Statement, Term, VarType, ProcReturnType, PropertyAccessKind};
+use dm::objtree::{ObjectTree, ProcRef, TypeRef};
 use serde_json::{Value,json};
 use std::collections::{BTreeMap,BTreeSet,VecDeque};
 
@@ -23,105 +23,168 @@ struct Site {
     kind: &'static str,
     resolution: &'static str,
     target: Option<Key>,
+    receiver_type: Option<String>,
 }
 impl Site {
     fn value(&self,ctx:&dm::Context,source:&Key)->Value {
         json!({"source":source.value(),"location":loc(ctx,self.location),"name":self.name,
-            "kind":self.kind,"resolution":self.resolution,"target":self.target.as_ref().map(Key::value)})
+            "kind":self.kind,"resolution":self.resolution,"target":self.target.as_ref().map(Key::value),"receiverType":self.receiver_type})
     }
 }
 struct Visitor<'a> {
     tree: &'a ObjectTree,
     proc: ProcRef<'a>,
     sites: Vec<Site>,
+    scopes: Vec<BTreeMap<String, Option<TypeRef<'a>>>>,
 }
 impl<'a> Visitor<'a> {
+    fn declared(&self, var_type:&VarType)->Option<TypeRef<'a>> {
+        if var_type.type_path.is_empty(){return None;}
+        self.tree.type_by_path(var_type.type_path.iter())
+    }
+    fn return_type(&self,p:Option<ProcRef<'a>>)->Option<TypeRef<'a>>{
+        let d=p?.get_declaration()?;
+        match &d.return_type {
+            ProcReturnType::TypePath(path) if !path.is_empty()=>self.tree.type_by_path(path.iter()),
+            _=>None,
+        }
+    }
+    fn field_type(&self,ty:TypeRef<'a>,name:&str)->Option<TypeRef<'a>>{
+        let d=ty.get_var_declaration(name)?;
+        self.declared(&d.var_type)
+    }
+    fn identifier(&self,name:&str)->Option<TypeRef<'a>>{
+        if name=="src" && !self.proc.ty().is_root(){return Some(self.proc.ty());}
+        for scope in self.scopes.iter().rev(){
+            // An untyped local shadows a field just as a typed local does.
+            if let Some(ty)=scope.get(name){return *ty;}
+        }
+        // If a member exists but is untyped, do not fall through to a global
+        // variable with the same name.
+        if let Some(d)=self.proc.ty().get_var_declaration(name){return self.declared(&d.var_type);}
+        self.field_type(self.tree.root(),name)
+    }
+    fn enter(&mut self){self.scopes.push(BTreeMap::new());}
+    fn leave(&mut self){self.scopes.pop();}
+    fn bind(&mut self,name:&str,var_type:Option<&VarType>){
+        let ty=var_type.and_then(|v|self.declared(v));
+        self.scopes.last_mut().expect("scope").insert(name.to_owned(),ty);
+    }
+    fn var(&mut self,v:&dm::ast::VarStatement){
+        self.opt(v.value.as_ref());
+        self.bind(&v.name,Some(&v.var_type));
+    }
     fn add(&mut self, location:dm::Location,name:&str,kind:&'static str,resolution:&'static str,target:Option<ProcRef<'a>>) {
+        self.add_typed(location,name,kind,resolution,target,None);
+    }
+    fn add_typed(&mut self,location:dm::Location,name:&str,kind:&'static str,resolution:&'static str,target:Option<ProcRef<'a>>,receiver:Option<TypeRef<'a>>) {
         self.sites.push(Site {location,name:name.to_owned(),kind,
             resolution:if target.is_some(){resolution}else{"unresolved"},
-            target:target.map(Key::of)});
+            target:target.map(Key::of),receiver_type:receiver.map(|ty|ty.path.clone())});
     }
     fn args(&mut self,args:&[Expression]) {for e in args {self.expr(e);}}
     fn opt(&mut self,e:Option<&Expression>) {if let Some(e)=e {self.expr(e);}}
-    fn block(&mut self,b:&Block) {for s in b.iter(){self.statement(&s.elem);}}
+    fn block(&mut self,b:&Block) {self.enter();for s in b.iter(){self.statement(&s.elem);}self.leave();}
     fn statement(&mut self,s:&Statement) {
         match s {
-            Statement::Expr(e)|Statement::Throw(e)|Statement::Del(e)=>self.expr(e),
+            Statement::Expr(e)|Statement::Throw(e)|Statement::Del(e)=>{self.expr(e);},
             Statement::Return(e)|Statement::Crash(e)=>self.opt(e.as_ref()),
             Statement::While{condition,block}|Statement::DoWhile{condition,block}=>{self.expr(&condition.elem);self.block(block);}
             Statement::If{arms,else_arm}=>{for (c,b) in arms {self.expr(&c.elem);self.block(b);}if let Some(b)=else_arm{self.block(b);}}
             Statement::ForInfinite{block}|Statement::Label{block,..}=>self.block(block),
-            Statement::ForLoop{init,test,inc,block}=>{if let Some(s)=init{self.statement(s);}self.opt(test.as_deref());if let Some(s)=inc{self.statement(s);}self.block(block);}
-            Statement::ForList(s)=>{self.opt(s.in_list.as_ref());self.block(&s.block);}
-            Statement::ForKeyValue(s)=>{self.opt(s.in_list.as_ref());self.block(&s.block);}
-            Statement::ForRange(s)=>{self.expr(&s.start);self.expr(&s.end);self.opt(s.step.as_ref());self.block(&s.block);}
-            Statement::Var(s)=>self.opt(s.value.as_ref()),
-            Statement::Vars(vars)=>{for v in vars{self.opt(v.value.as_ref());}}
-            Statement::Setting{value,..}=>self.expr(value),
+            Statement::ForLoop{init,test,inc,block}=>{self.enter();if let Some(s)=init{self.statement(s);}self.opt(test.as_deref());if let Some(s)=inc{self.statement(s);}self.block(block);self.leave();}
+            Statement::ForList(s)=>{self.opt(s.in_list.as_ref());self.enter();if let Some(v)=&s.var_type{self.bind(&s.name,Some(v));}self.block(&s.block);self.leave();}
+            Statement::ForKeyValue(s)=>{self.opt(s.in_list.as_ref());self.enter();if let Some(v)=&s.var_type{self.bind(&s.key,Some(v));}self.bind(&s.value,None);self.block(&s.block);self.leave();}
+            Statement::ForRange(s)=>{self.expr(&s.start);self.expr(&s.end);self.opt(s.step.as_ref());self.enter();if let Some(v)=&s.var_type{self.bind(&s.name,Some(v));}self.block(&s.block);self.leave();}
+            Statement::Var(s)=>self.var(s),
+            Statement::Vars(vars)=>{for v in vars{self.var(v);}}
+            Statement::Setting{value,..}=>{self.expr(value);},
             Statement::Spawn{delay,block}=>{self.opt(delay.as_ref());self.block(block);}
-            Statement::Switch{input,cases,default}=>{self.expr(input);for (cs,b) in cases.iter(){for c in &cs.elem {match c{Case::Exact(e)=>self.expr(e),Case::Range(a,b)=>{self.expr(a);self.expr(b);}}}self.block(b);}if let Some(b)=default{self.block(b);}}
-            Statement::TryCatch{try_block,catch_block,..}=>{self.block(try_block);self.block(catch_block);}
+            Statement::Switch{input,cases,default}=>{self.expr(input);for (cs,b) in cases.iter(){for c in &cs.elem {match c{Case::Exact(e)=>{self.expr(e);},Case::Range(a,b)=>{self.expr(a);self.expr(b);}}}self.block(b);}if let Some(b)=default{self.block(b);}}
+            Statement::TryCatch{try_block,catch_block,catch_params}=>{self.block(try_block);self.enter();for param in catch_params.iter(){if let Some((name,path))=param.as_slice().split_last(){let path=if path.first().is_some_and(|p|p.as_str()=="var"){&path[1..]}else{path};let var_type:VarType=path.iter().cloned().collect();self.bind(name,Some(&var_type));}}self.block(catch_block);self.leave();}
             Statement::Continue(_)|Statement::Break(_)|Statement::Goto(_)=>{}
         }
     }
-    fn expr(&mut self,e:&Expression) {
+    fn expr(&mut self,e:&Expression)->Option<TypeRef<'a>> {
         match e {
-            Expression::BinaryOp{lhs,rhs,..}|Expression::AssignOp{lhs,rhs,..}=>{self.expr(lhs);self.expr(rhs);}
-            Expression::TernaryOp{cond,if_,else_}=>{self.expr(cond);self.expr(if_);self.expr(else_);}
+            Expression::BinaryOp{lhs,rhs,..}|Expression::AssignOp{lhs,rhs,..}=>{self.expr(lhs);self.expr(rhs);None}
+            Expression::TernaryOp{cond,if_,else_}=>{
+                self.expr(cond);let a=self.expr(if_);let b=self.expr(else_);
+                if a==b{a}else{None}
+            }
             Expression::Base{term,follow}=>{
                 let at=term.location;
+                let mut receiver=None;
                 match &term.elem {
                     Term::Call(name,args)=>{
                         let target=self.proc.ty().get_proc(name).or_else(||self.tree.root().get_proc(name));
                         let resolution=if target.is_some_and(|p|p.ty().is_root()){"exact"}else{"static_candidate"};
                         self.add(at,name,"unqualified",resolution,target);self.args(args);
+                        receiver=self.return_type(target);
                     }
-                    Term::GlobalCall(name,args)=>{self.add(at,name,"global","exact",self.tree.root().get_proc(name));self.args(args);}
-                    Term::SelfCall(args)=>{let p=self.proc;self.add(at,p.name(),"self","exact",Some(p));self.args(args);}
-                    Term::ParentCall(args)=>{let p=self.proc;self.add(at,p.name(),"parent","exact",p.parent_proc());self.args(args);}
-                    Term::Expr(e)=>self.expr(e),
+                    Term::GlobalCall(name,args)=>{
+                        let target=self.tree.root().get_proc(name);
+                        self.add(at,name,"global","exact",target);self.args(args);
+                        receiver=self.return_type(target);
+                    }
+                    Term::SelfCall(args)=>{let p=self.proc;self.add(at,p.name(),"self","exact",Some(p));self.args(args);receiver=self.return_type(Some(p));}
+                    Term::ParentCall(args)=>{let p=self.proc;let target=p.parent_proc();self.add(at,p.name(),"parent","exact",target);self.args(args);receiver=self.return_type(target);}
+                    Term::Ident(id)=>{receiver=self.identifier(id);}
+                    Term::GlobalIdent(id)=>{receiver=self.field_type(self.tree.root(),id);}
+                    Term::Expr(e)=>{receiver=self.expr(e);}
                     Term::Prefab(p)=>{for (_,v) in p.vars.iter(){self.expr(v);}}
                     Term::InterpString(_,parts)=>{for (e,_) in parts.iter(){self.opt(e.as_ref());}}
                     Term::NewPrefab{prefab,args}=>{
                         let path=prefab.path.to_string();
-                        let target=self.tree.find(&path).and_then(|t|t.get_proc("New"));
-                        self.add(at,"New","constructor","static_candidate",target);
+                        receiver=self.tree.find(&path);
+                        let target=receiver.and_then(|t|t.get_proc("New"));
+                        self.add_typed(at,"New","constructor","static_candidate",target,receiver);
                         for (_,v) in prefab.vars.iter(){self.expr(v);}
                         if let Some(args)=args{self.args(args);}
                     }
                     Term::NewImplicit{args}|Term::NewMiniExpr{args,..}=>{self.add(at,"New","constructor","unresolved",None);if let Some(args)=args{self.args(args);}}
-                    Term::List(args)=>self.args(args),
+                    Term::List(args)=>{self.args(args);receiver=self.tree.find("/list");}
                     Term::Input{args,in_list,..}|Term::Locate{args,in_list}=>{self.args(args);self.opt(in_list.as_deref());}
                     Term::Pick(args)=>{for (w,e) in args.iter(){self.opt(w.as_ref());self.expr(e);}}
                     Term::DynamicCall(a,b)=>{self.add(at,"call","dynamic","unresolved",None);self.args(a);self.args(b);}
                     Term::ExternalCall{library,function,args}=>{self.add(at,"call_ext","external","unresolved",None);self.opt(library.as_deref());self.expr(function);self.args(args);}
-                    Term::Null|Term::Int(_)|Term::Float(_)|Term::Ident(_)|Term::String(_)|Term::Resource(_)|Term::As(_)|Term::__PROC__|Term::__TYPE__|Term::__IMPLIED_TYPE__|Term::GlobalIdent(_)=>{}
+                    Term::Null|Term::Int(_)|Term::Float(_)|Term::String(_)|Term::Resource(_)|Term::As(_)|Term::__PROC__|Term::__TYPE__|Term::__IMPLIED_TYPE__=>{}
                 }
                 for (i,f) in follow.iter().enumerate(){
+                    let global=i==0 && matches!(&term.elem,Term::Ident(id) if id.as_str()=="global");
                     match &f.elem {
-                        Follow::Index(_,e)=>self.expr(e),
-                        Follow::Call(_,name,args)=>{
-                            let (kind,target)=if i==0 {
-                                match &term.elem {
-                                    Term::Ident(id) if id.as_str()=="src"=>("src",self.proc.ty().get_proc(name)),
-                                    Term::Ident(id) if id.as_str()=="global"=>("global",self.tree.root().get_proc(name)),
-                                    _=>("member",None)
-                                }
-                            }else{("member",None)};
-                            self.add(f.location,name,kind,if kind=="global"{"exact"}else{"static_candidate"},target);
-                            self.args(args);
+                        Follow::Index(_,e)=>{self.expr(e);receiver=None;}
+                        Follow::Field(access,name)=>{
+                            let checked=matches!(access,PropertyAccessKind::Dot|PropertyAccessKind::SafeDot);
+                            receiver=if !checked{None}else if global{self.field_type(self.tree.root(),name)}
+                                else{receiver.and_then(|ty|self.field_type(ty,name))};
                         }
-                        Follow::Field(..)|Follow::Unary(_)|Follow::StaticField(_)|Follow::ProcReference(_)=>{}
+                        Follow::Call(access,name,args)=>{
+                            let checked=matches!(access,PropertyAccessKind::Dot|PropertyAccessKind::SafeDot);
+                            let src=i==0 && matches!(&term.elem,Term::Ident(id) if id.as_str()=="src");
+                            let (kind,target)=if !checked{("member",None)}
+                                else if global{("global",self.tree.root().get_proc(name))}
+                                else{(if src{"src"}else{"member"},receiver.and_then(|ty|ty.get_proc(name)))};
+                            self.add_typed(f.location,name,kind,if kind=="global"{"exact"}else{"static_candidate"},target,
+                                if checked && !global{receiver}else{None});
+                            self.args(args);
+                            receiver=self.return_type(target);
+                        }
+                        Follow::Unary(_)|Follow::StaticField(_)|Follow::ProcReference(_)=>{receiver=None;}
                     }
                 }
+                receiver
             }
         }
     }
 }
 fn sites<'a>(tree:&'a ObjectTree,p:ProcRef<'a>)->Vec<Site>{
-    let mut v=Visitor{tree,proc:p,sites:Vec::new()};
+    let mut v=Visitor{tree,proc:p,sites:Vec::new(),scopes:vec![BTreeMap::new()]};
+    for param in p.get().parameters.iter(){
+        v.opt(param.default.as_ref());v.opt(param.in_list.as_ref());
+        v.bind(&param.name,Some(&param.var_type));
+    }
     if let Some(code)=&p.get().code {v.block(code);}
-    for param in p.get().parameters.iter(){v.opt(param.default.as_ref());v.opt(param.in_list.as_ref());}
     v.sites
 }
 fn find<'a>(tree:&'a ObjectTree,key:&Key)->Option<ProcRef<'a>>{
@@ -134,6 +197,7 @@ struct Incoming {
     location: dm::Location,
     kind: &'static str,
     resolution: &'static str,
+    receiver: Option<usize>,
 }
 
 const MAX_INDEX_SITES: usize = 2_000_000;
@@ -141,6 +205,12 @@ const MAX_INDEX_PROCS: usize = 500_000;
 #[derive(Default)]
 pub(super) struct ReverseIndex {
     sources: Vec<Key>,
+    receiver_types: Vec<String>,
+    exact_sites: usize,
+    static_candidate_sites: usize,
+    unresolved_sites: usize,
+    typed_member_sites: usize,
+    build_elapsed_ms: u64,
     resolved: BTreeMap<Key, Vec<Incoming>>,
     unresolved: BTreeMap<String, Vec<Incoming>>,
     scanned: usize,
@@ -154,7 +224,9 @@ impl ReverseIndex {
         if self.ready {self.hits+=1;return Ok(());}
         // Publish only a complete index. A capacity failure must not look like
         // a project with no references.
+        let start=std::time::Instant::now();
         let mut next=Self::default();
+        let mut receiver_ids=BTreeMap::<String,usize>::new();
         for t in tree.iter_types(){for p in t.iter_self_procs(){
             next.scanned+=1;
             if next.scanned>MAX_INDEX_PROCS {return Err("Reverse call index procedure capacity exceeded".into());}
@@ -165,11 +237,23 @@ impl ReverseIndex {
             for s in calls {
                 next.site_count+=1;
                 if next.site_count>MAX_INDEX_SITES{return Err("Reverse call index site capacity exceeded".into());}
-                let incoming=Incoming{source,location:s.location,kind:s.kind,resolution:s.resolution};
+                match s.resolution {
+                    "exact"=>next.exact_sites+=1,
+                    "static_candidate"=>next.static_candidate_sites+=1,
+                    _=>next.unresolved_sites+=1,
+                }
+                if s.kind=="member" && s.target.is_some() && s.receiver_type.is_some(){next.typed_member_sites+=1;}
+                let receiver=s.receiver_type.map(|name|{
+                    *receiver_ids.entry(name.clone()).or_insert_with(||{
+                        let id=next.receiver_types.len();next.receiver_types.push(name);id
+                    })
+                });
+                let incoming=Incoming{source,location:s.location,kind:s.kind,resolution:s.resolution,receiver};
                 if let Some(target)=s.target {next.resolved.entry(target).or_default().push(incoming);}
                 else {next.unresolved.entry(s.name).or_default().push(incoming);}
             }
         }}
+        next.build_elapsed_ms=start.elapsed().as_millis().min(u64::MAX as u128) as u64;
         next.ready=true;
         next.builds=self.builds+1;
         *self=next;
@@ -178,7 +262,9 @@ impl ReverseIndex {
     fn stats(&self)->Value {
         json!({"ready":self.ready,"builds":self.builds,"hits":self.hits,"scannedProcedures":self.scanned,
             "callSites":self.site_count,"resolvedTargets":self.resolved.len(),"unresolvedNames":self.unresolved.len(),
-            "maxSites":MAX_INDEX_SITES,"maxProcedures":MAX_INDEX_PROCS})
+            "maxSites":MAX_INDEX_SITES,"maxProcedures":MAX_INDEX_PROCS,
+            "exactSites":self.exact_sites,"staticCandidateSites":self.static_candidate_sites,"unresolvedSites":self.unresolved_sites,
+            "typedMemberSites":self.typed_member_sites,"receiverTypes":self.receiver_types.len(),"buildElapsedMs":self.build_elapsed_ms})
     }
     fn resolved(&self,key:&Key)->&[Incoming] {
         self.resolved.get(key).map(Vec::as_slice).unwrap_or(&[])
@@ -188,7 +274,7 @@ impl ReverseIndex {
     }
     fn incoming_value(&self,ctx:&dm::Context,site:&Incoming,name:&str,target:Option<&Key>)->Value {
         json!({"source":self.sources[site.source].value(),"location":loc(ctx,site.location),"name":name,
-            "kind":site.kind,"resolution":site.resolution,"target":target.map(Key::value)})
+            "kind":site.kind,"resolution":site.resolution,"target":target.map(Key::value),"receiverType":site.receiver.map(|i|&self.receiver_types[i])})
     }
     fn callers(&self,ctx:&dm::Context,key:&Key,include_unresolved:bool,offset:usize,limit:usize)->Value {
         let resolved=self.resolved(key);
@@ -251,7 +337,7 @@ pub(super) fn query(ctx:&dm::Context,tree:&ObjectTree,q:&Value,offset:usize,limi
         ty.iter_self_procs().find(|p|p.name()==name && p.index() as u64==index)
     }else{ty.get_proc(name)}.ok_or("Unknown procedure or definition index")?;
     let key=Key::of(proc);
-    let coverage="AST calls and parameter expressions; no receiver type inference, runtime dispatch expansion, implicit operator calls or callback registration";
+    let coverage="AST calls and parameter expressions; declared receiver types, field chains and explicit return type paths are static candidates. No flow-sensitive inference, list element inference, dynamic colon resolution, runtime dispatch expansion, implicit operator calls or callback registration";
     let result=match q["method"].as_str().unwrap_or("") {
         "callees"=>json!({"procedure":key.value(),"coverage":coverage,"calls":page(sites(tree,proc).iter().map(|s|s.value(ctx,&key)).collect(),offset,limit)}),
         "callers"=>{

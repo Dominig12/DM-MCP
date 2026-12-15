@@ -99,12 +99,16 @@ try:
     parent_calls = call(201, "dm_get_callees", dict(path="/datum/dm_mcp_reparented", name="probe_action"))["calls"]["items"]
     assert any(v["kind"] == "parent" and v["target"]["owner"] == "/datum/dm_mcp_reparented" and v["target"]["definitionIndex"] == 0 for v in parent_calls), parent_calls
     callers = call(202, "dm_get_callers", dict(path="/datum/dm_mcp_call_probe", name="helper"))
-    assert callers["calls"]["total"] == 2, callers
+    assert callers["calls"]["total"] == 3, callers
     candidates = call(203, "dm_get_callers", dict(path="/datum/dm_mcp_call_probe", name="helper", includeUnresolved=True))
-    assert candidates["calls"]["total"] == 3, candidates
+    assert candidates["calls"]["total"] == 4, candidates
     assert callers["index"]["builds"] == candidates["index"]["builds"] == 1, candidates
     assert candidates["index"]["hits"] == callers["index"]["hits"] + 1, candidates
     assert callers["index"]["callSites"] > 0, callers
+    idx = callers["index"]
+    assert idx["callSites"] == idx["exactSites"] + idx["staticCandidateSites"] + idx["unresolvedSites"], idx
+    assert idx["typedMemberSites"] > 0 and idx["receiverTypes"] > 0, idx
+    assert any(v["kind"] == "member" and v["receiverType"] == "/datum/dm_mcp_call_probe" for v in callers["calls"]["items"]), callers
     caller_page = call(205, "dm_get_callers", dict(path="/datum/dm_mcp_call_probe", name="helper", offset=1, limit=1))
     assert caller_page["calls"]["items"] == callers["calls"]["items"][1:2], caller_page
     impact = call(206, "dm_get_change_impact", dict(path="/datum/dm_mcp_call_probe", name="helper", depth=3))
@@ -125,6 +129,16 @@ try:
     rebuilt = call(211, "dm_get_callers", dict(path="/datum/dm_mcp_call_probe", name="helper"))
     assert rebuilt["index"]["builds"] == 1 and rebuilt["index"]["hits"] == 0, rebuilt
     assert rebuilt["calls"]["items"] == callers["calls"]["items"], rebuilt
+    typed = call(212, "dm_get_callees", dict(path="/datum/dm_mcp_receiver_holder/child", name="typed_calls", limit=100))["calls"]["items"]
+    pings = [v for v in typed if v["name"] == "ping"]
+    assert len(pings) == 10, pings
+    resolved = [v for v in pings if v["resolution"] == "static_candidate"]
+    assert len(resolved) == 7, pings
+    assert all(v["target"]["owner"] == "/datum/dm_mcp_receiver" and v["receiverType"] == "/datum/dm_mcp_receiver" for v in resolved), resolved
+    assert len([v for v in pings if v["target"] is None]) == 3, pings
+    typed_incoming = call(213, "dm_get_callers", dict(path="/datum/dm_mcp_receiver", name="ping", limit=100))
+    assert typed_incoming["calls"]["total"] == 7, typed_incoming
+    assert all(v["receiverType"] == "/datum/dm_mcp_receiver" for v in typed_incoming["calls"]["items"]), typed_incoming
     check = call(7, "dm_check_errors", dict(parseOnly=True))
     assert check["exitCode"] == 0, check
     denied = request(8, "tools/call", dict(name="dm_compile", arguments={}))
