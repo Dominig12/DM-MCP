@@ -1,7 +1,9 @@
-import json, os, queue, subprocess, sys, threading
+import json, os, queue, subprocess, sys, threading, tempfile, shutil, time
 from pathlib import Path
 
-root = Path(__file__).resolve().parent / "fixture"
+temp = tempfile.TemporaryDirectory()
+root = Path(temp.name) / "fixture"
+shutil.copytree(Path(__file__).resolve().parent / "fixture", root)
 env = dict(os.environ, DM_MCP_ROOT=str(root))
 p = subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8", env=env)
 q = queue.Queue()
@@ -37,6 +39,28 @@ try:
     assert result["total"] > 0, result
     tree = call(6, "dm_get_type", dict(path="/datum/dm_mcp_probe"))
     assert any(v["name"] == "value" for v in tree["vars"]), tree
+    status = call(60, "dm_index_status", {})
+    assert status["workerStarts"] == 1 and not status["dirty"], status
+    assert status["semanticRequests"] == 2, status
+    source_file = root / "probe.dm"
+    with source_file.open("a", encoding="utf-8") as f:
+        f.write("\n/datum/dm_mcp_added\n    var/added_value = 2\n")
+    for i in range(50):
+        status = call(100+i, "dm_index_status", {})
+        if status["dirty"]:
+            break
+        time.sleep(0.1)
+    assert status["dirty"], status
+    updated = call(61, "dm_get_type", dict(path="/datum/dm_mcp_added"))
+    assert any(v["name"] == "added_value" for v in updated["vars"]), updated
+    status = call(62, "dm_index_status", {})
+    assert status["workerStarts"] >= 2 and not status["dirty"], status
+    before = status["workerStarts"]
+    refreshed = call(63, "dm_refresh_index", {})
+    assert refreshed["dirty"] and refreshed["workerPid"] is None, refreshed
+    result = call(64, "dm_search_symbols", dict(query="dm_mcp_added"))
+    assert result["total"] > 0, result
+    assert call(65, "dm_index_status", {})["workerStarts"] == before + 1
     check = call(7, "dm_check_errors", dict(parseOnly=True))
     assert check["exitCode"] == 0, check
     denied = request(8, "tools/call", dict(name="dm_compile", arguments={}))
@@ -48,3 +72,5 @@ finally:
         p.wait(timeout=5)
     except subprocess.TimeoutExpired:
         p.kill()
+        p.wait(timeout=5)
+    temp.cleanup()

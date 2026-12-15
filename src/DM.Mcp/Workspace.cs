@@ -2,10 +2,82 @@ using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 
-public sealed class Workspace
+public sealed class Workspace : IDisposable
 {
     public string Root { get; } = Path.GetFullPath(Environment.GetEnvironmentVariable("DM_MCP_ROOT") ?? Directory.GetCurrentDirectory());
     private readonly SemaphoreSlim gate = new(1, 1);
+    private readonly FileSystemWatcher watcher;
+    private LspSession? worker;
+    private long revision;
+    private long indexedRevision = -1;
+    private int starts;
+    private int requests;
+    private DateTime lastStartUtc;
+    private static readonly TimeSpan MaxIndexAge = TimeSpan.FromMinutes(5);
+
+    public Workspace()
+    {
+        watcher = new FileSystemWatcher(Root) {
+            IncludeSubdirectories = true,
+            NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite | NotifyFilters.Size,
+            InternalBufferSize = 64 * 1024
+        };
+        watcher.Changed += (_, e) => { if (Relevant(e.FullPath)) Invalidate(); };
+        watcher.Created += (_, e) => { if (Relevant(e.FullPath) || Directory.Exists(e.FullPath)) Invalidate(); };
+        watcher.Deleted += (_, e) => { if (Relevant(e.FullPath) || string.IsNullOrEmpty(Path.GetExtension(e.FullPath))) Invalidate(); };
+        watcher.Renamed += (_, e) => { if (Relevant(e.FullPath) || Relevant(e.OldFullPath) || Directory.Exists(e.FullPath)) Invalidate(); };
+        watcher.Error += (_, _) => Invalidate();
+        watcher.EnableRaisingEvents = true;
+    }
+    private static bool Relevant(string path)
+        => Path.GetExtension(path).ToLowerInvariant() is ".dm" or ".dme" or ".dmm" or ".dmp" or ".toml";
+    public void Invalidate() => Interlocked.Increment(ref revision);
+    public async Task<string> IndexStatus(bool refresh, CancellationToken token)
+    {
+        await gate.WaitAsync(token);
+        try
+        {
+            if (refresh) { Invalidate(); DropWorker(); }
+            return JsonSerializer.Serialize(new {
+                revision = Interlocked.Read(ref revision), indexedRevision, workerStarts = starts,
+                semanticRequests = requests, workerPid = worker?.Pid, dirty = worker is null || !worker.IsAlive || indexedRevision != Interlocked.Read(ref revision) || DateTime.UtcNow - lastStartUtc >= MaxIndexAge,
+                mode = "persistent-worker/full-reparse-on-invalidation"
+            });
+        }
+        finally { gate.Release(); }
+    }
+    private void DropWorker()
+    {
+        worker?.Dispose();
+        worker = null;
+        indexedRevision = -1;
+    }
+    public void Dispose()
+    {
+        watcher.Dispose();
+        DropWorker();
+        gate.Dispose();
+    }
+    private async Task<LspSession> GetWorker(CancellationToken token)
+    {
+        var current = Interlocked.Read(ref revision);
+        if (worker is not null && worker.IsAlive && indexedRevision == current && DateTime.UtcNow - lastStartUtc < MaxIndexAge)
+            return worker;
+        DropWorker();
+        var lsp = new LspSession(StartInfo(Tool("dm-langserver", "DM_MCP_LANGSERVER"), []));
+        try
+        {
+            await lsp.Request("initialize", new { processId = Environment.ProcessId, rootUri = new Uri(Path.TrimEndingDirectorySeparator(Root) + Path.DirectorySeparatorChar).AbsoluteUri, capabilities = new { } }, token);
+            await lsp.Notify("initialized", new { }, token);
+            await lsp.Request("workspace/symbol", new { query = "" }, token);
+            worker = lsp;
+            indexedRevision = current;
+            lastStartUtc = DateTime.UtcNow;
+            starts++;
+            return lsp;
+        }
+        catch { lsp.Dispose(); throw; }
+    }
     public string Dme()
     {
         var explicitPath = Environment.GetEnvironmentVariable("DM_MCP_DME");
@@ -89,16 +161,25 @@ public sealed class Workspace
         await gate.WaitAsync(timeout.Token);
         try
         {
-            // A fresh worker sees all on-disk changes, including files modified by another agent.
-            using var lsp = new LspSession(StartInfo(Tool("dm-langserver", "DM_MCP_LANGSERVER"), []));
-            await lsp.Request("initialize", new { processId = Environment.ProcessId, rootUri = new Uri(Path.TrimEndingDirectorySeparator(Root) + Path.DirectorySeparatorChar).AbsoluteUri, capabilities = new { } }, timeout.Token);
-            await lsp.Notify("initialized", new { }, timeout.Token);
-            if (document is not null)
+            JsonElement value = default;
+            for (var attempt = 0; attempt < 2; attempt++)
             {
-                var text = await File.ReadAllTextAsync(document, timeout.Token);
-                await lsp.Notify("textDocument/didOpen", new { textDocument = new { uri = new Uri(document).AbsoluteUri, languageId = "dm", version = 1, text } }, timeout.Token);
+                var lsp = await GetWorker(timeout.Token);
+                var uri = document is null ? null : new Uri(document).AbsoluteUri;
+                if (document is not null)
+                {
+                    var text = await File.ReadAllTextAsync(document, timeout.Token);
+                    await lsp.Notify("textDocument/didOpen", new { textDocument = new { uri, languageId = "dm", version = 1, text } }, timeout.Token);
+                }
+                value = await lsp.Request(method, parameters, timeout.Token);
+                if (uri is not null)
+                    await lsp.Notify("textDocument/didClose", new { textDocument = new { uri } }, timeout.Token);
+                if (indexedRevision == Interlocked.Read(ref revision)) break;
+                if (attempt == 1) throw new InvalidOperationException("Workspace changed during analysis; retry after edits settle.");
             }
-            var value = await lsp.Request(method, parameters, timeout.Token);
+            requests++;
+            if (value.ValueKind == JsonValueKind.Null && (method is "workspace/symbol" or "textDocument/references" or "textDocument/documentSymbol" or "textDocument/implementation"))
+                value = JsonSerializer.SerializeToElement(Array.Empty<object>());
             offset = Math.Max(0, offset);
             limit = Math.Clamp(limit, 1, 100);
             if (value.ValueKind == JsonValueKind.Array)
@@ -116,6 +197,7 @@ public sealed class Workspace
             var raw = value.GetRawText();
             return raw.Length <= 40000 ? raw : JsonSerializer.Serialize(new { truncated = true, preview = raw[..40000] });
         }
+        catch { DropWorker(); throw; }
         finally { gate.Release(); }
     }
 }

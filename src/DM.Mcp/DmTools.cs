@@ -16,6 +16,14 @@ public sealed class DmTools(Workspace workspace)
         buildEnabled = Environment.GetEnvironmentVariable("DM_MCP_ALLOW_BUILD") == "1"
     });
 
+    [McpServerTool(Name = "dm_index_status"), Description("Get persistent semantic worker status, source revision, process ID and worker start count. Does not start a worker.")]
+    public Task<string> IndexStatus(CancellationToken cancellationToken = default)
+        => workspace.IndexStatus(false, cancellationToken);
+
+    [McpServerTool(Name = "dm_refresh_index"), Description("Invalidate and stop the semantic worker. The next semantic request rebuilds the index from disk.")]
+    public Task<string> Refresh(CancellationToken cancellationToken = default)
+        => workspace.IndexStatus(true, cancellationToken);
+
     [McpServerTool(Name = "dm_search_symbols"), Description("Semantic workspace symbol search. Use /type, proc/name, var/name or #macro prefixes. Offset is zero-based.")]
     public Task<string> Search(string query, int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
         => workspace.Semantic("workspace/symbol", new { query }, null, offset, limit, cancellationToken);

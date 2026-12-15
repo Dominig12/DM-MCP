@@ -49,6 +49,8 @@ If several .dme files exist, configure SpacemanDMM.toml's environment option for
 | Name | Function |
 | --- | --- |
 | dm_workspace_info | workspace / paths / build permission |
+| dm_index_status | worker status and source/index revisions |
+| dm_refresh_index | invalidate and rebuild lazily on next query |
 | dm_search_symbols | semantic symbol search, paginated |
 | dm_get_type | object tree: members, child paths, definitions |
 | dm_document_symbols | symbols in a DM file |
@@ -78,4 +80,4 @@ CI builds and integration-tests on Windows and Linux against real upstream Space
 
 ## Scope / limitations
 
-Initial implementation: the language worker is started for each semantic query to avoid stale state after edits. This is correct for on-disk changes but expensive on large SS13 projects. Next: persistent per-workspace worker, invalidation, diagnostics snapshots, symbol/reference caches, SS13 signal/component/subsystem analysis, DMM/DMI and TGUI tools, native compiler integration tests. Dynamic DM references are not guaranteed complete. BYOND compilation needs an installed compatible version; the CI smoke test intentionally checks the permission gate, not BYOND compilation itself. No DreamDaemon, arbitrary shell, or automatic code edits are exposed. Intended for trusted local source trees (not a filesystem sandbox; symlinks may resolve outside the root).
+The semantic worker stays alive across requests. FileSystemWatcher invalidates the workspace on source/config changes, directory changes and watcher errors; the next semantic request restarts the worker and fully reparses the environment. A five-minute maximum index age and manual refresh provide fallback for missed events. The worker is discarded on query errors or timeouts. This is not incremental parsing, and external includes or unsaved IDE buffers are not monitored. Next: incremental indexing, diagnostics snapshots, symbol/reference caches, SS13 signal/component/subsystem analysis, DMM/DMI and TGUI tools, native compiler integration tests. Dynamic DM references are not guaranteed complete. BYOND compilation needs an installed compatible version; the CI smoke test intentionally checks the permission gate, not BYOND compilation itself. No DreamDaemon, arbitrary shell, or automatic code edits are exposed. Intended for trusted local source trees (not a filesystem sandbox; symlinks may resolve outside the root).
