@@ -674,11 +674,12 @@ pub(super) fn query(ctx:&dm::Context,tree:&ObjectTree,q:&Value,offset:usize,limi
     let coverage="AST calls and parameter expressions; declared receiver types, field chains and explicit return type paths are static candidates. No flow-sensitive inference, list element inference, dynamic colon resolution, runtime observation, implicit operator calls or callback registration";
     let result=match q["method"].as_str().unwrap_or("") {
         "control_flow"=>super::control_flow::query(ctx,proc,offset,limit)?,
-        "reaching_definitions"=>{
+        "dominators"=>super::control_flow::dominators(ctx,proc,offset,limit)?,
+        "reaching_definitions"|"ssa"=>{
             let input:Value=serde_json::from_str(q["code"].as_str().ok_or("Missing variable selector")?).map_err(|_|"Invalid variable selector")?;
             let name=input["variable"].as_str().ok_or("Missing variable name")?;
             let binding=input["bindingNodeId"].as_u64().map(|v|v as usize);
-            super::control_flow::reaching(ctx,proc,name,binding,offset,limit)?
+            super::control_flow::reaching(ctx,proc,name,binding,offset,limit,q["method"].as_str()==Some("ssa"))?
         },
         "data_flow"=>data_flow(ctx,tree,proc,offset,limit),
         "callees"=>json!({"procedure":key.value(),"coverage":coverage,"calls":page(sites(tree,proc).iter().map(|s|s.value(ctx,&key)).collect(),offset,limit)}),

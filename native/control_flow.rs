@@ -272,7 +272,7 @@ fn expression_effect(e:&Expression,name:&str,statement:bool,depth:usize,budget:&
 }
 const MAX_DEFINITIONS:usize=256;
 const MAX_STEPS:usize=1_000_000;
-pub(super) fn reaching(ctx:&dm::Context,p:ProcRef,name:&str,binding_node:Option<usize>,offset:usize,limit:usize)->Result<Value,String>{
+pub(super) fn reaching(ctx:&dm::Context,p:ProcRef,name:&str,binding_node:Option<usize>,offset:usize,limit:usize,ssa:bool)->Result<Value,String>{
     if name.is_empty()||name.len()>128||!name.bytes().enumerate().all(|(i,c)|c==b'_'||c.is_ascii_alphabetic()||(i>0&&c.is_ascii_digit())){
         return Err("Expected an ASCII variable identifier".into());
     }
@@ -313,6 +313,15 @@ pub(super) fn reaching(ctx:&dm::Context,p:ProcRef,name:&str,binding_node:Option<
         return Ok(json!({"procedure":procedure,"variable":name,"bindingKind":binding_kind,"bindingNodeId":selected,
             "bindingCandidates":candidates,"status":"unsupported","complete":false,"unsupportedConstructs":b.unsupported,
             "analysisIssues":b.analysis_issues,"nodes":page(Vec::new(),offset,limit)}));
+    }
+    if ssa{
+        let mut result=ssa_binding(ctx,&b,offset,limit)?;
+        result["procedure"]=procedure;
+        result["variable"]=json!(name);
+        result["bindingKind"]=json!(binding_kind);
+        result["bindingNodeId"]=json!(selected);
+        result["bindingCandidates"]=json!(candidates);
+        return Ok(result);
     }
     let defs:Vec<_>=b.nodes.iter().enumerate().filter_map(|(id,n)|n.effect.writes.then_some(id)).collect();
     if defs.len()>MAX_DEFINITIONS{return Err("Reaching-definition capacity exceeded".into());}
@@ -367,4 +376,223 @@ pub(super) fn reaching(ctx:&dm::Context,p:ProcRef,name:&str,binding_node:Option<
         "bindingCandidates":candidates,"status":"analyzed","complete":false,
         "definitions":defs,"iterations":steps,"maxDefinitions":MAX_DEFINITIONS,"maxIterations":MAX_STEPS,"nodes":page(rows,offset,limit),
         "coverage":"May-reaching definitions before statement execution, on the modeled CFG only. Definition IDs equal CFG node IDs. Supports explicitly selected lexical declarations and parameters; rejects duplicate same-block declarations, self-referencing initializers, unsupported statements, ambiguous identity, complex expressions and indirect writes. No constant condition evaluation, implicit exception/control transfer, operator side effects or runtime proof."}))
+}
+
+// Cooper-Harvey-Kennedy immediate dominators over reachable CFG nodes.
+// Reverse postorder is computed iteratively to avoid graph-depth recursion.
+const MAX_DOMINANCE_WORK:usize=4_000_000;
+const MAX_FRONTIER_ENTRIES:usize=131_072;
+struct Dominance{
+    idom:Vec<Option<usize>>,
+    frontier:Vec<BTreeSet<usize>>,
+    predecessors:Vec<Vec<usize>>,
+    rpo:Vec<usize>,
+    passes:usize,
+    work:usize,
+}
+fn dominance_tick(work:&mut usize)->Result<(),String>{
+    *work+=1;
+    if *work>MAX_DOMINANCE_WORK{Err("Dominance analysis work budget exceeded".into())}else{Ok(())}
+}
+fn intersect_idom(mut a:usize,mut b:usize,rank:&[usize],idom:&[Option<usize>],work:&mut usize)->Result<usize,String>{
+    while a!=b{
+        dominance_tick(work)?;
+        if rank[a]>rank[b]{a=idom[a].ok_or("Missing dominator")?;}
+        else{b=idom[b].ok_or("Missing dominator")?;}
+    }
+    Ok(a)
+}
+impl Dominance{
+    fn build(b:&Builder)->Result<Self,String>{
+        let count=b.nodes.len();
+        let mut visited=vec![false;count];
+        let mut stack=vec![(ENTRY,false)];
+        let mut rpo=Vec::new();
+        while let Some((id,exit))=stack.pop(){
+            if exit{rpo.push(id);continue;}
+            if visited[id]{continue;}
+            visited[id]=true;
+            stack.push((id,true));
+            for edge in b.nodes[id].edges.iter().rev(){
+                if !visited[edge.target]{stack.push((edge.target,false));}
+            }
+        }
+        rpo.reverse();
+        let mut rank=vec![usize::MAX;count];
+        for (i,&id) in rpo.iter().enumerate(){rank[id]=i;}
+        let mut predecessors=vec![Vec::<usize>::new();count];
+        for &id in &rpo{
+            for edge in &b.nodes[id].edges{predecessors[edge.target].push(id);}
+        }
+        for pred in &mut predecessors{pred.sort_unstable();pred.dedup();}
+        let mut idom=vec![None;count];
+        idom[ENTRY]=Some(ENTRY);
+        let mut passes=0usize;
+        let mut work=0usize;
+        loop{
+            passes+=1;
+            let mut changed=false;
+            for &id in rpo.iter().skip(1){
+                dominance_tick(&mut work)?;
+                let mut candidate=None;
+                for &pred in &predecessors[id]{
+                    dominance_tick(&mut work)?;
+                    if idom[pred].is_none(){continue;}
+                    candidate=Some(match candidate{
+                        None=>pred,
+                        Some(other)=>intersect_idom(other,pred,&rank,&idom,&mut work)?,
+                    });
+                }
+                if let Some(parent)=candidate{
+                    if idom[id]!=Some(parent){idom[id]=Some(parent);changed=true;}
+                }
+            }
+            if !changed{break;}
+        }
+        let mut frontier=vec![BTreeSet::new();count];
+        let mut entries=0usize;
+        for &join in &rpo{
+            if predecessors[join].len()<2{continue;}
+            let stop=idom[join].ok_or("Missing join dominator")?;
+            for &pred in &predecessors[join]{
+                let mut runner=pred;
+                while runner!=stop{
+                    dominance_tick(&mut work)?;
+                    if frontier[runner].insert(join){
+                        entries+=1;
+                        if entries>MAX_FRONTIER_ENTRIES{return Err("Dominance frontier capacity exceeded".into());}
+                    }
+                    let parent=idom[runner].ok_or("Missing frontier dominator")?;
+                    if parent==runner{return Err("Invalid dominator chain".into());}
+                    runner=parent;
+                }
+            }
+        }
+        Ok(Self{idom,frontier,predecessors,rpo,passes,work})
+    }
+}
+pub(super) fn dominators(ctx:&dm::Context,p:ProcRef,offset:usize,limit:usize)->Result<Value,String>{
+    let code=p.get().code.as_ref().ok_or("Procedure has no parsed body")?;
+    let mut b=Builder::new(None,None,false);
+    let first=b.block(code,EXIT,None,0)?;
+    b.edge(ENTRY,first,"enter");
+    let d=Dominance::build(&b)?;
+    let mut children=vec![Vec::<usize>::new();b.nodes.len()];
+    for (id,parent) in d.idom.iter().enumerate(){
+        if let Some(parent)=parent{if *parent!=id{children[*parent].push(id);}}
+    }
+    let mut rank=vec![None;b.nodes.len()];
+    for (i,&id) in d.rpo.iter().enumerate(){rank[id]=Some(i);}
+    let rows=b.nodes.iter().enumerate().map(|(id,n)|json!({
+        "id":id,"kind":n.kind,"location":n.location.map(|l|loc(ctx,l)),
+        "reachableInGraph":d.idom[id].is_some(),"reversePostorder":rank[id],
+        "immediateDominator":if id==ENTRY{None}else{d.idom[id]},
+        "dominatorChildren":children[id],"predecessors":d.predecessors[id],
+        "dominanceFrontier":d.frontier[id]
+    })).collect();
+    Ok(json!({
+        "procedure":{"owner":if p.ty().is_root(){"/".to_owned()}else{p.ty().path.clone()},"name":p.name(),"definitionIndex":p.index()},
+        "entry":ENTRY,"reachableNodes":d.rpo.len(),"unreachableNodes":b.nodes.len()-d.rpo.len(),
+        "nodes":page(rows,offset,limit),"passes":d.passes,"work":d.work,
+        "maxWork":MAX_DOMINANCE_WORK,"maxFrontierEntries":MAX_FRONTIER_ENTRIES,
+        "allStatementKindsModeled":b.unsupported.is_empty(),"unsupportedConstructs":b.unsupported,"complete":false,
+        "coverage":"Immediate dominators and dominance frontiers of the modeled statement CFG. Only reachable predecessors are included. Entry and unreachable nodes have null immediateDominator. Opaque control flow, implicit exceptions, scheduling, expression-level branches and runtime feasibility are not modeled; not a runtime dominance or SSA soundness guarantee."
+    }))
+}
+
+// Pruned, statement-level SSA of a *single* validated lexical binding.
+// Version 0 is an explicit undefined entry value, not a real definition.
+// Phi operands are labeled by reachable predecessor node ID.
+const MAX_SSA_WORK:usize=4_000_000;
+const MAX_PHI_OPERANDS:usize=131_072;
+fn ssa_tick(work:&mut usize)->Result<(),String>{
+    *work+=1;
+    if *work>MAX_SSA_WORK{Err("SSA analysis work budget exceeded".into())}else{Ok(())}
+}
+fn ssa_binding(ctx:&dm::Context,b:&Builder,offset:usize,limit:usize)->Result<Value,String>{
+    let d=Dominance::build(b)?;
+    let count=b.nodes.len();
+    let mut work=0usize;
+    // Backward liveness of the selected binding. A definite write kills
+    // prior values; compound assignments read before they write. Do not
+    // kill the outer binding merely because a nested scope shadows it.
+    let mut live_in=vec![false;count];
+    let mut live_out=vec![false;count];
+    let mut queued=vec![false;count];
+    let mut queue=VecDeque::new();
+    for &id in d.rpo.iter().rev(){queue.push_back(id);queued[id]=true;}
+    while let Some(id)=queue.pop_front(){
+        queued[id]=false;
+        ssa_tick(&mut work)?;
+        let n=&b.nodes[id];
+        let out=n.edges.iter().any(|e|live_in[e.target]);
+        let input=n.effect.reads||(out&&!n.effect.writes);
+        live_out[id]=out;
+        if input!=live_in[id]{
+            live_in[id]=input;
+            for &pred in &d.predecessors[id]{
+                ssa_tick(&mut work)?;
+                if !queued[pred]{queued[pred]=true;queue.push_back(pred);}
+            }
+        }
+    }
+    // Iterated dominance frontier, pruned by live-in. A phi is itself a
+    // definition and can induce further phi placement at loop joins.
+    let mut phi=vec![false;count];
+    let mut placed=VecDeque::new();
+    for &id in &d.rpo{if b.nodes[id].effect.writes{placed.push_back(id);}}
+    while let Some(id)=placed.pop_front(){
+        ssa_tick(&mut work)?;
+        for &join in &d.frontier[id]{
+            ssa_tick(&mut work)?;
+            if live_in[join]&&!phi[join]{
+                phi[join]=true;
+                if !b.nodes[join].effect.writes{placed.push_back(join);}
+            }
+        }
+    }
+    let operand_count:usize=phi.iter().enumerate().filter(|(_,v)|**v)
+        .map(|(id,_)|d.predecessors[id].len()).sum();
+    if operand_count>MAX_PHI_OPERANDS{return Err("SSA phi operand capacity exceeded".into());}
+    // Assign deterministic version IDs by CFG node ID, phi before write.
+    // Rename in dominator-tree order. An incoming value is passed to the
+    // child explicitly instead of mutating a global stack.
+    let mut phi_version=vec![None;count];
+    let mut write_version=vec![None;count];
+    let mut next_version=1usize;
+    for id in 0..count{
+        if d.idom[id].is_none(){continue;}
+        if phi[id]{phi_version[id]=Some(next_version);next_version+=1;}
+        if b.nodes[id].effect.writes{write_version[id]=Some(next_version);next_version+=1;}
+    }
+    let mut children=vec![Vec::<usize>::new();count];
+    for (id,parent) in d.idom.iter().enumerate(){
+        if let Some(parent)=parent{if *parent!=id{children[*parent].push(id);}}
+    }
+    let mut read_version=vec![None;count];
+    let mut out_version=vec![0usize;count];
+    let mut stack=vec![(ENTRY,0usize)];
+    while let Some((id,inherited))=stack.pop(){
+        ssa_tick(&mut work)?;
+        let before=phi_version[id].unwrap_or(inherited);
+        if b.nodes[id].effect.reads{read_version[id]=Some(before);}
+        let after=write_version[id].unwrap_or(before);
+        out_version[id]=after;
+        for &child in children[id].iter().rev(){stack.push((child,after));}
+    }
+    // All predecessor versions are now known, including loop backedges.
+    let rows=b.nodes.iter().enumerate().map(|(id,n)|{
+        let operands:Vec<_>=if phi[id]{d.predecessors[id].iter().map(|&pred|
+            json!({"predecessor":pred,"version":out_version[pred]})).collect()}else{Vec::new()};
+        json!({"id":id,"kind":n.kind,"location":n.location.map(|l|loc(ctx,l)),
+            "reachableInGraph":d.idom[id].is_some(),"bindingVisibleBefore":n.visible,
+            "liveIn":live_in[id],"liveOut":live_out[id],
+            "readVersion":read_version[id],"writeVersion":write_version[id],
+            "phi":phi_version[id].map(|version|json!({"version":version,"operands":operands}))})
+    }).collect();
+    Ok(json!({"status":"analyzed","complete":false,"undefinedVersion":0,
+        "versionCount":next_version-1,"phiCount":phi.iter().filter(|v|**v).count(),
+        "phiOperandCount":operand_count,"nodes":page(rows,offset,limit),
+        "work":work,"maxWork":MAX_SSA_WORK,"maxPhiOperands":MAX_PHI_OPERANDS,
+        "coverage":"Pruned statement-level SSA for one validated lexical local or parameter. Phi placement uses iterated dominance frontiers and backward liveness; renaming uses the reachable dominator tree. Version 0 is undefined; unreachable nodes have no versions. Statement reads precede definite writes. Does not represent expression-level values, memory SSA, aliasing, opaque control flow, implicit exceptions or runtime semantics."}))
 }

@@ -141,6 +141,17 @@ public sealed class DmTools(Workspace workspace)
         return workspace.Graph("reaching_definitions",path,name,false,offset,limit,cancellationToken,definitionIndex,code:JsonSerializer.Serialize(new {variable,bindingNodeId}),expectedRevision:expectedRevision);
     }
 
+    [McpServerTool(Name = "dm_get_ssa"), Description("Build pruned statement-level SSA for one validated local or parameter. Returns phi operands labeled by predecessor, read/write versions and liveness. Uses the same lexical selector as reaching definitions. No memory SSA or runtime guarantees. Pass expectedRevision for pages.")]
+    public Task<string> Ssa(string path,string name,string variable,int? definitionIndex=null,int offset=0,int limit=30,long? expectedRevision=null,int? bindingNodeId=null,CancellationToken cancellationToken=default)
+    {
+        if(bindingNodeId<0)throw new ArgumentException("Expected a non-negative binding node ID.");
+        return workspace.Graph("ssa",path,name,false,offset,limit,cancellationToken,definitionIndex,code:JsonSerializer.Serialize(new {variable,bindingNodeId}),expectedRevision:expectedRevision);
+    }
+
+    [McpServerTool(Name = "dm_get_dominators"), Description("Compute immediate dominators, dominator tree children and dominance frontiers on the reachable modeled statement CFG. Reports opaque constructs and unreachable nodes; not runtime dominance. Pass expectedRevision for pages.")]
+    public Task<string> Dominators(string path,string name,int? definitionIndex=null,int offset=0,int limit=30,long? expectedRevision=null,CancellationToken cancellationToken=default)
+        => workspace.Graph("dominators",path,name,false,offset,limit,cancellationToken,definitionIndex,expectedRevision:expectedRevision);
+
     [McpServerTool(Name = "dm_get_control_flow"), Description("Get a bounded statement-level control-flow graph for a procedure definition, with stable node IDs and outgoing edges, branches, loops, exits and opaque constructs. Reachability is structural, not proof of dead code. Pass expectedRevision for subsequent pages.")]
     public Task<string> ControlFlow(string path,string name,int? definitionIndex=null,int offset=0,int limit=30,long? expectedRevision=null,CancellationToken cancellationToken=default)
         => workspace.Graph("control_flow",path,name,false,offset,limit,cancellationToken,definitionIndex,expectedRevision:expectedRevision);
