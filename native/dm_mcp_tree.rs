@@ -3,6 +3,7 @@
 mod call_analysis;
 mod preprocessor_index;
 mod diagnostics;
+mod constant_values;
 use dreammaker as dm;
 use dm::objtree::{ObjectTree, TypeRef};
 use serde_json::{Value, json};
@@ -60,6 +61,9 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse
         let limit=q["limit"].as_u64().unwrap_or(30).clamp(1,100) as usize;
         return diagnostics.query(ctx,tree,q,offset,limit);
     }
+    if method=="const_eval" {
+        return constant_values::evaluate(q["name"].as_str().unwrap_or(""));
+    }
     if fatal {return Err("Fatal parse: inspect dm_get_diagnostics before semantic queries".into());}
     if method.starts_with("pp_") {
         let offset=q["offset"].as_u64().unwrap_or(0).min(u32::MAX as u64) as usize;
@@ -76,6 +80,7 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse
     let offset=q["offset"].as_u64().unwrap_or(0).min(u32::MAX as u64) as usize;
     let limit=q["limit"].as_u64().unwrap_or(30).clamp(1,100) as usize;
     let mut result = match method {
+        "var_context" | "var_list" => constant_values::query(ctx,tree,q,offset,limit)?,
         "callees" | "callers" | "callgraph" | "impact" => call_analysis::query(ctx,tree,q,offset,limit,reverse)?,
         "context" => {
             let ancestors=chain(ty)?;

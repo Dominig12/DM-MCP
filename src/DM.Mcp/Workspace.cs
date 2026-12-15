@@ -117,12 +117,12 @@ public sealed class Workspace : IDisposable
                     graphStarts++;
                 }
                 if (expectedRevision.HasValue && expectedRevision.Value != current)
-                    return JsonSerializer.Serialize(new { error = "Index changed; restart diagnostics pagination.", revision = current });
+                    return JsonSerializer.Serialize(new { error = "Index changed; restart pagination.", revision = current });
                 var answer = await graph.Query(new { method, path, name, direct, definitionIndex, severity, code, depth = Math.Clamp(depth, 1, 5), offset = Math.Max(0, offset), limit = Math.Clamp(limit, 1, 100) }, timeout.Token);
                 if (current != Interlocked.Read(ref revision)) continue;
                 if (answer.TryGetProperty("error", out var error))
                     return JsonSerializer.Serialize(new { error = error.GetString(), revision = current });
-                if (method == "diagnostics")
+                if (method is "diagnostics" or "var_context" or "var_list")
                 {
                     var data = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(answer.GetProperty("result").GetRawText())!;
                     data["revision"] = JsonSerializer.SerializeToElement(current);

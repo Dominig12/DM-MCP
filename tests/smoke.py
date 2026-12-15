@@ -157,6 +157,31 @@ try:
     incoming = call(226, "dm_get_includes", dict(file="nested.dm", direction="incoming"))
     assert incoming["includes"]["total"] == 1 and incoming["includes"]["items"][0]["location"]["file"].endswith("macros.dm"), incoming
     assert call(227, "dm_get_includes", dict(file="inactive.dm"))["includes"]["total"] == 0
+    val = call(240, "dm_get_var_context", dict(path="/datum/dm_mcp_values/child", name="amount"))
+    assert val["declaration"]["owner"] == "/datum/dm_mcp_values", val
+    assert val["effective"]["owner"] == "/datum/dm_mcp_values/child", val
+    assert val["effective"]["initialValue"]["data"]["value"] == 8, val
+    assert val["definitions"]["total"] == 2, val
+    assert val["definitions"]["items"][1]["initialValue"]["data"]["value"] == 4, val
+    constants = call(241, "dm_list_variables", dict(path="/datum/dm_mcp_values/child", onlyConst=True, query="mask"))
+    assert constants["variables"]["total"] == 1, constants
+    mask = call(242, "dm_get_var_context", dict(path="/datum/dm_mcp_values/child", name="mask"))
+    assert mask["declaration"]["isConst"] and mask["effective"]["initialValue"]["data"]["value"] == 10, mask
+    global_mask = call(243, "dm_get_var_context", dict(path="/", name="dm_mcp_global_mask"))
+    assert global_mask["effective"]["initialValue"]["data"]["value"] == 19, global_mask
+    listing = call(244, "dm_get_var_context", dict(path="/datum/dm_mcp_values", name="values"))
+    entries = listing["effective"]["initialValue"]["data"]["entries"]
+    assert entries["total"] == 3 and entries["items"][0]["associated"], listing
+    assert entries["items"][0]["key"]["value"] == "alpha" and entries["items"][0]["value"]["value"] == 2, listing
+    assert entries["items"][2]["key"]["kind"] == "null", listing
+    obj = call(245, "dm_get_var_context", dict(path="/datum/dm_mcp_values", name="object"))
+    assert obj["effective"]["initialValue"]["data"]["kind"] == "new", obj
+    calc = call(246, "dm_evaluate_constant", dict(expression="(1 << 5) | 3"))
+    assert calc["evaluated"] and calc["value"]["data"]["value"] == 35 and not calc["runtimeExecuted"], calc
+    invalid_calc = call(247, "dm_evaluate_constant", dict(expression="dm_mcp_missing_procedure_123()"))
+    assert not invalid_calc["evaluated"], invalid_calc
+    oversized = call(248, "dm_evaluate_constant", dict(expression='"' + 'x'*2100 + '"'))
+    assert oversized["value"]["truncated"], oversized
     check = call(7, "dm_check_errors", dict(parseOnly=True))
     assert check["exitCode"] == 0 and "Found " in check["stdout"], check
     assert "unknown argument" not in check["stderr"], check

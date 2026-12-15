@@ -73,3 +73,15 @@
     arg:ping()
     var/untyped = arg
     untyped:ping()
+
+
+var/const/dm_mcp_global_mask = (1 << 4) | 3
+
+/datum/dm_mcp_values
+    var/const/mask = (1 << 3) | 2
+    var/amount = 4
+    var/list/values = list("alpha" = 2, "beta", null)
+    var/datum/dm_mcp_receiver/object = new /datum/dm_mcp_receiver
+
+/datum/dm_mcp_values/child
+    amount = 8

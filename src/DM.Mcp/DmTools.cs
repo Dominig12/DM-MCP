@@ -53,6 +53,18 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> GetType(string path, int childrenOffset = 0, int varsOffset = 0, int procsOffset = 0, int limit = 30, long? expectedRevision = null, CancellationToken cancellationToken = default)
         => workspace.Semantic("experimental/dreammaker/objectTree2", new { path }, null, 0, limit, cancellationToken, childrenOffset, varsOffset, procsOffset, expectedRevision);
 
+    [McpServerTool(Name = "dm_get_var_context"), Description("Get a type variable's declaration, inherited/overridden initial values, owner and locations. Values come from the static object tree, not the live runtime. Use / for globals. Paginated definitions.")]
+    public Task<string> VarContext(string path, string name, int offset = 0, int limit = 10, long? expectedRevision = null, CancellationToken cancellationToken = default)
+        => workspace.Graph("var_context", path, name, false, offset, limit, cancellationToken, expectedRevision: expectedRevision);
+
+    [McpServerTool(Name = "dm_list_variables"), Description("List effective variables of a DM type, including inherited fields. Optional name substring and declared-const filter. Use / for globals. Values are fetched separately via dm_get_var_context.")]
+    public Task<string> ListVariables(string path, string query = "", bool onlyConst = false, int offset = 0, int limit = 30, long? expectedRevision = null, CancellationToken cancellationToken = default)
+        => workspace.Graph("var_list", path, query, onlyConst, offset, limit, cancellationToken, expectedRevision: expectedRevision);
+
+    [McpServerTool(Name = "dm_evaluate_constant"), Description("Evaluate a context-free DM constant expression using SpacemanDMM constant folding. No project macros, variable lookup, arbitrary proc execution or runtime state. Limited to 4096 UTF-8 bytes.")]
+    public Task<string> EvaluateConstant(string expression, CancellationToken cancellationToken = default)
+        => workspace.Graph("const_eval", "", expression, false, 0, 1, cancellationToken);
+
     [McpServerTool(Name = "dm_get_type_context"), Description("Get actual semantic parent_type ancestry and paginated effective vars/procs with declaring or overriding owner and source location. Uses native SpacemanDMM tree.")]
     public Task<string> Context(string path, int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
         => workspace.Graph("context", path, null, false, offset, limit, cancellationToken);

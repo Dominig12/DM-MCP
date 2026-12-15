@@ -21,6 +21,7 @@ try {
     Copy-Item (Join-Path $PSScriptRoot '../native/call_analysis.rs') (Join-Path $examples 'call_analysis.rs')
     Copy-Item (Join-Path $PSScriptRoot '../native/preprocessor_index.rs') (Join-Path $examples 'preprocessor_index.rs')
     Copy-Item (Join-Path $PSScriptRoot '../native/diagnostics.rs') (Join-Path $examples 'diagnostics.rs')
+    Copy-Item (Join-Path $PSScriptRoot '../native/constant_values.rs') (Join-Path $examples 'constant_values.rs')
     Push-Location $checkout
     try {
         rustup toolchain install 1.95.0 --profile minimal

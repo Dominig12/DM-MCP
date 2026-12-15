@@ -80,6 +80,11 @@ try:
         assert checked["checkerRan"] and checked["checkerRuns"] == 1, checked
         again = call(18, "dm_get_diagnostics", dict(mode="check", severity="error", limit=5))
         assert again["checkerRuns"] == 1, again
+        variables = call(19, "dm_list_variables", dict(path="/datum/controller/subsystem", query="wait", limit=10))
+        assert variables["variables"]["total"] > 0, variables
+        wait = call(20, "dm_get_var_context", dict(path="/datum/controller/subsystem", name="wait"))
+        assert wait["declaration"] and wait["effective"]["state"] == "available", wait
+        print("BlueMoon variable context:", wait["effective"], flush=True)
         print("BlueMoon diagnostics:", checked["summary"], "checker ms:", checked["checkerElapsedMs"], flush=True)
         print("BlueMoon preprocessor:", pp, flush=True)
         print("BlueMoon reverse index:", stats, flush=True)

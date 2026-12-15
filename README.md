@@ -58,6 +58,9 @@ If several .dme files exist, configure SpacemanDMM.toml's environment option for
 | dm_find_macro_uses | active macro use locations and actual definition links |
 | dm_get_includes | resolved active include directives, incoming/outgoing |
 | dm_get_type | object tree: independently paginated members and lexical children |
+| dm_get_var_context | declaration and inherited/overridden initial values |
+| dm_list_variables | effective variables and const/name filters |
+| dm_evaluate_constant | context-free DM constant folding, without execution |
 | dm_get_type_context | actual inheritance and effective member ownership (paginated) |
 | dm_get_proc_context | effective signature, body locations and parent override chain |
 | dm_get_callees | outgoing AST call sites, explicit resolution confidence |
@@ -94,6 +97,10 @@ The native parser captures SpacemanDMM preprocessor annotations and definition h
 ## Structured diagnostics
 
 `dm_get_diagnostics` reads the parser snapshot or runs DreamChecker once on the same parsed AST (`mode: check`). It returns severity, optional diagnostic code, source stage, one-based location, message, related notes, total counts, and paginated matches. Filter by exact severity, code or normalized file path. Pass `expectedRevision` for consistent subsequent pages. Fatal parses keep diagnostics available while semantic queries are rejected; full checking is skipped after a fatal parse. The checker timeout can be set up to 1800 seconds; the MCP client timeout should exceed it. The standalone `dm_check_errors` retains raw CLI output. `dm_compile` additionally exposes best-effort structured matches from the bounded DreamMaker output, never a complete diagnostic guarantee. No runtime execution is needed for static diagnostics.
+
+## Initial values and constants
+
+`dm_get_var_context` returns the declaration owner/type/flags, nearest initializer and paginated inheritance history, using already evaluated values in SpacemanDMM. `dm_list_variables` lists effective variables, including inherited fields; `/` addresses global variables explicitly. Initial values may be unavailable for runtime/non-foldable initializers. Typed JSON distinguishes null, numbers, strings, resources, type paths, ordered lists with optional associations, and symbolic `new`/constant constructors. Output is bounded by node count, nesting and string length, with explicit truncation markers. `dm_evaluate_constant` uses the upstream context-free constant folder (4096 UTF-8 bytes maximum). It cannot resolve project variables or preprocessor macros, and never executes arbitrary DM procs. A symbolic constructor is not a live runtime object. Pagination can use expectedRevision.
 
 ## Native semantic graph
 
