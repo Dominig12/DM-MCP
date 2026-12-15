@@ -334,6 +334,42 @@ try:
     resolved=call(330,"dm_resolve_runtime_procedures",dict(procedures=["/proc/dm_mcp_rename_target","dm_mcp_rename_target","/datum/dm_mcp_nonexistent/proc/test","/datum/dm_mcp_probe/proc/dm_mcp_unknown_proc"]))
     assert [v["status"] for v in resolved["procedures"]]==["owner_match","unqualified_or_invalid","unknown_type","unknown_proc"],resolved
     assert resolved["procedures"][0]["candidates"][0]["owner"]=="/",resolved
+    # Cumulative procedure profiling: equivalent object and flat schemas, ranking,
+    # duplicate names, normalized comparisons and stale snapshots.
+    profile_rows=[
+        dict(name="/proc/dm_mcp_rename_target",self=2,total=5,real=7,over=0.1,calls=4),
+        dict(name="/proc/dm_mcp_rename_target",self=1,total=2,real=3,over=0.2,calls=2),
+        dict(name="/datum/dm_mcp_probe/proc/missing",self=1,total=2,real=3,over=0,calls=0)]
+    profile_file=root/"profile.json"
+    profile_file.write_text(json.dumps(profile_rows),encoding="utf-8")
+    fields=["name","self","total","real","over","calls"]
+    flat=fields+ [value for row in profile_rows for value in (row[k] for k in fields)]
+    (root/"profile_flat.json").write_text(json.dumps(flat),encoding="utf-8")
+    prof=call(340,"dm_profile_read",dict(file="profile.json",resolve=True,limit=1))
+    row=prof["procedures"]["items"][0]
+    assert prof["profile"]["duplicateRows"]==1 and prof["summary"]["selfSeconds"]==4,prof
+    assert row["selfSeconds"]==3 and row["calls"]==6 and row["selfMsPerCall"]==500,prof
+    assert prof["semantic"]["procedures"][0]["status"]=="owner_match",prof
+    assert prof["procedures"]["nextOffset"]==1,prof
+    no_calls=call(345,"dm_profile_read",dict(file="profile.json",sort="selfPerCall",query="missing"))
+    assert no_calls["procedures"]["items"][0]["selfMsPerCall"] is None,no_calls
+    second=call(341,"dm_profile_read",dict(file="profile_flat.json",limit=1))
+    assert second["procedures"]["items"]==prof["procedures"]["items"],second
+    candidate=[dict(name="/proc/dm_mcp_rename_target",self=8,total=12,real=14,over=0.3,calls=20),
+        dict(name="/proc/new_proc",self=1,total=1,real=1,over=0,calls=1)]
+    (root/"candidate.json").write_text(json.dumps(dict(data=candidate)),encoding="utf-8")
+    diff=call(342,"dm_profile_compare",dict(baseline="profile.json",candidate="candidate.json",baselineDurationSeconds=10,candidateDurationSeconds=20))
+    assert diff["summary"]==dict(matched=1,added=1,removed=1),diff
+    assert diff["procedures"]["items"][0]["delta"]==0.1,diff
+    assert all(v["delta"] is None for v in diff["procedures"]["items"] if v["status"]!="matched"),diff
+    assert abs(diff["procedures"]["items"][0]["percent"]-100/3)<0.00001,diff
+    missing_rate=call(346,"dm_profile_compare",dict(baseline="profile.json",candidate="profile_flat.json",sort="selfPerCall",query="missing"))
+    assert missing_rate["procedures"]["items"][0]["delta"] is None,missing_rate
+    for args in [dict(file="profile.json",timeMode="average"),dict(file="profile.json",expectedSha256="bad"),dict(file="profile.json",sort="invalid")]:
+        result=request(343,"tools/call",dict(name="dm_profile_read",arguments=args))
+        assert result.get("isError"),result
+    (root/"bad_profile.json").write_text(json.dumps([dict(name="sendmaps",value=10,calls=1)]),encoding="utf-8")
+    assert request(344,"tools/call",dict(name="dm_profile_read",arguments=dict(file="bad_profile.json"))).get("isError")
     check = call(7, "dm_check_errors", dict(parseOnly=True))
     assert check["exitCode"] == 0 and "Found " in check["stdout"], check
     assert "unknown argument" not in check["stderr"], check

@@ -15,7 +15,7 @@ permissions:
   contents: read
 concurrency:
   group: bluemoon-compat-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   compatibility:
     runs-on: ubuntu-24.04

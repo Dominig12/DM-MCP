@@ -11,7 +11,7 @@ with tempfile.TemporaryDirectory() as temp:
         (root / "probe.dme").write_text('#include "probe.dm"\n', encoding="utf-8")
         (root / "probe.dm").write_text('/datum/proc/runtime_probe()\n    return 1\n', encoding="utf-8")
     if real:
-        (root / "probe.dm").write_text('/datum/proc/runtime_probe()\n    return 1\n\n/world/New()\n    ..()\n    world.log << "DM_MCP_RUNTIME_READY"\n    spawn(1)\n        var/datum/missing = null\n        missing.runtime_probe()\n', encoding="utf-8")
+        (root / "probe.dm").write_text('/datum/proc/runtime_probe()\n    return 1\n\n/proc/profile_probe()\n    var/total = 0\n    for(var/i in 1 to 1000)\n        total += i\n    return total\n\n/world/New()\n    ..()\n    world.Profile(PROFILE_START)\n    for(var/i in 1 to 20)\n        profile_probe()\n    var/profile_data = world.Profile(PROFILE_STOP, format="json")\n    text2file(profile_data, "native_profile.json")\n    world.log << "DM_MCP_RUNTIME_READY"\n    spawn(1)\n        var/datum/missing = null\n        missing.runtime_probe()\n', encoding="utf-8")
         (root / "probe.dme").write_text('#include "probe.dm"\n', encoding="utf-8")
         subprocess.run(["DreamMaker", "probe.dme"], cwd=root, check=True, timeout=60)
         assert artifact.is_file()
@@ -67,6 +67,10 @@ with tempfile.TemporaryDirectory() as temp:
         deny("dm_runtime_start",file="probe.dmb")
         if real:
             wait_logs(sid,"DM_MCP_RUNTIME_READY")
+            assert (root / "native_profile.json").is_file(), "Native profile export missing"
+            native_profile=call("dm_profile_read",file="native_profile.json",query="profile_probe")
+            assert native_profile["procedures"]["total"]>0,native_profile
+            print("Native BYOND profile format:",native_profile["profile"]["format"],flush=True)
             for _ in range(150):
                 errors=call("dm_runtime_errors",expectedSession=sid)
                 if errors["items"]:break

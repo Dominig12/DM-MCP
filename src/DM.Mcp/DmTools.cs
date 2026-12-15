@@ -257,6 +257,14 @@ public sealed class DmTools(Workspace workspace)
     [McpServerTool(Name = "dm_debug_close"), Description("Close owned adapter; request disconnect without terminating the externally managed debuggee.")]
     public Task<string> DebugClose(string sessionId,CancellationToken cancellationToken=default)=>workspace.Debugger.Close(sessionId,cancellationToken);
 
+    [McpServerTool(Name = "dm_profile_read"), Description("Read a workspace JSON export of cumulative BYOND procedure profiling (name/self/total/real/over/calls). Rank by self/total/real/over/calls/selfPerCall/totalPerCall; optional current-DME resolution of up to 16 page entries. No active profiling or average-mode imports.")]
+    public Task<string> ProfileRead(string file,string sort="self",string query="",int offset=0,int limit=30,string? expectedSha256=null,string timeMode="total",bool resolve=false,long? expectedRevision=null,CancellationToken cancellationToken=default)
+        => ProfileAnalysis.Read(workspace,file,sort,query,offset,limit,expectedSha256,timeMode,resolve,expectedRevision,cancellationToken);
+
+    [McpServerTool(Name = "dm_profile_compare"), Description("Compare cumulative BYOND procedure profile JSON exports by exact procedure name. Rank matched rows by signed delta. Optional paired capture durations normalize cumulative metrics per second. Missing procedures remain unknown, not zero.")]
+    public Task<string> ProfileCompare(string baseline,string candidate,string sort="self",string query="",int offset=0,int limit=30,decimal? baselineDurationSeconds=null,decimal? candidateDurationSeconds=null,string? expectedBaselineSha256=null,string? expectedCandidateSha256=null,string timeMode="total",CancellationToken cancellationToken=default)
+        => ProfileAnalysis.Compare(workspace,baseline,candidate,sort,query,offset,limit,baselineDurationSeconds,candidateDurationSeconds,expectedBaselineSha256,expectedCandidateSha256,timeMode,cancellationToken);
+
     [McpServerTool(Name = "dm_resolve_runtime_procedures"), Description("Resolve up to 16 absolute runtime procedure paths against current DME. Returns direct/inherited candidates and source locations, never guesses bare names or runtime override indices.")]
     public Task<string> ResolveRuntimeProcedures(string[] procedures,long? expectedRevision=null,CancellationToken cancellationToken=default)
     {

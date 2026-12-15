@@ -105,6 +105,8 @@ If several .dme files exist, configure SpacemanDMM.toml's environment option for
 | dm_debug_variables | inspect variables at stopped epoch |
 | dm_debug_control | pause, continue and step |
 | dm_debug_close | detach and close owned adapter |
+| dm_profile_read | import cumulative BYOND procedure profiles and rank hotspots |
+| dm_profile_compare | compare snapshots with optional duration normalization |
 | dm_runtime_incidents | retained runtime error groups and heuristic stack candidates |
 | dm_runtime_analyze | incident context with semantic procedure candidates |
 | dm_resolve_runtime_procedures | absolute runtime procedure path lookup in current DME |
@@ -178,6 +180,12 @@ Open, attach, observe initialized via status/events, set breakpoints, then confi
 ## Runtime incident correlation
 
 dm_runtime_incidents groups recognized runtime error headers with up to 32 subsequent lines of the same captured stream and up to 16 candidate frames. Use sessionId and returned through to freeze the log cursor across pages (retained lines can still be evicted). dm_runtime_analyze takes the header sequence and returns raw context plus current-DME semantic candidate definitions and their locations. dm_resolve_runtime_procedures accepts up to 16 absolute paths, including /proc/name and /type/proc/name, and exposes direct or inherited candidates (up to eight same-type definitions). It does not guess unqualified names or infer runtime override indices. Source revision captured at runtime start is compared to the semantic result, but even a matching revision does not prove the DMB was built from these sources. Context parsing is heuristic; unrelated log lines, delayed/interleaved frames and unknown formats are possible. dm_debug_exception_info exposes the upstream DAP request only while stopped at the supplied epoch. No automatic root-cause claims, code changes or runtime evaluation.
+
+## Procedure profile analysis
+
+Use the built-in BYOND profiler, e.g. world.Profile(PROFILE_START) then world.Profile(PROFILE_STOP, format="json"), and save the exported JSON in the workspace. Do not use PROFILE_AVERAGE for these tools. The MCP host does not enable profiling, inject code or connect to a production world. The format is based on the six columns documented at https://ref.dm-lang.org/world/proc/Profile. dm_profile_read accepts arrays of named records, row arrays, headered flat arrays and recognized array containers (procs, procedures, data, rows, profile). It rejects unsupported schemas including sendmaps. Rank by self, total, real, over, calls, selfPerCall, totalPerCall. Time values are interpreted as seconds; per-call values are milliseconds. Duplicate raw names are aggregated, with occurrences reported. Optional resolve maps up to 16 entries on the requested page to current semantic definitions. File SHA-256 supports stable pagination.
+
+dm_profile_compare matches raw names, returns signed deltas and optional duration-normalized rates when both capture durations are provided. New/absent names and undefined per-call metrics have null deltas; zero baseline has null percent. Only matched rows are ranked by delta (descending); compare equivalent workloads. Inclusive timings overlap, so their sum is not total runtime. No line coverage or active profiler control. The caller must attest cumulative mode; an exported file may not encode whether PROFILE_AVERAGE was used. Maximum 32 MiB and 250,000 rows per input. The native runtime smoke exports a real BYOND profile for validation.
 
 ## Native semantic graph
 
