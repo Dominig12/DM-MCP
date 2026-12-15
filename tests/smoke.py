@@ -14,7 +14,7 @@ png += chunk(b'IDAT', zlib.compress((b'\0' + b'\0'*16)*2)) + chunk(b'IEND', b'')
 (root / "probe.dmi").write_bytes(png)
 config_file = Path(temp.name) / "dm-mcp.json"
 config_file.write_text(json.dumps(dict(root="fixture", dme="probe.dme", maxIndexAgeSeconds=900, editSettleMilliseconds=80, defaultBuildProfile="auto")), encoding="utf-8")
-env = dict(os.environ, DM_MCP_CONFIG=str(config_file), DM_MCP_INDEX_MAX_AGE_SECONDS="600", DM_MCP_TOOL_GROUPS="all")
+env = dict(os.environ, DM_MCP_CONFIG=str(config_file), DM_MCP_INDEX_MAX_AGE_SECONDS="600", DM_MCP_TOOL_GROUPS="all", DM_MCP_NAVIGATION_BACKEND="lsp", DM_MCP_SEMANTIC_RESIDENCY="dual")
 for key in ("DM_MCP_ROOT","DM_MCP_DME","DM_MCP_EDIT_SETTLE_MS","DM_MCP_BUILD_PROFILE","DM_MCP_ALLOW_BUILD","DM_MCP_ALLOW_RUNTIME","DM_MCP_ALLOW_TRUSTED_RUNTIME","DM_MCP_ALLOW_DEBUG","DM_MCP_DEBUG_PORT"):
     env.pop(key, None)
 p = subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8", env=env)

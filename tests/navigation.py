@@ -5,8 +5,8 @@ with tempfile.TemporaryDirectory() as temp:
     root=Path(temp)
     (root/"probe.dme").write_text('#include "probe.dm"\n',encoding="utf-8")
     (root/"probe.dm").write_text('#define PROBE_MACRO 42\n/datum/probe\n    var/probe_value = PROBE_MACRO\n    proc/probe_run()\n        return probe_value\n/datum/probe/child_a\n    var/child_a_value = 1\n/datum/probe/child_b\n    var/child_b_value = 2\n',encoding="utf-8")
-    env=dict(os.environ,DM_MCP_ROOT=str(root),DM_MCP_NAVIGATION_BACKEND="native",DM_MCP_SEMANTIC_RESIDENCY="single",DM_MCP_TOOL_GROUPS="all")
-    for key in ("DM_MCP_CONFIG","DM_MCP_DME"):env.pop(key,None)
+    env=dict(os.environ,DM_MCP_ROOT=str(root),DM_MCP_TOOL_GROUPS="all")
+    for key in ("DM_MCP_CONFIG","DM_MCP_DME","DM_MCP_NAVIGATION_BACKEND","DM_MCP_SEMANTIC_RESIDENCY"):env.pop(key,None)
     p=subprocess.Popen([exe],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,encoding="utf-8",env=env)
     q=queue.Queue()
     def reader():
