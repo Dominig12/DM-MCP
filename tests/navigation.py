@@ -14,6 +14,7 @@ with tempfile.TemporaryDirectory() as temp:
     with (root/"other.dm").open("a",encoding="utf-8") as fixture:
         fixture.write("/proc/cfg_probe(amount)\n    var/value = 0\n    while(amount)\n        if(amount == 1)\n            break\n        amount--\n        if(amount == 2)\n            continue\n        value += amount\n    if(value)\n        return value\n    else\n        return amount\n    value = 99\n/proc/cfg_opaque()\n    spawn(1)\n        return\n    return 0\n")
         fixture.write("/proc/rd_probe(amount)\n    var/value = 0\n    if(amount)\n        value = 1\n    else\n        value = 2\n    while(amount)\n        value += amount\n        amount--\n    return value\n/proc/rd_shadow(amount)\n    var/value = 0\n    if(amount)\n        var/value = 1\n        return value\n    return value\n")
+        fixture.write("/proc/rd_late(amount)\n    amount += 1\n    var/value = amount\n    return value\n")
         fixture.write("/datum/access_probe\n    var/access_value = 0\n    proc/test_access()\n        access_value = 1\n        access_value += 2\n        ++access_value\n        if(access_value > 0)\n            src.access_value = access_value + 1\n        return access_value * 2\n")
     (root/"inactive.dm").write_text('// deliberately not included\n',encoding="utf-8")
     env=dict(os.environ,DM_MCP_ROOT=str(root),DM_MCP_TOOL_GROUPS="all")
@@ -224,6 +225,8 @@ with tempfile.TemporaryDirectory() as temp:
         rd_nodes={v["id"]:v for v in rd["nodes"]["items"]}
         ret=next(v for v in rd_nodes.values() if v["kind"]=="return")
         assert ret["reads"] and len(ret["reachingDefinitions"])==3,rd
+        assert ret["useDef"]==ret["reachingDefinitions"],ret
+        assert all(ret["id"] in rd_nodes[d]["defUse"]["items"] for d in ret["useDef"]),rd
         initial=next(v for v in rd_nodes.values() if v["kind"]=="declaration")
         assert initial["id"] not in ret["reachingDefinitions"],rd
         increment=next(v for v in rd_nodes.values() if v["reads"] and v["defines"])
@@ -236,6 +239,21 @@ with tempfile.TemporaryDirectory() as temp:
         assert parameter["status"]=="analyzed" and parameter["bindingKind"]=="parameter" and 0 in parameter["definitions"],parameter
         shadow=call("dm_get_reaching_definitions",path="/",name="rd_shadow",variable="value")
         assert shadow["status"]=="unsupported" and "ambiguous_or_unsupported_binding" in shadow["analysisIssues"],shadow
+        assert len(shadow["bindingCandidates"])==2,shadow
+        shadow_cfg=call("dm_get_control_flow",path="/",name="rd_shadow",limit=100)
+        shadow_declarations=sorted((n for n in shadow_cfg["nodes"]["items"] if n["declaredName"]=="value"),key=lambda n:n["location"]["line"])
+        outer,inner=shadow_declarations
+        for selected,excluded in ((outer,inner),(inner,outer)):
+            scoped=call("dm_get_reaching_definitions",path="/",name="rd_shadow",variable="value",bindingNodeId=selected["id"],limit=100)
+            assert scoped["status"]=="analyzed" and scoped["bindingNodeId"]==selected["id"],scoped
+            assert scoped["definitions"]==[selected["id"]],scoped
+            reads=[n for n in scoped["nodes"]["items"] if n["reads"]]
+            assert len(reads)==1 and reads[0]["useDef"]==[selected["id"]],scoped
+            assert all(not n["defines"] for n in scoped["nodes"]["items"] if n["id"]==excluded["id"]),scoped
+        # A local declaration after an earlier unrelated statement is valid.
+        late=call("dm_get_reaching_definitions",path="/",name="rd_late",variable="value")
+        assert late["status"]=="analyzed" and len(late["definitions"])==1,late
+        assert next(n for n in late["nodes"]["items"] if n["kind"]=="return")["useDef"]==late["definitions"],late
         opaque_rd=call("dm_get_reaching_definitions",path="/",name="cfg_opaque",variable="value")
         assert opaque_rd["status"]=="unsupported",opaque_rd
         # Native rename uses the same semantic worker and never writes files.

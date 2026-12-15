@@ -134,9 +134,12 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> VirtualCallers(string path, string name, int? definitionIndex = null, int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
         => workspace.Graph("virtual_callers", path, name, false, offset, limit, cancellationToken, definitionIndex);
 
-    [McpServerTool(Name = "dm_get_reaching_definitions"), Description("Bounded may-reaching definition analysis of a single unshadowed parameter or first-statement local on the modeled procedure CFG. Returns incoming definition node IDs and read/write flags; rejects ambiguous or unsupported constructs. Use expectedRevision for pages.")]
-    public Task<string> ReachingDefinitions(string path,string name,string variable,int? definitionIndex=null,int offset=0,int limit=30,long? expectedRevision=null,CancellationToken cancellationToken=default)
-        => workspace.Graph("reaching_definitions",path,name,false,offset,limit,cancellationToken,definitionIndex,code:variable,expectedRevision:expectedRevision);
+    [McpServerTool(Name = "dm_get_reaching_definitions"), Description("Bounded may-reaching definitions and use-def/def-use links for one lexical local or parameter. Select an ambiguous binding by bindingNodeId from the CFG or bindingCandidates; entry node 0 is a parameter. Rejects unsupported constructs. Use expectedRevision for pages.")]
+    public Task<string> ReachingDefinitions(string path,string name,string variable,int? definitionIndex=null,int offset=0,int limit=30,long? expectedRevision=null,int? bindingNodeId=null,CancellationToken cancellationToken=default)
+    {
+        if(bindingNodeId<0)throw new ArgumentException("Expected a non-negative binding node ID.");
+        return workspace.Graph("reaching_definitions",path,name,false,offset,limit,cancellationToken,definitionIndex,code:JsonSerializer.Serialize(new {variable,bindingNodeId}),expectedRevision:expectedRevision);
+    }
 
     [McpServerTool(Name = "dm_get_control_flow"), Description("Get a bounded statement-level control-flow graph for a procedure definition, with stable node IDs and outgoing edges, branches, loops, exits and opaque constructs. Reachability is structural, not proof of dead code. Pass expectedRevision for subsequent pages.")]
     public Task<string> ControlFlow(string path,string name,int? definitionIndex=null,int offset=0,int limit=30,long? expectedRevision=null,CancellationToken cancellationToken=default)

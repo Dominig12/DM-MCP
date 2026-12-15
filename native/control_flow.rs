@@ -17,20 +17,23 @@ struct LoopTargets{break_to:usize,continue_to:usize}
 struct Edge{target:usize,kind:&'static str}
 #[derive(Clone,Copy,Default)]
 struct Effect{reads:bool,writes:bool}
-struct Node{kind:&'static str,location:Option<dm::Location>,edges:Vec<Edge>,effect:Effect}
-struct Builder{nodes:Vec<Node>,unsupported:BTreeSet<&'static str>,binding:Option<String>,local_declarations:usize,analysis_issues:BTreeSet<&'static str>}
+struct Node{kind:&'static str,location:Option<dm::Location>,edges:Vec<Edge>,effect:Effect,declared_name:Option<String>,visible:bool}
+struct Builder{
+    nodes:Vec<Node>,unsupported:BTreeSet<&'static str>,binding:Option<String>,
+    selected_declaration:Option<dm::Location>,visible:bool,analysis_issues:BTreeSet<&'static str>
+}
 impl Builder{
-    fn new(binding:Option<&str>)->Self{
+    fn new(binding:Option<&str>,selected_declaration:Option<dm::Location>,visible:bool)->Self{
         Self{nodes:vec![
-            Node{kind:"entry",location:None,edges:vec![],effect:Effect::default()},
-            Node{kind:"exit",location:None,edges:vec![],effect:Effect::default()},
-            Node{kind:"unknown",location:None,edges:vec![],effect:Effect::default()},
-        ],unsupported:BTreeSet::new(),binding:binding.map(str::to_owned),local_declarations:0,analysis_issues:BTreeSet::new()}
+            Node{kind:"entry",location:None,edges:vec![],effect:Effect::default(),declared_name:None,visible},
+            Node{kind:"exit",location:None,edges:vec![],effect:Effect::default(),declared_name:None,visible},
+            Node{kind:"unknown",location:None,edges:vec![],effect:Effect::default(),declared_name:None,visible},
+        ],unsupported:BTreeSet::new(),binding:binding.map(str::to_owned),selected_declaration,visible,analysis_issues:BTreeSet::new()}
     }
     fn node(&mut self,kind:&'static str,at:dm::Location)->Result<usize,String>{
         if self.nodes.len()>=MAX_NODES{return Err("Control-flow node capacity exceeded".into());}
         let id=self.nodes.len();
-        self.nodes.push(Node{kind,location:Some(at),edges:vec![],effect:Effect::default()});
+        self.nodes.push(Node{kind,location:Some(at),edges:vec![],effect:Effect::default(),declared_name:None,visible:self.visible});
         Ok(id)
     }
     fn edge(&mut self,from:usize,to:usize,kind:&'static str){
@@ -49,19 +52,32 @@ impl Builder{
     fn effect(&mut self,id:usize,e:&Expression,statement:bool){
         let Some(name)=self.binding.as_deref()else{return;};
         let mut budget=512;
-        match expression_effect(e,name,statement,0,&mut budget){
+        // Still check unsupported side effects in shadowed regions; just
+        // suppress reads/writes of the selected binding there.
+        match expression_effect(e,if self.visible{name}else{""},statement,0,&mut budget){
             Ok(effect)=>self.nodes[id].effect=effect,
             Err(reason)=>{self.analysis_issues.insert(reason);}
         }
     }
     fn declaration(&mut self,id:usize,v:&dm::ast::VarStatement){
+        self.nodes[id].declared_name=Some(v.name.to_string());
         let Some(name)=self.binding.as_deref()else{return;};
-        let selected=v.name.as_str()==name;
-        if let Some(e)=&v.value{self.effect(id,e,false);}
+        let same_name=v.name.as_str()==name;
+        let selected=same_name&&self.nodes[id].location==self.selected_declaration;
+        if let Some(e)=&v.value{
+            if same_name{
+                // Upstream scope annotations start at the declaration.
+                // Avoid guessing which binding its own initializer reads.
+                let mut budget=512;
+                match expression_effect(e,name,false,0,&mut budget){
+                    Ok(effect) if effect.reads=>{self.analysis_issues.insert("self_referencing_initializer");}
+                    Err(reason)=>{self.analysis_issues.insert(reason);}
+                    _=>{}
+                }
+            }else{self.effect(id,e,false);}
+        }
         if selected{
-            self.local_declarations+=1;
             if v.var_type.flags.is_static()||v.var_type.flags.is_const(){self.analysis_issues.insert("static_or_const_binding");}
-            if self.nodes[id].effect.reads{self.analysis_issues.insert("self_referencing_initializer");}
             self.nodes[id].effect.writes=true;
         }
     }
@@ -70,7 +86,24 @@ impl Builder{
     }
     fn block(&mut self,b:&Block,mut next:usize,loop_targets:Option<LoopTargets>,depth:usize)->Result<usize,String>{
         if depth>=MAX_DEPTH{return Err("Control-flow nesting limit exceeded".into());}
-        for s in b.iter().rev(){next=self.statement(&s.elem,s.location,next,loop_targets,depth+1)?;}
+        let inherited=self.visible;
+        // Build edges backwards, but use lexical visibility from the
+        // forward statement order. At most one same-name declaration
+        // per lexical block; duplicate declarations are ambiguous.
+        let mut declaration=None;
+        if let Some(name)=self.binding.as_deref(){
+            for s in b.iter(){
+                if matches!(&s.elem,Statement::Var(v) if v.name.as_str()==name){
+                    if declaration.replace(s.location).is_some(){self.analysis_issues.insert("duplicate_binding_in_block");}
+                }
+            }
+        }
+        if let Some(at)=declaration{self.visible=self.selected_declaration==Some(at);}
+        for s in b.iter().rev(){
+            if declaration==Some(s.location){self.visible=inherited;}
+            next=self.statement(&s.elem,s.location,next,loop_targets,depth+1)?;
+        }
+        self.visible=inherited;
         Ok(next)
     }
     fn statement(&mut self,s:&Statement,at:dm::Location,next:usize,loop_targets:Option<LoopTargets>,depth:usize)->Result<usize,String>{
@@ -165,7 +198,7 @@ impl Builder{
     }
 }
 pub(super) fn query(ctx:&dm::Context,p:ProcRef,offset:usize,limit:usize)->Result<Value,String>{
-    let mut b=Builder::new(None);
+    let mut b=Builder::new(None,None,false);
     let has_body=p.get().code.is_some();
     if let Some(code)=&p.get().code{
         let first=b.block(code,EXIT,None,0)?;b.edge(ENTRY,first,"enter");
@@ -174,6 +207,7 @@ pub(super) fn query(ctx:&dm::Context,p:ProcRef,offset:usize,limit:usize)->Result
     let edge_count:usize=b.nodes.iter().map(|n|n.edges.len()).sum();
     let rows=b.nodes.iter().enumerate().map(|(id,n)|json!({
         "id":id,"kind":n.kind,"location":n.location.map(|l|loc(ctx,l)),
+        "declaredName":n.declared_name,
         "reachableInGraph":reachable.contains(&id),
         "successors":n.edges.iter().map(|e|json!({"target":e.target,"kind":e.kind})).collect::<Vec<_>>()
     })).collect();
@@ -238,27 +272,46 @@ fn expression_effect(e:&Expression,name:&str,statement:bool,depth:usize,budget:&
 }
 const MAX_DEFINITIONS:usize=256;
 const MAX_STEPS:usize=1_000_000;
-pub(super) fn reaching(ctx:&dm::Context,p:ProcRef,name:&str,offset:usize,limit:usize)->Result<Value,String>{
+pub(super) fn reaching(ctx:&dm::Context,p:ProcRef,name:&str,binding_node:Option<usize>,offset:usize,limit:usize)->Result<Value,String>{
     if name.is_empty()||name.len()>128||!name.bytes().enumerate().all(|(i,c)|c==b'_'||c.is_ascii_alphabetic()||(i>0&&c.is_ascii_digit())){
         return Err("Expected an ASCII variable identifier".into());
     }
     let code=p.get().code.as_ref().ok_or("Procedure has no parsed body")?;
     let params=p.get().parameters.iter().filter(|v|v.name.as_str()==name).count();
-    let mut b=Builder::new(Some(name));
+    let procedure=json!({"owner":if p.ty().is_root(){"/"}else{p.ty().path.as_str()},"name":p.name(),"definitionIndex":p.index()});
+    // Discover candidate declaration IDs from exactly the same CFG that
+    // callers inspect. Selection must never alter node allocation order.
+    let mut discovery=Builder::new(None,None,false);
+    let first=discovery.block(code,EXIT,None,0)?;
+    discovery.edge(ENTRY,first,"enter");
+    let mut candidates:Vec<_>=discovery.nodes.iter().enumerate()
+        .filter_map(|(id,n)|(n.declared_name.as_deref()==Some(name)).then_some(id)).collect();
+    if params==1{candidates.insert(0,ENTRY);}
+    let selected=match binding_node{
+        Some(id) if candidates.contains(&id)=>Some(id),
+        None if candidates.len()==1=>Some(candidates[0]),
+        _=>None,
+    };
+    let Some(selected)=selected else{
+        return Ok(json!({"procedure":procedure,"variable":name,"bindingKind":"unknown","status":"unsupported","complete":false,
+            "bindingCandidates":candidates,"unsupportedConstructs":discovery.unsupported,
+            "analysisIssues":["ambiguous_or_unsupported_binding"],"nodes":page(Vec::new(),offset,limit)}));
+    };
+    let parameter=selected==ENTRY;
+    let selected_location=discovery.nodes[selected].location;
+    let duplicate_location=selected_location.is_some()&&discovery.nodes.iter().enumerate().any(|(id,n)|
+        id!=selected&&n.location==selected_location&&n.declared_name.as_deref()==Some(name));
+    drop(discovery);
+    let mut b=Builder::new(Some(name),selected_location,parameter);
     let first=b.block(code,EXIT,None,0)?;
     b.edge(ENTRY,first,"enter");
-    let binding_kind=if params==1&&b.local_declarations==0{
-        b.nodes[ENTRY].effect.writes=true;"parameter"
-    }else if params==0&&b.local_declarations==1&&code.iter().next().is_some_and(|s|
-        matches!(&s.elem,Statement::Var(v) if v.name.as_str()==name)){
-        "local"
-    }else{
-        b.analysis_issues.insert("ambiguous_or_unsupported_binding");"unknown"
-    };
-    let procedure=json!({"owner":if p.ty().is_root(){"/"}else{p.ty().path.as_str()},"name":p.name(),"definitionIndex":p.index()});
+    b.nodes[EXIT].visible=false;b.nodes[UNKNOWN].visible=false;
+    let binding_kind=if parameter{b.nodes[ENTRY].effect.writes=true;"parameter"}else{"local"};
+    if duplicate_location||params>1{b.analysis_issues.insert("ambiguous_declaration_location");}
+    if !b.nodes[selected].effect.writes{b.analysis_issues.insert("binding_identity_mismatch");}
     if !b.unsupported.is_empty()||!b.analysis_issues.is_empty(){
-        return Ok(json!({"procedure":procedure,"variable":name,"bindingKind":binding_kind,
-            "status":"unsupported","complete":false,"unsupportedConstructs":b.unsupported,
+        return Ok(json!({"procedure":procedure,"variable":name,"bindingKind":binding_kind,"bindingNodeId":selected,
+            "bindingCandidates":candidates,"status":"unsupported","complete":false,"unsupportedConstructs":b.unsupported,
             "analysisIssues":b.analysis_issues,"nodes":page(Vec::new(),offset,limit)}));
     }
     let defs:Vec<_>=b.nodes.iter().enumerate().filter_map(|(id,n)|n.effect.writes.then_some(id)).collect();
@@ -288,14 +341,30 @@ pub(super) fn reaching(ctx:&dm::Context,p:ProcRef,name:&str,offset:usize,limit:u
             if changed&&!queued[target]{queued[target]=true;queue.push_back(target);}
         }
     }
+    // Use-def and def-use are inverse relations over reachable reads.
+    // Keep each node response bounded; large inverse lists are returned
+    // as review hints with an explicit count and truncation flag.
+    let mut use_defs=vec![Vec::<usize>::new();b.nodes.len()];
+    let mut def_uses=vec![Vec::<usize>::new();b.nodes.len()];
+    for (id,n) in b.nodes.iter().enumerate(){
+        if !seen[id]||!n.effect.reads||!n.visible{continue;}
+        for (bit,d) in defs.iter().enumerate(){
+            if incoming[id][bit/64]&(1u64<<(bit%64))!=0{
+                use_defs[id].push(*d);def_uses[*d].push(id);
+            }
+        }
+    }
     let rows=b.nodes.iter().enumerate().map(|(id,n)|{
-        let reached:Vec<_>=defs.iter().enumerate().filter_map(|(bit,d)|
-            (incoming[id][bit/64]&(1u64<<(bit%64))!=0).then_some(*d)).collect();
+        let reached:Vec<_>=if n.visible{defs.iter().enumerate().filter_map(|(bit,d)|
+            (incoming[id][bit/64]&(1u64<<(bit%64))!=0).then_some(*d)).collect()}else{Vec::new()};
         json!({"id":id,"kind":n.kind,"location":n.location.map(|l|loc(ctx,l)),
-            "reachableInGraph":seen[id],"reads":n.effect.reads,"defines":n.effect.writes,
-            "reachingDefinitions":reached})
+            "bindingVisibleBefore":n.visible,"reachableInGraph":seen[id],"reads":n.effect.reads,"defines":n.effect.writes,
+            "reachingDefinitions":reached,"useDef":use_defs[id],
+            "defUse":{"total":def_uses[id].len(),"items":def_uses[id].iter().take(256).copied().collect::<Vec<_>>(),
+                "truncated":def_uses[id].len()>256}})
     }).collect();
-    Ok(json!({"procedure":procedure,"variable":name,"bindingKind":binding_kind,"status":"analyzed","complete":false,
+    Ok(json!({"procedure":procedure,"variable":name,"bindingKind":binding_kind,"bindingNodeId":selected,
+        "bindingCandidates":candidates,"status":"analyzed","complete":false,
         "definitions":defs,"iterations":steps,"maxDefinitions":MAX_DEFINITIONS,"maxIterations":MAX_STEPS,"nodes":page(rows,offset,limit),
-        "coverage":"May-reaching definitions before statement execution, on the modeled CFG only. Definition IDs equal CFG node IDs. Accepts a single unshadowed parameter or first-statement local; rejects unsupported statements, ambiguous binding, complex expressions and indirect writes. No constant condition evaluation, implicit exception/control transfer, operator side effects or runtime proof."}))
+        "coverage":"May-reaching definitions before statement execution, on the modeled CFG only. Definition IDs equal CFG node IDs. Supports explicitly selected lexical declarations and parameters; rejects duplicate same-block declarations, self-referencing initializers, unsupported statements, ambiguous identity, complex expressions and indirect writes. No constant condition evaluation, implicit exception/control transfer, operator side effects or runtime proof."}))
 }
