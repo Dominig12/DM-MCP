@@ -193,15 +193,25 @@ with tempfile.TemporaryDirectory() as temp:
         reused=chain_at("return src.middle.leaf.chain_value","chain_value","dm_find_references",limit=4)
         assert reused["accessIndex"]["builds"]==eof_result["accessIndex"]["builds"],reused
         assert reused["accessIndex"]["hits"]>eof_result["accessIndex"]["hits"],reused
-        # Remaining LSP-only rename preview exercises residency switching.
-        call("dm_prepare_rename",file="probe.dm",line=5,column=17,newName="probe_value_new")
-        switched=call("dm_get_performance")
-        assert switched["processes"]["semanticWorker"] is None and switched["processes"]["languageServer"] is not None,switched
+        # Native rename uses the same semantic worker and never writes files.
+        before_rename=(root/"probe.dm").read_bytes(),(root/"other.dm").read_bytes()
+        rename=call("dm_prepare_rename",file="probe.dm",line=5,column=17,newName="probe_value_new",referenceFiles=["other.dm"])
+        assert rename["backend"]=="native" and rename["resolved"] and not rename["safeToApply"] and not rename["writesPerformed"],rename
+        assert rename["nativeCoverage"]["referenceTotal"]==2,rename
+        exact=[v for v in rename["locations"]["items"] if v["status"]=="exact_token_candidate"]
+        assert any(v["file"]=="probe.dm" and v["line"]==5 for v in exact),rename
+        assert any(v["file"]=="other.dm" and v["line"]==2 for v in exact),rename
+        assert all(v["replacement"]["expectedText"]=="probe_value" and len(v["sha256"])==64 for v in exact),rename
+        first_rename=call("dm_prepare_rename",file="probe.dm",line=5,column=17,newName="probe_value_new",referenceFiles=["other.dm"],limit=1,expectedRevision=rename["revision"])
+        assert first_rename["locations"]["items"]==rename["locations"]["items"][:1],first_rename
+        assert before_rename==((root/"probe.dm").read_bytes(),(root/"other.dm").read_bytes())
+        resident=call("dm_get_performance")
+        assert resident["processes"]["semanticWorker"] is not None and resident["processes"]["languageServer"] is None,resident
         context=call("dm_get_type_context",path="/datum/probe")
         assert context["ancestry"][0]["path"]=="/datum/probe",context
         final=call("dm_index_status")
-        assert final["residencyEvictions"]==2 and final["graphStarts"]==2 and final["workerPid"] is None,final
-        print("Native navigation and single-residency switching passed",flush=True)
+        assert final["residencyEvictions"]==0 and final["graphStarts"]==1 and final["workerPid"] is None,final
+        print("Native navigation, rename preview and single residency passed",flush=True)
     finally:
         if p.poll() is None:
             p.stdin.close()

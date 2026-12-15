@@ -219,8 +219,20 @@ fn resolve_point(f:&FileAnnotations,tree:&ObjectTree,location:dm::Location,hover
         })).unwrap_or_else(||tree.root());
         // Match actual global-tree proc by body range/file, rather than the
         // branch-local override index (which can differ across files).
-        let active_proc=current.as_ref().and_then(|(ty,name)|ty.iter_self_procs().filter(|p|p.name()==name.as_str())
-            .find(|p|p.get().body_range.as_ref().is_some_and(|range|range.start.file==f.file&&range.start<=location&&location<=range.end)));
+        let body_start=at.iter().find_map(|(span,a)|if matches!(a,Annotation::ProcBody(..)){Some(span.start)}else{None});
+        let active_proc=current.as_ref().and_then(|(ty,name)|{
+            let mut candidates=ty.iter_self_procs().filter(|p|p.name()==name.as_str()&&p.get().location.file==f.file);
+            if let Some(p)=ty.iter_self_procs().filter(|p|p.name()==name.as_str()&&p.get().location.file==f.file).find(|p|p.get().body_range.as_ref().is_some_and(|range|
+                range.start.file==f.file&&range.start<=location&&(location<=range.end||Some(range.start)==body_start))){
+                return Some(p);
+            }
+            // A branch-local body annotation identifies the owner/name and
+            // lexical extent. The global parser's EOF end may be in a
+            // different file. Only accept a unique same-file definition.
+            let start=body_start?;
+            let first=candidates.next()?;
+            if first.get().location<=start&&candidates.next().is_none(){Some(first)}else{None}
+        });
         let mut target=None;
         let mut recognized=false;
         for (span,a) in &at{

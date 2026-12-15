@@ -141,9 +141,55 @@ internal sealed class RenamePreview(Workspace workspace)
         return new { uri = p.uri, file, sha256, line = p.line + 1, column = p.column + 1,
             roles = candidate.Roles, status, candidateColumn, excerpt, replacement };
     }
+    // Native points are one-based DM lexer coordinates. Only ASCII source
+    // lines can become exact token candidates, using the same renderer as LSP.
+    private object? NativePoint(JsonElement point)
+    {
+        if(point.ValueKind!=JsonValueKind.Object||
+            !point.TryGetProperty("file",out var file)||file.ValueKind!=JsonValueKind.String||
+            !point.TryGetProperty("line",out var line)||!line.TryGetInt32(out var l)||l<1||
+            !point.TryGetProperty("column",out var col)||!col.TryGetInt32(out var c)||c<1)return null;
+        try
+        {
+            var uri=new Uri(workspace.FileInRoot(file.GetString()!,".dm")).AbsoluteUri;
+            return new {uri,range=new {start=new {line=l-1,character=c-1}}};
+        }
+        catch(ArgumentException){return null;}
+    }
+    internal string BuildNative(Source originSource,Point origin,string oldName,string newName,
+        JsonElement references,JsonElement symbols,int offset,int limit,long revision)
+    {
+        var definitions=new List<object>();
+        var uses=new List<object>();
+        var resolved=references.TryGetProperty("symbol",out var symbol)&&symbol.ValueKind==JsonValueKind.Object
+            &&symbol.TryGetProperty("name",out var name)&&name.GetString()==oldName;
+        if(resolved)
+        {
+            if(symbol.TryGetProperty("declarationLocation",out var declaration)&&NativePoint(declaration) is object d)definitions.Add(d);
+            if(symbol.TryGetProperty("location",out var location)&&NativePoint(location) is object p)definitions.Add(p);
+            if(references.TryGetProperty("items",out var items)&&items.ValueKind==JsonValueKind.Array)
+                foreach(var item in items.EnumerateArray())
+                    if(item.TryGetProperty("location",out var loc)&&NativePoint(loc) is object u)uses.Add(u);
+        }
+        var collisions=symbols.TryGetProperty("items",out var rows)&&rows.ValueKind==JsonValueKind.Array
+            ? rows : JsonSerializer.SerializeToElement(Array.Empty<object>());
+        var result=Build(originSource,origin,oldName,newName,JsonSerializer.SerializeToElement(definitions),
+            JsonSerializer.SerializeToElement(uses),JsonSerializer.SerializeToElement(Array.Empty<object>()),
+            collisions,offset,limit,revision,"native",resolved);
+        var data=JsonSerializer.Deserialize<Dictionary<string,JsonElement>>(result)!;
+        data["nativeCoverage"]=JsonSerializer.SerializeToElement(new {
+            referenceTotal=references.TryGetProperty("total",out var total)?total.GetInt32():0,
+            referenceCandidates=uses.Count,
+            referencePageTruncated=references.TryGetProperty("nextOffset",out var next)&&next.ValueKind!=JsonValueKind.Null,
+            referenceScope=references.TryGetProperty("scope",out var scope)?scope.GetString():"symbol-specific",
+            collisionSearchTruncated=symbols.TryGetProperty("nextOffset",out var sn)&&sn.ValueKind!=JsonValueKind.Null,
+            virtualImplementationsIncluded=false
+        });
+        return JsonSerializer.Serialize(data);
+    }
     internal string Build(Source originSource, Point origin, string oldName, string newName,
         JsonElement definitions, JsonElement references, JsonElement implementations, JsonElement symbols,
-        int offset, int limit, long revision)
+        int offset, int limit, long revision, string backend="lsp", bool? symbolResolved=null)
     {
         var candidates = new Dictionary<Point, Candidate>();
         int malformed = 0;
@@ -163,7 +209,7 @@ internal sealed class RenamePreview(Workspace workspace)
         AddAll(definitions, "definition");
         AddAll(references, "reference");
         AddAll(implementations, "implementation");
-        var resolved = candidates.Count > 0;
+        var resolved = symbolResolved ?? (candidates.Count > 0);
         if (resolved) Add(origin, "origin");
         var ordered = candidates.Values.OrderBy(c => c.Point.uri, StringComparer.Ordinal)
             .ThenBy(c => c.Point.line).ThenBy(c => c.Point.column).ToArray();
@@ -182,9 +228,11 @@ internal sealed class RenamePreview(Workspace workspace)
             name.ValueKind == JsonValueKind.String && string.Equals(name.GetString(), newName, StringComparison.OrdinalIgnoreCase)).ToArray();
         // These are global name matches, not a scope-aware conflict proof.
         return JsonSerializer.Serialize(new {
-            oldName, newName, revision, resolved, safeToApply = false, writesPerformed = false,
+            oldName, newName, revision, backend, resolved, safeToApply = false, writesPerformed = false,
             origin = new { file = originSource.file, sha256 = originSource.sha256, line = origin.line + 1, column = origin.column + 1 },
-            coverage = "SpacemanDMM point locations. Reference indexing is asynchronous; dynamic references, macro expansions, local scopes and some declarations may be missing. Exact token candidates still require semantic review.",
+            coverage = backend=="native"
+                ? "Native declaration and first bounded reference page; fields/types use selected active files, locals/parameters use their source file, procedures/macros use supported project indexes. Virtual implementations are excluded. Dynamic references, approximate locations and declarations may be missing. Exact token candidates require semantic review."
+                : "SpacemanDMM point locations. Reference indexing is asynchronous; dynamic references, macro expansions, local scopes and some declarations may be missing. Exact token candidates still require semantic review.",
             locations = new { total = ordered.Length, offset = start, returned = page.Count,
                 nextOffset = end < ordered.Length && end > start ? (int?)end : null,
                 oversizedItem = end == start && start < ordered.Length, malformedLocations = malformed, items = page },

@@ -188,9 +188,9 @@ public sealed class DmTools(Workspace workspace)
         return NativePosition("native_definition",file,line,column,0,30,cancellationToken);
     }
 
-    [McpServerTool(Name = "dm_prepare_rename"), Description("Read-only reference-based rename preview at a source identifier. Shows exact-token candidate replacements, approximate locations for manual review, file SHA-256, revision and global name collision hints. Never applies edits or claims complete/safe rename. ASCII identifiers and source lines only.")]
-    public Task<string> PrepareRename(string file, int line, int column, string newName, int offset = 0, int limit = 30, long? expectedRevision = null, CancellationToken cancellationToken = default)
-        => workspace.PrepareRename(file, line, column, newName, offset, limit, expectedRevision, cancellationToken);
+    [McpServerTool(Name = "dm_prepare_rename"), Description("Read-only reference-based rename preview at a source identifier. Shows exact-token candidate replacements, approximate locations for manual review, file SHA-256, revision and global name collision hints. Never applies edits or claims complete/safe rename. ASCII identifiers and source lines only. Native mode uses one bounded reference page; referenceFiles adds up to 15 active files for fields/types.")]
+    public Task<string> PrepareRename(string file, int line, int column, string newName, int offset = 0, int limit = 30, long? expectedRevision = null, string[]? referenceFiles=null, CancellationToken cancellationToken = default)
+        => workspace.PrepareRename(file, line, column, newName, offset, limit, expectedRevision, cancellationToken, referenceFiles);
 
     [McpServerTool(Name = "dm_find_references"), Description("Native: procedure call sites, historical macro uses, or resolved variable/local/parameter/absolute type uses in selected active files. referenceFiles adds up to 15 files for fields/types only. projectFileOffset enables paged scans of active project files (projectFileLimit 1–16); page matches separately with offset. All results are partial; AST expression roles classify resolved source tokens as read/write/read_write; unmatched or ambiguous accesses unknown. Bounded last-batch cache for pagination. One-based DM lexer coordinates; LSP uses UTF-16.")]
     public Task<string> References(string file, int line, int column, int offset = 0, int limit = 30, long? expectedRevision=null, string[]? referenceFiles=null, int? projectFileOffset=null, int projectFileLimit=16, CancellationToken cancellationToken = default)

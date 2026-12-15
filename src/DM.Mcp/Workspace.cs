@@ -459,8 +459,45 @@ public sealed class Workspace : IDisposable
         }
         return head.ToString() + (total > half * 2 ? "\n[output truncated; end follows]\n" : "") + tail.ToString();
     }
-    public Task<string> PrepareRename(string file, int line, int column, string newName, int offset, int limit, long? expectedRevision, CancellationToken token)
-        => metrics.Track("rename-preview", () => PrepareRenameCore(file, line, column, newName, offset, limit, expectedRevision, token));
+    public Task<string> PrepareRename(string file, int line, int column, string newName, int offset, int limit, long? expectedRevision, CancellationToken token, string[]? referenceFiles = null)
+        => metrics.Track("rename-preview", () => Options.NavigationBackend=="native"
+            ? PrepareNativeRename(file,line,column,newName,offset,limit,expectedRevision,referenceFiles,token)
+            : referenceFiles is {Length:>0} ? throw new ArgumentException("Explicit reference files require native navigation.")
+            : PrepareRenameCore(file, line, column, newName, offset, limit, expectedRevision, token));
+
+    private async Task<string> PrepareNativeRename(string file,int line,int column,string newName,int offset,int limit,long? expectedRevision,string[]? referenceFiles,CancellationToken token)
+    {
+        RenamePreview.ValidateName(newName);
+        if(line<1||column<1||column>ushort.MaxValue)throw new ArgumentException("Expected one-based DM source coordinates.");
+        if(referenceFiles is {Length:>15})throw new ArgumentException("At most 15 additional reference files.");
+        var full=FileInRoot(file,".dm");
+        var current=CurrentRevision;
+        if(expectedRevision.HasValue&&expectedRevision.Value!=current)
+            return JsonSerializer.Serialize(new {error="Index changed; restart rename preview.",revision=current});
+        using var timeout=CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(300));
+        var planner=new RenamePreview(this);
+        var source=planner.Load(full);
+        var (oldName,start)=planner.Origin(source,line,column);
+        if(oldName==newName)throw new ArgumentException("New name equals old name.");
+        var files=(referenceFiles??[]).Select(p=>FileInRoot(p,".dm")).Distinct().ToArray();
+        // Keep the entire bounded plan on one revision. Do not hold gate
+        // across Graph calls: Graph owns the worker lifecycle and locking.
+        async Task<JsonElement> Query(string method,string path,string name)
+        {
+            using var doc=JsonDocument.Parse(await Graph(method,path,name,false,0,100,timeout.Token,expectedRevision:current));
+            return doc.RootElement.Clone();
+        }
+        var references=await Query("native_references",full,JsonSerializer.Serialize(new {line,column=start+1,referenceFiles=files}));
+        if(references.TryGetProperty("error",out _))return references.GetRawText();
+        var symbols=await Query("native_symbols","",newName);
+        if(symbols.TryGetProperty("error",out _))return symbols.GetRawText();
+        var result=planner.BuildNative(source,new RenamePreview.Point(new Uri(full).AbsoluteUri,line-1,start),
+            oldName,newName,references,symbols,offset,limit,current);
+        if(CurrentRevision!=current)
+            return JsonSerializer.Serialize(new {error="Workspace changed during rename preview; retry.",revision=CurrentRevision});
+        return result;
+    }
     private async Task<string> PrepareRenameCore(string file, int line, int column, string newName, int offset, int limit, long? expectedRevision, CancellationToken token)
     {
         RenamePreview.ValidateName(newName);
