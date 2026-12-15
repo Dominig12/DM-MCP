@@ -220,6 +220,16 @@ with tempfile.TemporaryDirectory() as temp:
         reused=chain_at("return src.middle.leaf.chain_value","chain_value","dm_find_references",limit=4)
         assert reused["accessIndex"]["builds"]==eof_result["accessIndex"]["builds"],reused
         assert reused["accessIndex"]["hits"]>eof_result["accessIndex"]["hits"],reused
+        # Same file, distinct symbol: the resolved inverted shard is reused,
+        # not just the previous one-symbol result page or AST access cache.
+        assert reused["indexedFiles"]==1 and reused["fallbackFiles"]==0,reused
+        assert reused["semanticReferenceIndex"]["builds"]==eof_result["semanticReferenceIndex"]["builds"],reused
+        assert reused["semanticReferenceIndex"]["hits"]>eof_result["semanticReferenceIndex"]["hits"],reused
+        assert reused["total"]==chain_refs["total"],reused
+        assert reused["unresolvedCandidates"]==chain_refs["unresolvedCandidates"],reused
+        assert reused["items"]==chain_refs["items"][:4],reused
+        assert reused["semanticReferenceIndex"]["candidates"]<=reused["semanticReferenceIndex"]["maxCandidates"],reused
+        assert reused["semanticReferenceIndex"]["stringBytes"]<=reused["semanticReferenceIndex"]["maxStringBytes"],reused
         flow=call("dm_get_data_flow",path="/datum/probe",name="scope_probe")
         assert flow["hasBody"] and flow["events"]["total"]==3 and not flow["complete"],flow
         init,assignment,ret=flow["events"]["items"]

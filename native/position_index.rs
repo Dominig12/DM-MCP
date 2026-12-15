@@ -8,6 +8,7 @@ use dm::ast::{Ident,PathOp};
 use serde_json::{Value,json};
 use std::path::{Path,PathBuf};
 use std::io::Read;
+use std::collections::{BTreeMap,BTreeSet,VecDeque};
 
 struct FileAnnotations {
     file:dm::FileId,
@@ -51,6 +52,7 @@ pub(super) struct PositionIndex {
     cached:Option<FileAnnotations>,
     reference_batch:Option<ReferenceBatch>,
     access_index:super::call_analysis::VariableAccessIndex,
+    semantic_references:SemanticReferenceIndex,
 }
 fn source_location(ctx:&dm::Context,l:dm::Location)->Value{
     if l.is_builtins()||l.file==dm::FileId::UNKNOWN{Value::Null}else{loc(ctx,l)}
@@ -437,6 +439,130 @@ fn symbol_id(v:&Value)->Option<String>{
 fn same_symbol(a:&Value,b:&Value)->bool{
     symbol_id(a).is_some_and(|id|symbol_id(b).as_ref()==Some(&id))
 }
+// Compact revision-local inverted index. Candidate counts retain the
+// existing selector semantics: unscoped variables can resolve to locals,
+// parameters or fields, while scoped/type-qualified variables are fields.
+const REF_FIELD:u8=1;
+const REF_LEXICAL:u8=2;
+const REF_TYPE:u8=4;
+const MAX_SHARD_CANDIDATES:usize=8192;
+const MAX_SHARD_STRING_BYTES:usize=2*1024*1024;
+const MAX_SHARD_FILES:usize=8;
+const MAX_RETAINED_CANDIDATES:usize=32768;
+const MAX_RETAINED_STRING_BYTES:usize=8*1024*1024;
+#[derive(Clone,Copy,Default)]
+struct CandidateCounts{examined:usize,unresolved:usize}
+struct IndexedUse{
+    start:dm::Location,
+    end:dm::Location,
+    selectors:u8,
+    resolution:String,
+}
+struct ReferenceShard{
+    by_id:BTreeMap<String,Vec<IndexedUse>>,
+    counts:BTreeMap<(String,u8),CandidateCounts>,
+    candidates:usize,
+    string_bytes:usize,
+}
+impl ReferenceShard{
+    fn build(f:&FileAnnotations,tree:&ObjectTree)->Option<Self>{
+        let start=dm::Location{file:f.file,line:1,column:1};
+        let end=dm::Location{file:f.file,line:u32::MAX,column:u16::MAX};
+        let mut candidates=BTreeMap::<(String,dm::Location,dm::Location),u8>::new();
+        let mut name_bytes=0usize;
+        for (span,a) in f.annotations.get_range(start..end){
+            if span.start.file!=f.file||span.end.file!=f.file{continue;}
+            let (name,selectors)=match a{
+                Annotation::UnscopedVar(n)=>(n.as_str(),REF_FIELD|REF_LEXICAL),
+                Annotation::ScopedVar(_,n)|Annotation::TypePathVar(_,n)=>(n.as_str(),REF_FIELD),
+                Annotation::TypePath(parts) if parts.iter().all(|(op,_)|*op==PathOp::Slash)=>{
+                    let Some(name)=parts.nameof()else{continue;};
+                    (name,REF_TYPE)
+                }
+                _=>continue,
+            };
+            let key=(name.to_owned(),span.start,span.end);
+            if let Some(old)=candidates.get_mut(&key){*old|=selectors;continue;}
+            name_bytes=name_bytes.saturating_add(name.len());
+            if candidates.len()>=MAX_SHARD_CANDIDATES||name_bytes>MAX_SHARD_STRING_BYTES{return None;}
+            candidates.insert(key,selectors);
+        }
+        let mut shard=Self{by_id:BTreeMap::new(),counts:BTreeMap::new(),
+            candidates:candidates.len(),string_bytes:0};
+        for ((name,start,end),selectors) in candidates{
+            let (resolved,_)=resolve_point(f,tree,start,false);
+            for selector in [REF_FIELD,REF_LEXICAL,REF_TYPE]{
+                if selectors&selector==0{continue;}
+                let key=(name.clone(),selector);
+                if !shard.counts.contains_key(&key){shard.string_bytes=shard.string_bytes.saturating_add(name.len());}
+                let c=shard.counts.entry(key).or_default();
+                c.examined+=1;
+                if resolved.is_none(){c.unresolved+=1;}
+            }
+            if let Some(other)=resolved{
+                // Preserve the name filter of the original reference scan.
+                if other["name"].as_str()==Some(name.as_str()){
+                    if let Some(id)=symbol_id(&other){
+                        let resolution=other["resolution"].as_str().unwrap_or("").to_owned();
+                        if !shard.by_id.contains_key(&id){shard.string_bytes=shard.string_bytes.saturating_add(id.len());}
+                        shard.string_bytes=shard.string_bytes.saturating_add(resolution.len());
+                        shard.by_id.entry(id).or_default().push(IndexedUse{start,end,selectors,resolution});
+                    }
+                }
+            }
+            if shard.string_bytes>MAX_SHARD_STRING_BYTES{return None;}
+        }
+        Some(shard)
+    }
+}
+#[derive(Default)]
+struct SemanticReferenceIndex{
+    // None is a bounded negative-cache entry for an oversized file.
+    files:VecDeque<(PathBuf,Option<ReferenceShard>)>,
+    candidates:usize,
+    string_bytes:usize,
+    builds:u64,
+    hits:u64,
+    evictions:u64,
+    oversized:u64,
+    fallbacks:u64,
+}
+impl SemanticReferenceIndex{
+    fn get(&mut self,f:&FileAnnotations,tree:&ObjectTree)->Option<&ReferenceShard>{
+        if let Some(index)=self.files.iter().position(|(key,_)|*key==f.key){
+            let entry=self.files.remove(index).expect("reference shard");
+            self.files.push_back(entry);
+            self.hits+=1;
+        }else{
+            self.builds+=1;
+            let shard=ReferenceShard::build(f,tree);
+            if shard.is_none(){self.oversized+=1;}
+            let candidates=shard.as_ref().map_or(0,|s|s.candidates);
+            let bytes=shard.as_ref().map_or(0,|s|s.string_bytes);
+            while self.files.len()>=MAX_SHARD_FILES||self.candidates+candidates>MAX_RETAINED_CANDIDATES||
+                self.string_bytes+bytes>MAX_RETAINED_STRING_BYTES{
+                let Some((_,old))=self.files.pop_front()else{break;};
+                if let Some(old)=old{self.candidates-=old.candidates;self.string_bytes-=old.string_bytes;}
+                self.evictions+=1;
+            }
+            self.candidates+=candidates;self.string_bytes+=bytes;
+            self.files.push_back((f.key.clone(),shard));
+        }
+        let result=self.files.back().and_then(|(_,s)|s.as_ref());
+        if result.is_none(){self.fallbacks+=1;}
+        result
+    }
+    fn stats(&self)->Value{
+        json!({"files":self.files.iter().filter(|(_,s)|s.is_some()).count(),
+            "oversizedFiles":self.files.iter().filter(|(_,s)|s.is_none()).count(),
+            "candidates":self.candidates,"stringBytes":self.string_bytes,
+            "builds":self.builds,"hits":self.hits,"evictions":self.evictions,
+            "oversizedBuilds":self.oversized,"fallbacks":self.fallbacks,
+            "maxFiles":MAX_SHARD_FILES,"maxCandidatesPerFile":MAX_SHARD_CANDIDATES,
+            "maxCandidates":MAX_RETAINED_CANDIDATES,"maxStringBytesPerFile":MAX_SHARD_STRING_BYTES,
+            "maxStringBytes":MAX_RETAINED_STRING_BYTES})
+    }
+}
 impl PositionIndex{
     fn load<'a>(&'a mut self,ctx:&dm::Context,history:&DefineHistory,path:&str)->Result<&'a FileAnnotations,String>{
         let requested=Path::new(path).canonicalize().map_err(|e|e.to_string())?;
@@ -532,6 +658,10 @@ impl PositionIndex{
         let mut examined=0usize;
         let mut unresolved=0usize;
         let mut access_truncated=false;
+        let mut indexed_files=0usize;
+        let mut fallback_files=0usize;
+        let identity=symbol_id(target);
+        let selector=match kind{"type"=>REF_TYPE,"var"=>REF_FIELD,_=>REF_LEXICAL};
         for path in files{
             if let Err(error)=self.load(ctx,history,&path){
                 skipped.push(json!({"file":path,"error":error}));continue;
@@ -539,6 +669,30 @@ impl PositionIndex{
             let f=self.cached.as_ref().expect("loaded annotations");
             if !visited.insert(f.key.clone()){continue;}
             diagnostics=diagnostics.saturating_add(f.errors);
+            if let Some(shard)=self.semantic_references.get(f,tree){
+                indexed_files+=1;
+                let counts=shard.counts.get(&(name.to_owned(),selector)).copied().unwrap_or_default();
+                examined+=counts.examined;
+                unresolved+=counts.unresolved;
+                if examined>20_000{return Err("Reference candidate capacity exceeded; narrow the file batch".into());}
+                let empty=super::call_analysis::AccessSites::new();
+                let (accesses,truncated)=if kind=="type"||counts.examined==0{(&empty,false)}
+                    else{self.access_index.query(tree,f.file,name)};
+                access_truncated|=truncated;
+                if let Some(uses)=identity.as_ref().and_then(|id|shard.by_id.get(id)){
+                    for site in uses.iter().filter(|site|site.selectors&selector!=0){
+                        matches.push(json!({"location":loc(&f.context,site.start),
+                            "range":{"start":loc(&f.context,site.start),"endInclusive":loc(&f.context,site.end)},
+                            "kind":if kind=="type"{"type_use"}else{"variable_use"},
+                            "access":if kind=="type"{"unknown"}else{classify_access(f,site.start,name,accesses)},
+                            "resolution":site.resolution}));
+                    }
+                }
+                continue;
+            }
+            // Oversized files use the previous targeted scan. Never serve
+            // a partially constructed shard as if it were exhaustive.
+            fallback_files+=1;
             let start=dm::Location{file:f.file,line:1,column:1};
             let end=dm::Location{file:f.file,line:u32::MAX,column:u16::MAX};
             let mut candidates=std::collections::BTreeSet::new();
@@ -589,7 +743,9 @@ impl PositionIndex{
         let mut result=json!({"status":"scoped_symbol_uses",
             "accessCounts":{"read":counts[0],"write":counts[1],"read_write":counts[2],"unknown":counts[3]},
             "accessCoverage":"AST expression roles for resolved source tokens: reads, direct assignments, compound assignments and increments. Unmatched, dynamic or ambiguous tokens remain unknown; no alias or container mutation analysis.",
-            "accessScanTruncated":access_truncated,"accessIndex":self.access_index.stats()});
+            "accessScanTruncated":access_truncated,"accessIndex":self.access_index.stats(),
+            "semanticReferenceIndex":self.semantic_references.stats(),
+            "indexedFiles":indexed_files,"fallbackFiles":fallback_files});
         result["symbol"]=target.clone();
         result["scope"]=json!(if !project_page.is_null(){"project_file_batch"}else if matches!(kind,"local"|"parameter"){"source_file_lexical"}else{"explicit_files"});
         if !project_page.is_null(){result["projectFiles"]=project_page;}
@@ -599,7 +755,7 @@ impl PositionIndex{
         result["unresolvedCandidates"]=json!(unresolved);
         result["annotationDiagnostics"]=json!(diagnostics);
         result["complete"]=json!(false);
-        result["coverage"]=json!("Resolved use-site annotations in the source file, explicit files or one bounded active project file batch. Declaration identities distinguish shadowing and inherited values. Local scope starts are approximate declaration locations. No resident whole-project variable/type index, complete access classification, dynamic access or safe rename guarantee. Type uses cover absolute type expressions only.");
+        result["coverage"]=json!("Resolved use-site annotations in the source file, explicit files or one bounded active project file batch. Declaration identities distinguish shadowing and inherited values. Local scope starts are approximate declaration locations. Bounded revision-local semantic file shards; oversized files fall back to targeted resolution. No exhaustive whole-project index, complete access classification, dynamic access or safe rename guarantee. Type uses cover absolute type expressions only.");
         serialized_bytes=serialized_bytes.saturating_add(key.to_string().len()).saturating_add(result.to_string().len());
         let batch=ReferenceBatch{key,rows:matches,metadata:result,bytes:serialized_bytes};
         let answer=batch.page(offset,limit,false);
