@@ -1,0 +1,50 @@
+import json, os, queue, subprocess, sys, threading
+from pathlib import Path
+
+root = Path(__file__).resolve().parent / "fixture"
+env = dict(os.environ, DM_MCP_ROOT=str(root))
+p = subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8", env=env)
+q = queue.Queue()
+def reader():
+    for line in p.stdout:
+        q.put(json.loads(line))
+threading.Thread(target=reader, daemon=True).start()
+def send(message):
+    p.stdin.write(json.dumps(dict(jsonrpc="2.0", **message)) + "\n")
+    p.stdin.flush()
+def request(i, method, params):
+    send(dict(id=i, method=method, params=params))
+    while True:
+        r = q.get(timeout=90)
+        if r.get("id") == i:
+            assert "error" not in r, r
+            return r["result"]
+def call(i, name, args):
+    r = request(i, "tools/call", dict(name=name, arguments=args))
+    assert not r.get("isError"), r
+    return json.loads(r["content"][0]["text"])
+try:
+    request(1, "initialize", dict(protocolVersion="2025-03-26", capabilities={}, clientInfo=dict(name="smoke", version="1")))
+    send(dict(method="notifications/initialized"))
+    tools = request(2, "tools/list", {})["tools"]
+    names = {t["name"] for t in tools}
+    assert {"dm_search_symbols", "dm_get_type", "dm_find_references", "dm_check_errors", "dm_compile"} <= names, names
+    info = call(3, "dm_workspace_info", {})
+    assert "probe.dme" in info["environments"], info
+    source = call(4, "dm_read_source", dict(file="probe.dm"))
+    assert "dm_mcp_probe" in source["lines"][0]["text"], source
+    result = call(5, "dm_search_symbols", dict(query="dm_mcp_probe"))
+    assert result["total"] > 0, result
+    tree = call(6, "dm_get_type", dict(path="/datum/dm_mcp_probe"))
+    assert any(v["name"] == "value" for v in tree["vars"]), tree
+    check = call(7, "dm_check_errors", dict(parseOnly=True))
+    assert check["exitCode"] == 0, check
+    denied = request(8, "tools/call", dict(name="dm_compile", arguments={}))
+    assert denied.get("isError"), denied
+    print("MCP + real SpacemanDMM integration passed")
+finally:
+    p.terminate()
+    try:
+        p.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        p.kill()

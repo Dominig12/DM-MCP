@@ -1,0 +1,88 @@
+name: Build, test and release
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: dm-mcp-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            rid: win-x64
+            exe: dm-mcp.exe
+          - os: ubuntu-latest
+            rid: linux-x64
+            exe: dm-mcp
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Restore and build
+        run: dotnet build src/DM.Mcp/DM.Mcp.csproj -c Release
+      - name: Publish self-contained executable
+        shell: pwsh
+        run: |
+          dotnet publish src/DM.Mcp/DM.Mcp.csproj -c Release -r ${{ matrix.rid }} --self-contained true -p:PublishSingleFile=true -p:Version=0.1.${{ github.run_number }} -o dist/app
+          if ($LASTEXITCODE) { throw 'Publish failed' }
+      - name: Install real analysis dependencies
+        shell: pwsh
+        run: ./scripts/install-deps.ps1 -Destination (Join-Path $PWD 'dist/tools')
+      - name: MCP integration test
+        shell: pwsh
+        run: |
+          python tests/smoke.py (Join-Path $PWD 'dist/app/${{ matrix.exe }}')
+          if ($LASTEXITCODE) { throw 'Smoke test failed' }
+      - name: Package
+        shell: pwsh
+        run: |
+          Copy-Item scripts/update.ps1,scripts/install-deps.ps1,README.md dist/app/
+          Set-Content -Path dist/app/version.txt -Value "v0.1.${{ github.run_number }}" -NoNewline
+          $zip = "dist/dm-mcp-${{ matrix.rid }}.zip"
+          Compress-Archive -Path dist/app/* -DestinationPath $zip
+          Set-Content -Path "$zip.sha256" -Value (Get-FileHash $zip -Algorithm SHA256).Hash -NoNewline
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dm-mcp-${{ matrix.rid }}
+          path: |
+            dist/dm-mcp-${{ matrix.rid }}.zip
+            dist/dm-mcp-${{ matrix.rid }}.zip.sha256
+          if-no-files-found: error
+  release:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dm-mcp-*
+          merge-multiple: true
+          path: release
+      - name: Publish version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: v0.1.${{ github.run_number }}
+          SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; leaving immutable assets unchanged."
+          else
+            gh release create "$TAG" release/* --target "$SHA" --title "DM-MCP $TAG" --generate-notes --latest
+          fi

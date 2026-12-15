@@ -1,0 +1,80 @@
+using System.ComponentModel;
+using System.Text.Json;
+using ModelContextProtocol.Server;
+
+[McpServerToolType]
+public sealed class DmTools(Workspace workspace)
+{
+    [McpServerTool(Name = "dm_workspace_info"), Description("Show the local DM workspace, DME candidates and configured executable names. No network access.")]
+    public string Info() => JsonSerializer.Serialize(new
+    {
+        root = workspace.Root,
+        environments = Directory.GetFiles(workspace.Root, "*.dme").Select(Path.GetFileName),
+        langserver = workspace.Tool("dm-langserver", "DM_MCP_LANGSERVER"),
+        dreamchecker = workspace.Tool("dreamchecker", "DM_MCP_DREAMCHECKER"),
+        dreammaker = workspace.Tool(OperatingSystem.IsWindows() ? "dm" : "DreamMaker", "DM_MCP_DREAMMAKER"),
+        buildEnabled = Environment.GetEnvironmentVariable("DM_MCP_ALLOW_BUILD") == "1"
+    });
+
+    [McpServerTool(Name = "dm_search_symbols"), Description("Semantic workspace symbol search. Use /type, proc/name, var/name or #macro prefixes. Offset is zero-based.")]
+    public Task<string> Search(string query, int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
+        => workspace.Semantic("workspace/symbol", new { query }, null, offset, limit, cancellationToken);
+
+    [McpServerTool(Name = "dm_get_type"), Description("Inspect a DM type path through SpacemanDMM's object tree (declared procs, vars, children and locations).")]
+    public Task<string> GetType(string path, CancellationToken cancellationToken = default)
+        => workspace.Semantic("experimental/dreammaker/objectTree2", new { path }, null, 0, 100, cancellationToken);
+
+    [McpServerTool(Name = "dm_document_symbols"), Description("List semantic symbols for a .dm source file relative to the project root.")]
+    public Task<string> Symbols(string file, int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
+    {
+        var full = workspace.FileInRoot(file, ".dm");
+        return workspace.Semantic("textDocument/documentSymbol", new { textDocument = new { uri = new Uri(full).AbsoluteUri } }, full, offset, limit, cancellationToken);
+    }
+
+    private Task<string> Position(string method, string file, int line, int column, int offset, int limit, CancellationToken token)
+    {
+        if (line < 1 || column < 1) throw new ArgumentException("Line and UTF-16 column must be one-based.");
+        var full = workspace.FileInRoot(file, ".dm");
+        return workspace.Semantic(method, new { textDocument = new { uri = new Uri(full).AbsoluteUri }, position = new { line = line - 1, character = column - 1 }, context = new { includeDeclaration = true } }, full, offset, limit, token);
+    }
+
+    [McpServerTool(Name = "dm_get_definition"), Description("Find a symbol definition at a source position. Line and UTF-16 column are one-based.")]
+    public Task<string> Definition(string file, int line, int column, CancellationToken cancellationToken = default)
+        => Position("textDocument/definition", file, line, column, 0, 30, cancellationToken);
+
+    [McpServerTool(Name = "dm_find_references"), Description("Find statically resolvable references at a source position; dynamic calls may be missing. One-based line and UTF-16 column.")]
+    public Task<string> References(string file, int line, int column, int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
+        => Position("textDocument/references", file, line, column, offset, limit, cancellationToken);
+
+    [McpServerTool(Name = "dm_hover"), Description("Get symbol type and documentation at a one-based source line and UTF-16 column.")]
+    public Task<string> Hover(string file, int line, int column, CancellationToken cancellationToken = default)
+        => Position("textDocument/hover", file, line, column, 0, 30, cancellationToken);
+
+    [McpServerTool(Name = "dm_find_implementations"), Description("Find implementations at a one-based source line and UTF-16 column.")]
+    public Task<string> Implementations(string file, int line, int column, int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
+        => Position("textDocument/implementation", file, line, column, offset, limit, cancellationToken);
+
+    [McpServerTool(Name = "dm_read_source"), Description("Read a bounded line range of a .dm file relative to the workspace root. Lines are one-based.")]
+    public string Read(string file, int startLine = 1, int count = 80)
+    {
+        if (startLine < 1) throw new ArgumentException("startLine must be positive.");
+        var full = workspace.FileInRoot(file, ".dm");
+        var lines = File.ReadLines(full).Skip(startLine - 1).Take(Math.Clamp(count, 1, 200)).Select((s, i) => new { line = startLine + i, text = s.Length > 2000 ? s[..2000] + " [truncated]" : s }).ToList();
+        return JsonSerializer.Serialize(new { file, lines });
+    }
+
+    [McpServerTool(Name = "dm_check_errors"), Description("Run DreamChecker on the configured DME. parseOnly skips most lints. Returns exit code and bounded output.")]
+    public Task<string> Check(bool parseOnly = false, int timeoutSeconds = 300, CancellationToken cancellationToken = default)
+    {
+        var args = new List<string> { "--env", workspace.Dme(), "--json" };
+        if (parseOnly) args.Add("--parse-only");
+        return workspace.Run(workspace.Tool("dreamchecker", "DM_MCP_DREAMCHECKER"), args, timeoutSeconds, cancellationToken);
+    }
+
+    [McpServerTool(Name = "dm_compile"), Description("Compile the configured DME with actual BYOND DreamMaker. Writes build artifacts. Requires DM_MCP_ALLOW_BUILD=1; trusted local projects only.")]
+    public Task<string> Compile(int timeoutSeconds = 600, CancellationToken cancellationToken = default)
+    {
+        if (Environment.GetEnvironmentVariable("DM_MCP_ALLOW_BUILD") != "1") throw new InvalidOperationException("Compilation disabled. Set DM_MCP_ALLOW_BUILD=1 explicitly.");
+        return workspace.Run(workspace.Tool(OperatingSystem.IsWindows() ? "dm" : "DreamMaker", "DM_MCP_DREAMMAKER"), [workspace.Dme()], timeoutSeconds, cancellationToken);
+    }
+}

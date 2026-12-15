@@ -1,3 +1,81 @@
 # DM-MCP
 
-Local Dream Maker development toolkit.
+Local Dream Maker developer toolkit for BYOND / SS13. C# (.NET 10), official MCP SDK, SpacemanDMM over stdio LSP. No remote service or telemetry. The MCP client starts the executable locally.
+
+## Install / update
+
+Windows x64 and Linux x64, PowerShell 7. Releases are self-contained; .NET and Rust SDKs are not required. BYOND is installed separately if you want to compile.
+
+From a PowerShell 7 prompt (review the downloaded script before executing):
+
+```powershell
+$dir = Join-Path $HOME 'DM-MCP'
+New-Item -ItemType Directory -Force $dir | Out-Null
+Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/Dominig12/DM-MCP/main/scripts/update.ps1' -OutFile (Join-Path $dir 'update.ps1')
+& (Join-Path $dir 'update.ps1')
+```
+
+Later, close the MCP client and execute:
+
+```powershell
+& (Join-Path $HOME 'DM-MCP/update.ps1')
+```
+
+The updater downloads the latest successful release and verifies its SHA-256 checksum. It stages the new executable, saves the previous app directory, and preserves the external tools and project configuration. If needed, with the MCP client closed, move app aside and rename app.previous to app. Checksums provide integrity, not a separate cryptographic signature. SpacemanDMM binaries are retrieved separately from the upstream project (pinned suite-1.12); see its GPL-3.0-or-later license. Use -SkipDependencies if you already manage those binaries.
+
+## Codex
+
+Add to ~/.codex/config.toml (replace paths):
+
+```toml
+[mcp_servers.dm]
+command = 'C:\Users\you\DM-MCP\app\dm-mcp.exe'
+startup_timeout_sec = 120
+tool_timeout_sec = 360
+
+[mcp_servers.dm.env]
+DM_MCP_ROOT = 'C:\Projects\BlueMoon-Station'
+# DM_MCP_DME = 'tgstation.dme'
+# DM_MCP_DREAMMAKER = 'C:\Program Files (x86)\BYOND\bin\dm.exe'
+# DM_MCP_ALLOW_BUILD = '1'
+```
+
+For Linux use /home/you/DM-MCP/app/dm-mcp. Any MCP client supporting local stdio can use the same executable and environment. The default workspace is the process working directory. One server per project/worktree is recommended.
+
+If several .dme files exist, configure SpacemanDMM.toml's environment option for LSP and DM_MCP_DME for DreamChecker / compiler; keep them consistent. Optional explicit executable paths: DM_MCP_LANGSERVER, DM_MCP_DREAMCHECKER, DM_MCP_DREAMMAKER. Otherwise tools are found in the install tools folder or PATH.
+
+## Tools
+
+| Name | Function |
+| --- | --- |
+| dm_workspace_info | workspace / paths / build permission |
+| dm_search_symbols | semantic symbol search, paginated |
+| dm_get_type | object tree: members, child paths, definitions |
+| dm_document_symbols | symbols in a DM file |
+| dm_get_definition | source position to definition |
+| dm_find_references | statically resolvable references |
+| dm_find_implementations | implementation navigation |
+| dm_hover | type and documentation at a position |
+| dm_read_source | bounded source lines |
+| dm_check_errors | DreamChecker diagnostics / parse-only |
+| dm_compile | real BYOND compilation, explicitly enabled |
+
+Source positions are one-based, columns count UTF-16 code units. LSP responses use standard zero-based coordinates and file URIs. Symbol search supports /type, proc/name, var/name and #macro queries. Results may be truncated; use offset and limit for arrays. The type object reports direct members, not a fully flattened inheritance graph.
+
+## Build and test
+
+```powershell
+dotnet build src/DM.Mcp/DM.Mcp.csproj -c Release
+./scripts/install-deps.ps1 -Destination "$PWD/dist/tools"
+dotnet publish src/DM.Mcp/DM.Mcp.csproj -c Release -o dist/app
+# Windows:
+python tests/smoke.py ./dist/app/dm-mcp.exe
+# Linux:
+# python tests/smoke.py ./dist/app/dm-mcp
+```
+
+CI builds and integration-tests on Windows and Linux against real upstream SpacemanDMM. A successful main build publishes version v0.1.RUN_NUMBER with ZIP archives and SHA-256 files; PRs only produce CI artifacts. No secrets required beyond the standard GitHub Actions token with repository contents write permission.
+
+## Scope / limitations
+
+Initial implementation: the language worker is started for each semantic query to avoid stale state after edits. This is correct for on-disk changes but expensive on large SS13 projects. Next: persistent per-workspace worker, invalidation, diagnostics snapshots, symbol/reference caches, SS13 signal/component/subsystem analysis, DMM/DMI and TGUI tools, native compiler integration tests. Dynamic DM references are not guaranteed complete. BYOND compilation needs an installed compatible version; the CI smoke test intentionally checks the permission gate, not BYOND compilation itself. No DreamDaemon, arbitrary shell, or automatic code edits are exposed. Intended for trusted local source trees (not a filesystem sandbox; symlinks may resolve outside the root).
