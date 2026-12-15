@@ -105,6 +105,10 @@ If several .dme files exist, configure SpacemanDMM.toml's environment option for
 | dm_debug_variables | inspect variables at stopped epoch |
 | dm_debug_control | pause, continue and step |
 | dm_debug_close | detach and close owned adapter |
+| dm_runtime_incidents | retained runtime error groups and heuristic stack candidates |
+| dm_runtime_analyze | incident context with semantic procedure candidates |
+| dm_resolve_runtime_procedures | absolute runtime procedure path lookup in current DME |
+| dm_debug_exception_info | DAP exception info at current stopped epoch |
 | dm_runtime_info | inspect DreamDaemon launch configuration |
 | dm_runtime_start | launch one explicitly authorized managed runtime |
 | dm_runtime_status | managed process status and CPU/memory |
@@ -170,6 +174,10 @@ Logs retain at most 4000 lines and 512000 characters, truncating individual line
 Set DM_MCP_ALLOW_DEBUG=1 and DM_MCP_DEBUG_PORT to the operator-authorized local hook port (1024–65535). The host runs the pinned dm-langserver --debugger --dreamseeker-exe in the workspace; DM_MCP_DREAMSEEKER can configure the executable path required by the adapter CLI (not launched by MCP). The adapter selects Extools/Auxtools and DME independently through SpacemanDMM configuration/discovery; source and compiled artifact must match. Compatible native debugging hooks must already be configured and running on the debuggee. No hook injection or auto-installation, no debug launch (upstream launch uses trusted mode), no arbitrary remote endpoints, no evaluate or variable mutation. This is separate from managed DreamDaemon startup.
 
 Open, attach, observe initialized via status/events, set breakpoints, then configure (optional runtime exception break). Wait for stopped, read epoch and thread ID, then inspect stack/scopes/variables. Frame/variable references expire when epoch changes. Attach and new breakpoint placement are rejected if the workspace revision changed since opening; source and artifact identity still need operator verification. Resume/step requires the current stop epoch; pause does not. Close requests terminateDebuggee=false and disposes the owned adapter, never kills an external debuggee. Abrupt termination may leave the debuggee paused. Request timeouts discard the adapter session. Event history retains 256 summarized events; stdout output per event is bounded. Stack and variables are host-paged after the upstream result (which may ignore DAP pagination); messages over 8 MiB fail explicitly. Attach success alone is not proof of hook readiness. Tests include real upstream initialize and a simulated DAP transport workflow, not a native hook integration test.
+
+## Runtime incident correlation
+
+dm_runtime_incidents groups recognized runtime error headers with up to 32 subsequent lines of the same captured stream and up to 16 candidate frames. Use sessionId and returned through to freeze the log cursor across pages (retained lines can still be evicted). dm_runtime_analyze takes the header sequence and returns raw context plus current-DME semantic candidate definitions and their locations. dm_resolve_runtime_procedures accepts up to 16 absolute paths, including /proc/name and /type/proc/name, and exposes direct or inherited candidates (up to eight same-type definitions). It does not guess unqualified names or infer runtime override indices. Source revision captured at runtime start is compared to the semantic result, but even a matching revision does not prove the DMB was built from these sources. Context parsing is heuristic; unrelated log lines, delayed/interleaved frames and unknown formats are possible. dm_debug_exception_info exposes the upstream DAP request only while stopped at the supplied epoch. No automatic root-cause claims, code changes or runtime evaluation.
 
 ## Native semantic graph
 

@@ -155,6 +155,8 @@ internal sealed class DebugManager(Workspace workspace) : IDisposable
         }
         finally{control.Release();}
     }
+    public Task<string> ExceptionInfo(string id,long epoch,long threadId,CancellationToken token)
+        =>Command(id,"exceptionInfo",new {threadId},epoch,null,0,1,token);
     public Task<string> Threads(string id,CancellationToken token)=>Command(id,"threads",null,null,"threads",0,100,token);
     public Task<string> Stack(string id,long epoch,long threadId,int offset,int limit,CancellationToken token)
         =>Command(id,"stackTrace",new {threadId},epoch,"stackFrames",offset,limit,token);

@@ -74,6 +74,44 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse
         result["partial"]=json!(errors>0||result["index"]["partial"].as_bool().unwrap_or(false));
         return Ok(result);
     }
+    if method=="runtime_procs"{
+        let raw=q["name"].as_str().ok_or("Missing procedure list")?;
+        let inputs:Vec<String>=serde_json::from_str(raw).map_err(|e|e.to_string())?;
+        if inputs.len()>16{return Err("At most 16 procedure paths".into());}
+        let mut results=Vec::new();
+        for input in inputs{
+            if input.len()>1024||!input.starts_with('/') {
+                results.push(json!({"input":input,"status":"unqualified_or_invalid","candidates":[]}));continue;
+            }
+            let mut parts:Vec<&str>=input[1..].split('/').collect();
+            let name=parts.pop().unwrap_or("");
+            if matches!(parts.last().copied(),Some("proc"|"verb")){parts.pop();}
+            if name.is_empty()||parts.iter().any(|p|p.is_empty()){
+                results.push(json!({"input":input,"status":"unqualified_or_invalid","candidates":[]}));continue;
+            }
+            let owner=if parts.is_empty(){String::new()}else{format!("/{}",parts.join("/"))};
+            let Some(ty)=tree.find(&owner)else{
+                results.push(json!({"input":input,"status":"unknown_type","candidates":[]}));continue;
+            };
+            let Some(p)=ty.get_proc(name)else{
+                results.push(json!({"input":input,"status":"unknown_proc","candidates":[]}));continue;
+            };
+            let target=p.ty();
+            let target_owner=if target.is_root(){"/"}else{target.path.as_str()};
+            let mut candidates=Vec::new();
+            if let Some(definitions)=target.get().procs.get(name){
+                for (i,v) in definitions.value.iter().enumerate().take(8){
+                    candidates.push(json!({"owner":target_owner,"name":name,"definitionIndex":i,
+                        "location":loc(ctx,v.location),"bodyRange":v.body_range.as_ref().map(|r|json!({"start":loc(ctx,r.start),"end":loc(ctx,r.end)}))}));
+                }
+            }
+            let total=target.get().procs.get(name).map_or(0,|p|p.value.len());
+            results.push(json!({"input":input,"status":if target.path==ty.path{"owner_match"}else{"inherited_candidate"},
+                "candidateCount":total,"truncated":total>8,"candidates":candidates}));
+        }
+        return Ok(json!({"procedures":results,"parseErrors":errors,"partial":errors>0,
+            "coverage":"Absolute procedure path lookup in the current semantic tree. No bare-name guessing, runtime override-index inference or source-to-DMB identity proof."}));
+    }
     if method.starts_with("pp_") {
         let offset=q["offset"].as_u64().unwrap_or(0).min(u32::MAX as u64) as usize;
         let limit=q["limit"].as_u64().unwrap_or(30).clamp(1,100) as usize;

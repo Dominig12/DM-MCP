@@ -8,15 +8,15 @@ using System.Text.RegularExpressions;
 internal sealed class RuntimeManager(Workspace workspace) : IDisposable
 {
     private sealed record Plan(string executable,string file,int port,string security,string[] arguments);
-    private sealed record LogLine(long sequence,DateTimeOffset observedUtc,string stream,string text,bool truncated);
     private sealed class Session(Plan plan,Process process)
     {
         internal readonly Plan Plan=plan;
         internal readonly Process Process=process;
         internal readonly string Id=Guid.NewGuid().ToString("N");
         internal readonly DateTimeOffset Started=DateTimeOffset.UtcNow;
+        internal long SourceRevision;
         internal readonly object Sync=new();
-        internal readonly Queue<LogLine> Lines=new();
+        internal readonly Queue<RuntimeIncidents.Line> Lines=new();
         internal readonly CancellationTokenSource CaptureCancellation=new();
         internal Task Capture=Task.CompletedTask;
         internal long Sequence;
@@ -84,7 +84,7 @@ internal sealed class RuntimeManager(Workspace workspace) : IDisposable
         lock(s.Sync)
         {
             return new {state=alive?"running":s.StopRequested?"stopped":"exited",sessionId=s.Id,pid=s.Process.Id,
-                file=s.Plan.file,requestedPort=s.Plan.port,bindAddress="127.0.0.1",security=s.Plan.security,
+                file=s.Plan.file,sourceRevision=s.SourceRevision,requestedPort=s.Plan.port,bindAddress="127.0.0.1",security=s.Plan.security,
                 startedUtc=s.Started,uptimeSeconds=alive?(double?)(DateTimeOffset.UtcNow-s.Started).TotalSeconds:null,
                 exitCode=alive?(int?)null:s.Process.ExitCode,process=alive?ProcessTelemetry.Sample(s.Process):null,
                 stopRequested=s.StopRequested,captureComplete=s.Capture.IsCompleted,captureError=s.CaptureError,
@@ -104,7 +104,7 @@ internal sealed class RuntimeManager(Workspace workspace) : IDisposable
         if(text.EndsWith('\r'))text=text[..^1];
         lock(s.Sync)
         {
-            var entry=new LogLine(++s.Sequence,DateTimeOffset.UtcNow,stream,text,truncated);
+            var entry=new RuntimeIncidents.Line(++s.Sequence,DateTimeOffset.UtcNow,stream,text,truncated);
             s.Lines.Enqueue(entry);
             s.Chars+=text.Length;
             while(s.Lines.Count>MaxLines||s.Chars>MaxChars)s.Chars-=s.Lines.Dequeue().text.Length;
@@ -157,7 +157,7 @@ internal sealed class RuntimeManager(Workspace workspace) : IDisposable
         var start=workspace.StartInfo(plan.executable,plan.arguments);
         start.WorkingDirectory=Path.GetDirectoryName(plan.file)!;
         var process=Process.Start(start)??throw new InvalidOperationException("Could not start DreamDaemon.");
-        var s=new Session(plan,process);
+        var s=new Session(plan,process){SourceRevision=workspace.CurrentRevision};
         session=s;
         try
         {
@@ -263,6 +263,67 @@ internal sealed class RuntimeManager(Workspace workspace) : IDisposable
             }
         }
         finally{control.Release();}
+    }
+    private async Task<(string id,long revision,long last,long oldest,bool complete,RuntimeIncidents.Line[] lines)> Snapshot(string id,long? through,CancellationToken token)
+    {
+        await control.WaitAsync(token);
+        try
+        {
+            var s=session??throw new InvalidOperationException("No managed runtime session.");
+            CheckSession(s,id);
+            lock(s.Sync)
+            {
+                var last=through??s.Sequence;
+                if(last<0||last>s.Sequence)throw new ArgumentException("Snapshot cursor outside current session.");
+                var oldest=s.Lines.Count==0?s.Sequence+1:s.Lines.Peek().sequence;
+                return(s.Id,s.SourceRevision,last,oldest,s.Capture.IsCompleted,s.Lines.Where(l=>l.sequence<=last).ToArray());
+            }
+        }
+        finally{control.Release();}
+    }
+    public async Task<string> Incidents(string id,long after,long? through,int limit,CancellationToken token)
+    {
+        var snap=await Snapshot(id,through,token);
+        if(after<0||after>snap.last)throw new ArgumentException("Cursor outside snapshot.");
+        var parsed=RuntimeIncidents.Parse(snap.lines);
+        var page=new List<object>();
+        var bytes=0;
+        var matches=parsed.Where(i=>i.sequence>after).ToArray();
+        long cursor=after;
+        foreach(var i in matches.Take(Math.Clamp(limit,1,50)))
+        {
+            var v=RuntimeIncidents.Summary(i);
+            bytes+=JsonSerializer.Serialize(v).Length;
+            if(bytes>80_000)break;
+            page.Add(v);cursor=i.sequence;
+        }
+        return JsonSerializer.Serialize(new {sessionId=snap.id,sourceRevision=snap.revision,through=snap.last,after,
+            nextAfter=cursor,hasMore=page.Count<matches.Length,oversizedItem=matches.Length>0&&page.Count==0,
+            oldestSequence=snap.oldest,droppedBeforeCursor=after<snap.oldest-1,captureComplete=snap.complete,
+            retainedIncidents=parsed.Length,items=page,coverage=RuntimeIncidents.Coverage});
+    }
+    public async Task<string> Analyze(string id,long sequence,long? through,long? expectedRevision,CancellationToken token)
+    {
+        var snap=await Snapshot(id,through,token);
+        if(sequence<snap.oldest||sequence>snap.last)
+            return JsonSerializer.Serialize(new {error="Incident sequence not retained in snapshot.",oldestSequence=snap.oldest,through=snap.last});
+        var incident=RuntimeIncidents.Parse(snap.lines).FirstOrDefault(i=>i.sequence==sequence);
+        if(incident is null)return JsonSerializer.Serialize(new {error="Sequence is not a recognized runtime header."});
+        var paths=incident.frames.Select(f=>f.procedure).Distinct(StringComparer.Ordinal).ToArray();
+        JsonElement result;
+        try
+        {
+            using var analysis=JsonDocument.Parse(await workspace.Graph("runtime_procs","",JsonSerializer.Serialize(paths),false,0,100,token,expectedRevision:expectedRevision));
+            result=analysis.RootElement.Clone();
+        }
+        catch(Exception ex) when(ex is InvalidOperationException or ArgumentException or IOException or System.ComponentModel.Win32Exception)
+        {
+            result=JsonSerializer.SerializeToElement(new {error=ex.Message,semanticUnavailable=true});
+        }
+        long? revision=result.TryGetProperty("revision",out var rev)&&rev.TryGetInt64(out var value)?value:null;
+        return JsonSerializer.Serialize(new {sessionId=snap.id,sourceRevision=snap.revision,through=snap.last,incident,
+            semantic=result,sourceRevisionMatches=revision.HasValue&&revision.Value==snap.revision,
+            coverage=RuntimeIncidents.Coverage+" Semantic candidates refer to the current DME, not a verified source-to-DMB mapping. A matching revision does not prove that the artifact was compiled from these sources."});
     }
     public void Dispose()
     {

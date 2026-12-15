@@ -7,13 +7,16 @@ real = "--real" in sys.argv[2:]
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)
     artifact = root / "probe.dmb"
+    if not real:
+        (root / "probe.dme").write_text('#include "probe.dm"\n', encoding="utf-8")
+        (root / "probe.dm").write_text('/datum/proc/runtime_probe()\n    return 1\n', encoding="utf-8")
     if real:
         (root / "probe.dm").write_text('/datum/proc/runtime_probe()\n    return 1\n\n/world/New()\n    ..()\n    world.log << "DM_MCP_RUNTIME_READY"\n    spawn(1)\n        var/datum/missing = null\n        missing.runtime_probe()\n', encoding="utf-8")
         (root / "probe.dme").write_text('#include "probe.dm"\n', encoding="utf-8")
         subprocess.run(["DreamMaker", "probe.dme"], cwd=root, check=True, timeout=60)
         assert artifact.is_file()
     else:
-        artifact.write_text('import sys,time\nprint("DM_MCP_RUNTIME_READY",flush=True)\nfor i in range(4100): print("fill",flush=True)\nprint("x"*3000,flush=True)\nprint("runtime error: probe failure",file=sys.stderr,flush=True)\nprint("DM_MCP_FILL_DONE",flush=True)\nwhile True: time.sleep(0.1)\n', encoding="utf-8")
+        artifact.write_text('import sys,time\nprint("DM_MCP_RUNTIME_READY",flush=True)\nfor i in range(4100): print("fill",file=sys.stderr,flush=True)\nprint("x"*3000,file=sys.stderr,flush=True)\nprint("runtime error: probe failure",file=sys.stderr,flush=True)\nprint("proc name: runtime_probe (/datum/proc/runtime_probe)",file=sys.stderr,flush=True)\nprint("source file: probe.dm,2",file=sys.stderr,flush=True)\nprint("call stack:",file=sys.stderr,flush=True)\nprint("/datum/proc/runtime_probe()",file=sys.stderr,flush=True)\nprint("DM_MCP_INCIDENT_DONE",file=sys.stderr,flush=True)\nprint("DM_MCP_FILL_DONE",flush=True)\nwhile True: time.sleep(0.1)\n', encoding="utf-8")
     env=dict(os.environ,DM_MCP_ROOT=str(root),DM_MCP_ALLOW_RUNTIME="1")
     for key in ("DM_MCP_CONFIG","DM_MCP_DME","DM_MCP_ALLOW_TRUSTED_RUNTIME","DM_MCP_DREAMDAEMON"):
         env.pop(key,None)
@@ -78,6 +81,24 @@ with tempfile.TemporaryDirectory() as temp:
                 if errors["items"]:break
                 time.sleep(.1)
             assert errors["items"][0]["message"]=="probe failure",errors
+            wait_logs(sid,"DM_MCP_INCIDENT_DONE")
+            incidents=call("dm_runtime_incidents",sessionId=sid)
+            assert incidents["retainedIncidents"]==1,incidents
+            incident=incidents["items"][0]
+            assert incident["frames"][0]["procedure"]=="/datum/proc/runtime_probe",incident
+            assert incident["frames"][0]["file"]=="probe.dm" and incident["frames"][0]["line"]==2,incident
+            analysis=call("dm_runtime_analyze",sessionId=sid,sequence=incident["sequence"],through=incidents["through"])
+            matches=analysis["semantic"]["procedures"]
+            assert matches[0]["status"]=="owner_match" and matches[0]["candidates"][0]["name"]=="runtime_probe",analysis
+            assert matches[0]["candidates"][0]["location"]["file"].endswith("probe.dm"),analysis
+            assert not any(v["stream"]!="stderr" for v in analysis["incident"]["context"]),analysis
+            assert analysis["through"]==incidents["through"],analysis
+            empty=call("dm_runtime_incidents",sessionId=sid,after=incident["sequence"],through=incidents["through"])
+            assert not empty["items"],empty
+            assert "error" in call("dm_runtime_analyze",sessionId=sid,sequence=1)
+            call("dm_refresh_index")
+            stale=call("dm_runtime_analyze",sessionId=sid,sequence=incident["sequence"],through=incidents["through"])
+            assert not stale["sourceRevisionMatches"],stale
             logs=call("dm_runtime_logs",expectedSession=sid,limit=1)
             assert logs["droppedBeforeCursor"] and logs["hasMore"] and logs["retainedLines"]<=4000,logs
             next_page=call("dm_runtime_logs",expectedSession=sid,after=logs["nextAfter"],limit=1)

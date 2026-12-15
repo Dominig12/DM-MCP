@@ -257,6 +257,25 @@ public sealed class DmTools(Workspace workspace)
     [McpServerTool(Name = "dm_debug_close"), Description("Close owned adapter; request disconnect without terminating the externally managed debuggee.")]
     public Task<string> DebugClose(string sessionId,CancellationToken cancellationToken=default)=>workspace.Debugger.Close(sessionId,cancellationToken);
 
+    [McpServerTool(Name = "dm_resolve_runtime_procedures"), Description("Resolve up to 16 absolute runtime procedure paths against current DME. Returns direct/inherited candidates and source locations, never guesses bare names or runtime override indices.")]
+    public Task<string> ResolveRuntimeProcedures(string[] procedures,long? expectedRevision=null,CancellationToken cancellationToken=default)
+    {
+        if(procedures.Length>16||procedures.Any(p=>p.Length>1024))throw new ArgumentException("Provide at most 16 paths of at most 1024 characters.");
+        return workspace.Graph("runtime_procs","",JsonSerializer.Serialize(procedures),false,0,100,cancellationToken,expectedRevision:expectedRevision);
+    }
+
+    [McpServerTool(Name = "dm_runtime_incidents"), Description("List recognized runtime error incidents in the retained managed-session logs, with same-stream stack candidates. Freeze through for paging; context is heuristic.")]
+    public Task<string> RuntimeIncidentList(string sessionId,long after=0,long? through=null,int limit=20,CancellationToken cancellationToken=default)
+        => workspace.Runtime.Incidents(sessionId,after,through,limit,cancellationToken);
+
+    [McpServerTool(Name = "dm_runtime_analyze"), Description("Inspect a retained runtime incident by header sequence, including log context and current-DME semantic procedure candidates. Source revision comparison is not proof of artifact identity.")]
+    public Task<string> RuntimeAnalyze(string sessionId,long sequence,long? through=null,long? expectedRevision=null,CancellationToken cancellationToken=default)
+        => workspace.Runtime.Analyze(sessionId,sequence,through,expectedRevision,cancellationToken);
+
+    [McpServerTool(Name = "dm_debug_exception_info"), Description("Read DAP exceptionInfo for a thread at the current stopped epoch. Adapter support and exception context may vary.")]
+    public Task<string> DebugExceptionInfo(string sessionId,long epoch,long threadId=0,CancellationToken cancellationToken=default)
+        => workspace.Debugger.ExceptionInfo(sessionId,epoch,threadId,cancellationToken);
+
     [McpServerTool(Name = "dm_runtime_info"), Description("Inspect DreamDaemon configuration, permissions and optional explicit DMB launch plan without starting a process.")]
     public string RuntimeInfo(string file = "", int port = 0, string security = "safe")
         => workspace.Runtime.Info(file, port, security);

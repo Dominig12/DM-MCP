@@ -331,6 +331,9 @@ try:
     assert perf["invalidation"]["watcherEvents"] > 0 and perf["invalidation"]["manualInvalidations"] > 0, perf
     assert any(v["operation"] == "resource" and v["completed"] > 0 for v in perf["operations"]), perf
     assert any(v["operation"] == "rename-preview" and v["faulted"] > 0 for v in perf["operations"]), perf
+    resolved=call(330,"dm_resolve_runtime_procedures",dict(procedures=["/proc/dm_mcp_rename_target","dm_mcp_rename_target","/datum/dm_mcp_nonexistent/proc/test","/datum/dm_mcp_probe/proc/dm_mcp_unknown_proc"]))
+    assert [v["status"] for v in resolved["procedures"]]==["owner_match","unqualified_or_invalid","unknown_type","unknown_proc"],resolved
+    assert resolved["procedures"][0]["candidates"][0]["owner"]=="/",resolved
     check = call(7, "dm_check_errors", dict(parseOnly=True))
     assert check["exitCode"] == 0 and "Found " in check["stdout"], check
     assert "unknown argument" not in check["stderr"], check

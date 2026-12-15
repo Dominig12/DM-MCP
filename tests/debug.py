@@ -29,6 +29,7 @@ while True:
     elif cmd=="setBreakpoints":body=dict(breakpoints=[dict(verified=True,line=x["line"]) for x in a["breakpoints"]])
     elif cmd=="setExceptionBreakpoints":pass
     elif cmd=="configurationDone":event("stopped",dict(reason="breakpoint",threadId=0))
+    elif cmd=="exceptionInfo":body=dict(exceptionId="runtime",description="probe failure",breakMode="always")
     elif cmd=="threads":body=dict(threads=[dict(id=0,name="main")])
     elif cmd=="stackTrace":body=dict(stackFrames=[dict(id=1,name="probe",line=2,column=1)])
     elif cmd=="scopes":body=dict(scopes=[dict(name="locals",variablesReference=2)])
@@ -99,6 +100,8 @@ def run(simulated):
                 assert status["execution"]=="stopped",status
                 epoch=status["epoch"]
                 assert call("dm_debug_threads",sessionId=sid)["body"]["items"][0]["id"]==0
+                exception=call("dm_debug_exception_info",sessionId=sid,epoch=epoch,threadId=0)
+                assert exception["body"]["exceptionId"]=="runtime",exception
                 stack=call("dm_debug_stack",sessionId=sid,epoch=epoch,threadId=0)
                 assert stack["body"]["items"][0]["id"]==1,stack
                 scope=call("dm_debug_scopes",sessionId=sid,epoch=epoch,frameId=1)
@@ -108,6 +111,7 @@ def run(simulated):
                 resumed=call("dm_debug_control",sessionId=sid,action="continue",epoch=epoch)
                 assert resumed["success"],resumed
                 deny("dm_debug_variables",sessionId=sid,epoch=epoch,variablesReference=2)
+                deny("dm_debug_exception_info",sessionId=sid,epoch=epoch,threadId=0)
                 assert call("dm_debug_control",sessionId=sid,action="pause")["success"]
                 events=call("dm_debug_events",sessionId=sid)
                 assert {"initialized","stopped","continued"}<={e["eventName"] for e in events["items"]},events
