@@ -6,6 +6,9 @@ with tempfile.TemporaryDirectory() as temp:
     (root/"probe.dme").write_text('#include "probe.dm"\n#include "other.dm"\n',encoding="utf-8")
     (root/"probe.dm").write_text('#define PROBE_MACRO 42\n/datum/probe\n    var/probe_value = PROBE_MACRO\n    proc/probe_run()\n        return probe_value\n/datum/probe/child_a\n    var/child_a_value = 1\n/datum/probe/child_b\n    var/child_b_value = 2\n/datum/probe/child_a/probe_run()\n    return ..()\n/datum/probe/proc/invoke_probe()\n    return src.probe_run()\n#undef PROBE_MACRO\n#define PROBE_MACRO 99\n/datum/probe/child_b/child_b_value = PROBE_MACRO\n/datum/probe/proc/scope_probe(amount)\n    var/local_value = amount\n    local_value += amount\n    return local_value\n/datum/probe/proc/other_scope(amount)\n    var/local_value = amount\n    return local_value\n/datum/probe/proc/type_probe()\n    return /datum/probe\n',encoding="utf-8")
     (root/"other.dm").write_text('/datum/probe/child_b/proc/other_read()\n    return src.probe_value\n/datum/unrelated\n    var/probe_value = 7\n    proc/read()\n        return probe_value\n/proc/other_type_probe()\n    return /datum/probe\n/datum/probe/child_b/probe_value = 10\n/datum/probe/proc/shadow_field()\n    var/probe_value = 3\n    return probe_value\n',encoding="utf-8")
+    # Separate fixture keeps the original field-reference counts unchanged.
+    with (root/"other.dm").open("a",encoding="utf-8") as fixture:
+        fixture.write("/datum/static_reference_probe\n    var/static_probe_value = 11\n/datum/static_reference_probe/child\n/proc/static_reference_read()\n    return /datum/static_reference_probe::static_probe_value\n/proc/static_reference_child_read()\n    return /datum/static_reference_probe/child::static_probe_value\n/datum/static_reference_other\n    var/static_probe_value = 22\n/proc/static_reference_other_read()\n    return /datum/static_reference_other::static_probe_value\n")
     (root/"inactive.dm").write_text('// deliberately not included\n',encoding="utf-8")
     env=dict(os.environ,DM_MCP_ROOT=str(root),DM_MCP_TOOL_GROUPS="all")
     for key in ("DM_MCP_CONFIG","DM_MCP_DME","DM_MCP_NAVIGATION_BACKEND","DM_MCP_SEMANTIC_RESIDENCY"):env.pop(key,None)
@@ -111,6 +114,18 @@ with tempfile.TemporaryDirectory() as temp:
         assert second["items"][0]["location"]!=types["items"][0]["location"],second
         native_status=call("dm_index_status")
         assert native_status["graphStarts"]==1 and native_status["workerStarts"]==0,native_status
+        qualified_source=(root/"other.dm").read_text(encoding="utf-8").splitlines()
+        def qualified_at(needle,tool,**kwargs):
+            number=next(i for i,v in enumerate(qualified_source,1) if needle in v)
+            col=qualified_source[number-1].index("::static_probe_value")+4
+            return call(tool,file="other.dm",line=number,column=col,**kwargs)
+        qualified=qualified_at("return /datum/static_reference_probe::","dm_get_definition")
+        assert qualified["items"][0]["kind"]=="var" and qualified["items"][0]["resolution"]=="absolute_type_field",qualified
+        qualified_hover=qualified_at("return /datum/static_reference_probe/child::","dm_hover")
+        assert qualified_hover["items"][0]["declarationLocation"]==qualified["items"][0]["declarationLocation"],qualified_hover
+        qualified_refs=qualified_at("return /datum/static_reference_probe::","dm_find_references")
+        assert qualified_refs["status"]=="scoped_symbol_uses" and qualified_refs["total"]==2,qualified_refs
+        assert all(v["resolution"]=="absolute_type_field" for v in qualified_refs["items"]),qualified_refs
         # Remaining LSP-only rename preview exercises residency switching.
         call("dm_prepare_rename",file="probe.dm",line=5,column=17,newName="probe_value_new")
         switched=call("dm_get_performance")
