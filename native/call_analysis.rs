@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::{loc, page};
 use dreammaker as dm;
-use dm::ast::{Block, Case, Expression, Follow, Statement, Term, VarType, ProcReturnType, PropertyAccessKind};
+use dm::ast::{Block, Case, Expression, Follow, Statement, Term, VarType, ProcReturnType, PropertyAccessKind, AssignOp, UnaryOp};
 use dm::objtree::{ObjectTree, ProcRef, TypeRef};
 use serde_json::{Value,json};
 use std::collections::{BTreeMap,BTreeSet,VecDeque};
@@ -31,11 +31,28 @@ impl Site {
             "kind":self.kind,"resolution":self.resolution,"target":self.target.as_ref().map(Key::value),"receiverType":self.receiver_type})
     }
 }
+// Access locations use the AST's term/operator positions. Navigation
+// reconciles them with the exact source token before reporting a mode.
+pub(super) type AccessSites=BTreeMap<(dm::Location,bool),&'static str>;
+struct AccessCollector<'a>{
+    name:&'a str,
+    file:dm::FileId,
+    sites:AccessSites,
+    truncated:bool,
+}
+impl AccessCollector<'_>{
+    fn record(&mut self,location:dm::Location,field:bool,name:&str,mode:&'static str){
+        if location.file!=self.file||name!=self.name{return;}
+        if self.sites.len()>=20_000{self.truncated=true;return;}
+        self.sites.entry((location,field)).and_modify(|old|{if *old!=mode{*old="unknown";}}).or_insert(mode);
+    }
+}
 struct Visitor<'a> {
     tree: &'a ObjectTree,
     proc: ProcRef<'a>,
     sites: Vec<Site>,
     resource_literals: Option<Vec<(String,dm::Location)>>,
+    accesses:Option<AccessCollector<'a>>,
     scopes: Vec<BTreeMap<String, Option<TypeRef<'a>>>>,
 }
 impl<'a> Visitor<'a> {
@@ -79,12 +96,21 @@ impl<'a> Visitor<'a> {
         self.add_typed(location,name,kind,resolution,target,None);
     }
     fn add_typed(&mut self,location:dm::Location,name:&str,kind:&'static str,resolution:&'static str,target:Option<ProcRef<'a>>,receiver:Option<TypeRef<'a>>) {
-        if self.resource_literals.is_some(){return;}
+        if self.resource_literals.is_some()||self.accesses.is_some(){return;}
         self.sites.push(Site {location,name:name.to_owned(),kind,
             resolution:if target.is_some(){resolution}else{"unresolved"},
             target:target.map(Key::of),receiver_type:receiver.map(|ty|ty.path.clone())});
     }
-    fn args(&mut self,args:&[Expression]) {for e in args {self.expr(e);}}
+    fn args(&mut self,args:&[Expression]) {for e in args {
+        // Named arguments and associative list entries share assignment AST
+        // syntax; never treat their key/name as a variable-slot write.
+        if self.accesses.is_some(){
+            if let Expression::AssignOp{op:AssignOp::Assign,lhs,rhs}=e{
+                self.expr_mode(lhs,"unknown");self.expr(rhs);continue;
+            }
+        }
+        self.expr(e);
+    }}
     fn opt(&mut self,e:Option<&Expression>) {if let Some(e)=e {self.expr(e);}}
     fn block(&mut self,b:&Block) {self.enter();for s in b.iter(){self.statement(&s.elem);}self.leave();}
     fn statement(&mut self,s:&Statement) {
@@ -107,16 +133,35 @@ impl<'a> Visitor<'a> {
             Statement::Continue(_)|Statement::Break(_)|Statement::Goto(_)=>{}
         }
     }
-    fn expr(&mut self,e:&Expression)->Option<TypeRef<'a>> {
+    fn expr(&mut self,e:&Expression)->Option<TypeRef<'a>> {self.expr_mode(e,"read")}
+    fn expr_mode(&mut self,e:&Expression,mode:&'static str)->Option<TypeRef<'a>> {
         match e {
-            Expression::BinaryOp{lhs,rhs,..}|Expression::AssignOp{lhs,rhs,..}=>{self.expr(lhs);self.expr(rhs);None}
+            Expression::BinaryOp{lhs,rhs,..}=>{self.expr(lhs);self.expr(rhs);None}
+            Expression::AssignOp{op,lhs,rhs}=>{
+                let access=match op{AssignOp::Assign=>"write",AssignOp::AssignInto=>"unknown",_=>"read_write"};
+                self.expr_mode(lhs,access);self.expr(rhs);None
+            }
             Expression::TernaryOp{cond,if_,else_}=>{
-                self.expr(cond);let a=self.expr(if_);let b=self.expr(else_);
+                self.expr(cond);let a=self.expr_mode(if_,if mode=="read"{"read"}else{"unknown"});let b=self.expr_mode(else_,if mode=="read"{"read"}else{"unknown"});
                 if a==b{a}else{None}
             }
             Expression::Base{term,follow}=>{
                 let at=term.location;
                 let mut receiver=None;
+                // Follows are in evaluation order. The last non-unary
+                // follow owns the slot; earlier receivers are reads.
+                let terminal=follow.iter().rposition(|f|!matches!(&f.elem,Follow::Unary(_)));
+                let mut slot_mode=mode;
+                for f in follow.iter().skip(terminal.map_or(0,|i|i+1)).rev(){
+                    if let Follow::Unary(op)=&f.elem{
+                        slot_mode=match op{
+                            UnaryOp::PreIncr|UnaryOp::PostIncr|UnaryOp::PreDecr|UnaryOp::PostDecr if slot_mode!="unknown"=>"read_write",
+                            UnaryOp::Reference|UnaryOp::Dereference=>"unknown",
+                            _=>if slot_mode=="read"{"read"}else{"unknown"},
+                        };
+                    }
+                }
+                let base_mode=if terminal.is_none(){slot_mode}else{"read"};
                 match &term.elem {
                     Term::Call(name,args)=>{
                         let target=self.proc.ty().get_proc(name).or_else(||self.tree.root().get_proc(name));
@@ -131,9 +176,9 @@ impl<'a> Visitor<'a> {
                     }
                     Term::SelfCall(args)=>{let p=self.proc;self.add(at,p.name(),"self","exact",Some(p));self.args(args);receiver=self.return_type(Some(p));}
                     Term::ParentCall(args)=>{let p=self.proc;let target=p.parent_proc();self.add(at,p.name(),"parent","exact",target);self.args(args);receiver=self.return_type(target);}
-                    Term::Ident(id)=>{receiver=self.identifier(id);}
-                    Term::GlobalIdent(id)=>{receiver=self.field_type(self.tree.root(),id);}
-                    Term::Expr(e)=>{receiver=self.expr(e);}
+                    Term::Ident(id)=>{if let Some(c)=&mut self.accesses{c.record(at,false,id.as_str(),base_mode);}receiver=self.identifier(id);}
+                    Term::GlobalIdent(id)=>{if let Some(c)=&mut self.accesses{c.record(at,false,id.as_str(),base_mode);}receiver=self.field_type(self.tree.root(),id);}
+                    Term::Expr(e)=>{receiver=self.expr_mode(e,base_mode);}
                     Term::Prefab(p)=>{for (_,v) in p.vars.iter(){self.expr(v);}}
                     Term::InterpString(_,parts)=>{for (e,_) in parts.iter(){self.opt(e.as_ref());}}
                     Term::NewPrefab{prefab,args}=>{
@@ -159,6 +204,9 @@ impl<'a> Visitor<'a> {
                         Follow::Index(_,e)=>{self.expr(e);receiver=None;}
                         Follow::Field(access,name)=>{
                             let checked=matches!(access,PropertyAccessKind::Dot|PropertyAccessKind::SafeDot);
+                            if let Some(c)=&mut self.accesses{
+                                c.record(f.location,true,name.as_str(),if !checked{"unknown"}else if terminal==Some(i){slot_mode}else{"read"});
+                            }
                             receiver=if !checked{None}else if global{self.field_type(self.tree.root(),name)}
                                 else{receiver.and_then(|ty|self.field_type(ty,name))};
                         }
@@ -173,7 +221,8 @@ impl<'a> Visitor<'a> {
                             self.args(args);
                             receiver=self.return_type(target);
                         }
-                        Follow::Unary(_)|Follow::StaticField(_)|Follow::ProcReference(_)=>{receiver=None;}
+                        Follow::StaticField(name)=>{if let Some(c)=&mut self.accesses{c.record(f.location,true,name.as_str(),if terminal==Some(i){slot_mode}else{"read"});}receiver=None;}
+                        Follow::Unary(_)|Follow::ProcReference(_)=>{receiver=None;}
                     }
                 }
                 receiver
@@ -182,7 +231,7 @@ impl<'a> Visitor<'a> {
     }
 }
 fn sites<'a>(tree:&'a ObjectTree,p:ProcRef<'a>)->Vec<Site>{
-    let mut v=Visitor{tree,proc:p,sites:Vec::new(),resource_literals:None,scopes:vec![BTreeMap::new()]};
+    let mut v=Visitor{tree,proc:p,sites:Vec::new(),resource_literals:None,accesses:None,scopes:vec![BTreeMap::new()]};
     for param in p.get().parameters.iter(){
         v.opt(param.default.as_ref());v.opt(param.in_list.as_ref());
         v.bind(&param.name,Some(&param.var_type));
@@ -191,13 +240,33 @@ fn sites<'a>(tree:&'a ObjectTree,p:ProcRef<'a>)->Vec<Site>{
     v.sites
 }
 pub(super) fn resource_literals<'a>(tree:&'a ObjectTree,p:ProcRef<'a>)->Vec<(String,dm::Location)>{
-    let mut v=Visitor{tree,proc:p,sites:Vec::new(),resource_literals:Some(Vec::new()),scopes:vec![BTreeMap::new()]};
+    let mut v=Visitor{tree,proc:p,sites:Vec::new(),resource_literals:Some(Vec::new()),accesses:None,scopes:vec![BTreeMap::new()]};
     for param in p.get().parameters.iter(){
         v.opt(param.default.as_ref());v.opt(param.in_list.as_ref());
         v.bind(&param.name,Some(&param.var_type));
     }
     if let Some(code)=&p.get().code {v.block(code);}
     v.resource_literals.unwrap_or_default()
+}
+pub(super) fn variable_accesses<'a>(tree:&'a ObjectTree,file:dm::FileId,name:&'a str)->(AccessSites,bool){
+    let mut result=AccessSites::new();
+    let mut truncated=false;
+    'types: for ty in tree.iter_types(){for p in ty.iter_self_procs(){
+        if p.get().location.file!=file{continue;}
+        let mut v=Visitor{tree,proc:p,sites:Vec::new(),resource_literals:None,
+            accesses:Some(AccessCollector{name,file,sites:AccessSites::new(),truncated:false}),scopes:vec![BTreeMap::new()]};
+        for param in p.get().parameters.iter(){
+            v.opt(param.default.as_ref());v.opt(param.in_list.as_ref());v.bind(&param.name,Some(&param.var_type));
+        }
+        if let Some(code)=&p.get().code{v.block(code);}
+        let Some(c)=v.accesses.take() else{continue;};
+        truncated|=c.truncated;
+        for (k,mode) in c.sites{
+            if result.len()>=20_000{truncated=true;break 'types;}
+            result.entry(k).and_modify(|old|{if *old!=mode{*old="unknown";}}).or_insert(mode);
+        }
+    }}
+    (result,truncated)
 }
 fn find<'a>(tree:&'a ObjectTree,key:&Key)->Option<ProcRef<'a>>{
     tree.find(&key.owner)?.iter_self_procs().find(|p|p.name()==key.name && p.index()==key.index)

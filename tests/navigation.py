@@ -11,6 +11,8 @@ with tempfile.TemporaryDirectory() as temp:
         fixture.write("/datum/static_reference_probe\n    var/static_probe_value = 11\n/datum/static_reference_probe/child\n/proc/static_reference_read()\n    return /datum/static_reference_probe::static_probe_value\n/proc/static_reference_child_read()\n    return /datum/static_reference_probe/child::static_probe_value\n/datum/static_reference_other\n    var/static_probe_value = 22\n/proc/static_reference_other_read()\n    return /datum/static_reference_other::static_probe_value\n")
     with (root/"other.dm").open("a",encoding="utf-8") as fixture:
         fixture.write("/datum/chain_leaf\n    var/chain_value = 1\n    proc/chain_action()\n        return chain_value\n/datum/chain_middle\n    var/datum/chain_leaf/leaf\n/datum/chain_holder\n    var/datum/chain_middle/middle\n    proc/from_src()\n        return src.middle.leaf.chain_value\n    proc/from_parameter(datum/chain_middle/input)\n        return input.leaf.chain_value\n    proc/from_local()\n        var/datum/chain_middle/local_middle\n        return local_middle.leaf.chain_value\n    proc/from_call()\n        return src.middle.leaf.chain_action()\n    proc/from_safe_dot()\n        return src.middle?.leaf.chain_value\n    proc/dynamic_access()\n        return src.middle:leaf.chain_value\n    proc/untyped_shadow()\n        var/middle\n        return middle.leaf.chain_value\n")
+    with (root/"other.dm").open("a",encoding="utf-8") as fixture:
+        fixture.write("/datum/access_probe\n    var/access_value = 0\n    proc/test_access()\n        access_value = 1\n        access_value += 2\n        ++access_value\n        if(access_value > 0)\n            src.access_value = access_value + 1\n        return access_value * 2\n")
     (root/"inactive.dm").write_text('// deliberately not included\n',encoding="utf-8")
     env=dict(os.environ,DM_MCP_ROOT=str(root),DM_MCP_TOOL_GROUPS="all")
     for key in ("DM_MCP_CONFIG","DM_MCP_DME","DM_MCP_NAVIGATION_BACKEND","DM_MCP_SEMANTIC_RESIDENCY"):env.pop(key,None)
@@ -164,6 +166,22 @@ with tempfile.TemporaryDirectory() as temp:
         assert second_batch["projectFiles"]["nextOffset"] is None and second_batch["scannedFiles"]==1,second_batch
         assert first_batch["total"]+second_batch["total"]==cross["total"],(first_batch,second_batch)
         assert first_batch["projectFiles"]["files"]!=second_batch["projectFiles"]["files"],(first_batch,second_batch)
+        # Access modes are conservative and counts describe the entire batch.
+        assert local["accessCounts"]=={"read":1,"write":0,"read_write":1,"unknown":0},local
+        assert {v["access"] for v in local["items"]}=={"read","read_write"},local
+        # A separate query key avoids the host's exact-request cache.
+        cached_first=at("local_value += amount","local_value",limit=1)
+        cached_second=at("local_value += amount","local_value",limit=1,offset=1,
+                         expectedRevision=cached_first["revision"])
+        assert cached_first["total"]==cached_second["total"]==2,(cached_first,cached_second)
+        assert cached_second["referenceCache"]["hit"] and cached_second["referenceCache"]["retained"],cached_second
+        assert cached_first["items"][0]["location"]!=cached_second["items"][0]["location"],cached_second
+        local_decl_line=next(i for i,v in enumerate(source,1) if "var/local_value = amount" in v)
+        local_decl=call("dm_find_references",file="probe.dm",line=local_decl_line,column=source[local_decl_line-1].index("local_value")+2)
+        assert local_decl["symbol"]["resolution"]=="local_declaration" and local_decl["total"]==local["total"],local_decl
+        access_result=chain_at("return access_value * 2","access_value","dm_find_references")
+        assert access_result["accessCounts"]=={"read":3,"write":2,"read_write":2,"unknown":0},access_result
+        assert not access_result["accessScanTruncated"],access_result
         # Remaining LSP-only rename preview exercises residency switching.
         call("dm_prepare_rename",file="probe.dm",line=5,column=17,newName="probe_value_new")
         switched=call("dm_get_performance")

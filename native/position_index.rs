@@ -18,8 +18,39 @@ struct FileAnnotations {
     source:Vec<u8>,
     line_starts:Vec<usize>,
 }
+// One result batch per semantic worker. No unbounded project-wide
+// annotation or JSON cache; a new query replaces the previous batch.
+struct ReferenceBatch {
+    key:Value,
+    rows:Vec<Value>,
+    metadata:Value,
+    bytes:usize,
+}
+impl ReferenceBatch{
+    fn page(&self,offset:usize,limit:usize,hit:bool)->Value{
+        let total=self.rows.len();
+        let start=offset.min(total);
+        let mut bytes=0;
+        let items:Vec<_>=self.rows.iter().skip(start).take(limit).take_while(|v|{
+            bytes+=v.to_string().len();bytes<=100_000
+        }).cloned().collect();
+        let next=start+items.len();
+        let mut result=self.metadata.clone();
+        result["total"]=json!(total);
+        result["offset"]=json!(start);
+        result["items"]=json!(items);
+        result["nextOffset"]=json!(if next<total&&next>start{Some(next)}else{None});
+        result["oversizedItem"]=json!(next==start&&start<total);
+        result["referenceCache"]=json!({"hit":hit,"retained":self.bytes<=4*1024*1024,
+            "serializedBytes":self.bytes,"maxSerializedBytes":4*1024*1024});
+        result
+    }
+}
 #[derive(Default)]
-pub(super) struct PositionIndex {cached:Option<FileAnnotations>}
+pub(super) struct PositionIndex {
+    cached:Option<FileAnnotations>,
+    reference_batch:Option<ReferenceBatch>,
+}
 fn source_location(ctx:&dm::Context,l:dm::Location)->Value{
     if l.is_builtins()||l.file==dm::FileId::UNKNOWN{Value::Null}else{loc(ctx,l)}
 }
@@ -129,6 +160,44 @@ fn source_identifier<'a>(f:&'a FileAnnotations,location:dm::Location)->Option<(&
     while right<bytes.len()&&ident(bytes[right]){right+=1;}
     Some((&line[left..right],&line[..left],&line[right..]))
 }
+// Match AST locations to source identifier annotations. A field's AST
+// location points to the operator; confirm the exact gap is an access operator.
+fn classify_access(f:&FileAnnotations,location:dm::Location,name:&str,sites:&super::call_analysis::AccessSites)->&'static str{
+    let Some((token,before,_))=source_identifier(f,location) else{return "unknown";};
+    if token!=name{return "unknown";}
+    if f.annotations.get_location(location).any(|(span,a)|span.start<=location&&location<=span.end
+        &&matches!(a,Annotation::MacroUse{..})){return "unknown";}
+    if let Some(mode)=sites.get(&(location,false)){return *mode;}
+    let prefix=before.trim_end_matches([' ','\t']);
+    for op in ["?.","?:","::",".",":"]{
+        if prefix.ends_with(op){
+            let mut operator=location;
+            let col=prefix.len()-op.len()+1;
+            let Ok(col)=u16::try_from(col) else{return "unknown";};
+            operator.column=col;
+            return sites.get(&(operator,true)).copied().unwrap_or("unknown");
+        }
+    }
+    "unknown"
+}
+// Local scope starts follow the declaration token in the parser. Require
+// the same source line and a unique nearby scope start, not a name-only hit.
+fn local_declaration(f:&FileAnnotations,location:dm::Location,name:&str,before:&str)->Option<Value>{
+    let prefix=before.trim_start();
+    if !prefix.starts_with("var/"){return None;}
+    let start=location;
+    let end=dm::Location{column:u16::MAX,..location};
+    let mut candidates=f.annotations.get_range(start..end).filter_map(|(span,a)|{
+        let Annotation::LocalVarScope(v,n)=a else{return None;};
+        if n.as_str()!=name||span.start.file!=f.file||span.start.line!=location.line||span.start<location{return None;}
+        Some((span.start,v))
+    }).collect::<Vec<_>>();
+    candidates.sort_by_key(|(l,_)|*l);
+    let (point,v)=candidates.first()?;
+    if candidates.get(1).is_some_and(|(other,_)|other==point){return None;}
+    Some(json!({"kind":"local","name":name,"location":loc(&f.context,*point),"resolution":"local_declaration",
+        "declaredType":v.type_path.iter().map(|n|n.to_string()).collect::<Vec<_>>() }))
+}
 fn resolve_point(f:&FileAnnotations,tree:&ObjectTree,location:dm::Location,hover:bool)->(Option<Value>,bool){
     let ctx=&f.context;
         let mut at:Vec<_>=f.annotations.get_location(location).filter(|(s,_)|s.start.file==f.file&&s.end.file==f.file&&s.start<=location&&location<=s.end).collect();
@@ -157,7 +226,7 @@ fn resolve_point(f:&FileAnnotations,tree:&ObjectTree,location:dm::Location,hover
                 Annotation::MacroDefinition(name)=>{
                     recognized=true;
                     if source_identifier(f,location).is_some_and(|(token,_,_)|token==name.as_str()){
-                        target=Some(json!({"kind":"macro","name":name,"location":loc(ctx,span.start),"resolution":"macro_declaration"}));
+                        target=Some(json!({"kind":"macro","name":name.as_str(),"location":loc(ctx,span.start),"resolution":"macro_declaration"}));
                     }
                     break;
                 }
@@ -230,6 +299,10 @@ fn resolve_point(f:&FileAnnotations,tree:&ObjectTree,location:dm::Location,hover
                     recognized=true;
                     if let Some((token,before,after))=source_identifier(f,location){
                         if parts.last().is_some_and(|n|n.as_str()==token){
+                            if current.is_some(){
+                                target=local_declaration(f,location,token,before);
+                                if target.is_some(){break;}
+                            }
                             // Resolve a procedure header against the global tree
                             // by source range, not a branch-local override index.
                             for (header,a) in &at{
@@ -371,6 +444,13 @@ impl PositionIndex{
         let name=target["name"].as_str().ok_or("Missing symbol name")?;
         let source=q["path"].as_str().ok_or("Missing source file")?;
         let input:Value=serde_json::from_str(q["name"].as_str().unwrap_or("{}")).map_err(|e|e.to_string())?;
+        // Offset/limit are outside this payload. Keep the resolved identity
+        // and full file selection in the key; never reuse across symbols.
+        let key=json!({"source":source,"input":input,"symbol":target});
+        if let Some(batch)=self.reference_batch.as_ref(){
+            if batch.key==key{return Ok(batch.page(offset,limit,true));}
+        }
+        self.reference_batch=None;
         let mut files=vec![source.to_owned()];
         let mut project_page=Value::Null;
         if let Some(file_offset)=input["projectFileOffset"].as_u64(){
@@ -411,6 +491,7 @@ impl PositionIndex{
         let mut diagnostics=0usize;
         let mut examined=0usize;
         let mut unresolved=0usize;
+        let mut access_truncated=false;
         for path in files{
             let f=match self.load(ctx,history,&path){
                 Ok(f)=>f,
@@ -438,6 +519,9 @@ impl PositionIndex{
             }
             examined+=candidates.len();
             if examined>20_000{return Err("Reference candidate capacity exceeded; narrow the file batch".into());}
+            let (accesses,truncated)=if kind=="type"||candidates.is_empty(){(super::call_analysis::AccessSites::new(),false)}
+                else{super::call_analysis::variable_accesses(tree,f.file,name)};
+            access_truncated|=truncated;
             for (start,end) in candidates{
                 let (resolved,_)=resolve_point(f,tree,start,false);
                 if let Some(other)=resolved{
@@ -445,7 +529,8 @@ impl PositionIndex{
                         matches.push(json!({"location":loc(&f.context,start),
                             "range":{"start":loc(&f.context,start),"endInclusive":loc(&f.context,end)},
                             "kind":if kind=="type"{"type_use"}else{"variable_use"},
-                            "access":"unknown","resolution":other["resolution"]}));
+                            "access":if kind=="type"{"unknown"}else{classify_access(f,start,name,&accesses)},
+                            "resolution":other["resolution"]}));
                     }
                 }else{unresolved+=1;}
             }
@@ -454,8 +539,16 @@ impl PositionIndex{
             .then_with(||a["location"]["line"].as_u64().cmp(&b["location"]["line"].as_u64()))
             .then_with(||a["location"]["column"].as_u64().cmp(&b["location"]["column"].as_u64())));
         matches.dedup_by(|a,b|a["location"]==b["location"]);
-        let mut result=super::page(matches,offset,limit);
-        result["status"]=json!("scoped_symbol_uses");
+        let mut counts=[0usize;4];
+        let mut serialized_bytes=0usize;
+        for row in &matches{
+            counts[match row["access"].as_str(){Some("read")=>0,Some("write")=>1,Some("read_write")=>2,_=>3}]+=1;
+            serialized_bytes=serialized_bytes.saturating_add(row.to_string().len());
+        }
+        let mut result=json!({"status":"scoped_symbol_uses",
+            "accessCounts":{"read":counts[0],"write":counts[1],"read_write":counts[2],"unknown":counts[3]},
+            "accessCoverage":"AST expression roles for resolved source tokens: reads, direct assignments, compound assignments and increments. Unmatched, dynamic or ambiguous tokens remain unknown; no alias or container mutation analysis.",
+            "accessScanTruncated":access_truncated});
         result["symbol"]=target.clone();
         result["scope"]=json!(if !project_page.is_null(){"project_file_batch"}else if matches!(kind,"local"|"parameter"){"source_file_lexical"}else{"explicit_files"});
         if !project_page.is_null(){result["projectFiles"]=project_page;}
@@ -465,8 +558,12 @@ impl PositionIndex{
         result["unresolvedCandidates"]=json!(unresolved);
         result["annotationDiagnostics"]=json!(diagnostics);
         result["complete"]=json!(false);
-        result["coverage"]=json!("Resolved use-site annotations in the source file, explicit files or one bounded active project file batch. Declaration identities distinguish shadowing and inherited values. Local scope starts are approximate declaration locations. No resident whole-project variable/type index, read/write classification, dynamic access or safe rename guarantee. Type uses cover absolute type expressions only.");
-        Ok(result)
+        result["coverage"]=json!("Resolved use-site annotations in the source file, explicit files or one bounded active project file batch. Declaration identities distinguish shadowing and inherited values. Local scope starts are approximate declaration locations. No resident whole-project variable/type index, complete access classification, dynamic access or safe rename guarantee. Type uses cover absolute type expressions only.");
+        serialized_bytes=serialized_bytes.saturating_add(key.to_string().len()).saturating_add(result.to_string().len());
+        let batch=ReferenceBatch{key,rows:matches,metadata:result,bytes:serialized_bytes};
+        let answer=batch.page(offset,limit,false);
+        if serialized_bytes<=4*1024*1024{self.reference_batch=Some(batch);}
+        Ok(answer)
     }
     pub(super) fn query(&mut self,ctx:&dm::Context,tree:&ObjectTree,history:&DefineHistory,q:&Value,offset:usize,limit:usize)->Result<Value,String>{
         let path=q["path"].as_str().ok_or("Missing source file")?;
