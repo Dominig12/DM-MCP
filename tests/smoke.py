@@ -461,6 +461,14 @@ try:
     # A parser snapshot must not include subsequent DreamChecker diagnostics.
     clean = call(230, "dm_get_diagnostics", dict(mode="parse"))
     assert not clean["fatalParse"] and not clean["checkerRan"], clean
+    validation=call(240,"dm_validate_changes",dict(mode="parse",expectedRevision=clean["revision"],limit=1))
+    assert validation["status"]==("passed" if clean["summary"]["error"]==0 else "failed"),validation
+    assert validation["diagnostics"]["summary"]==clean["summary"] and validation["revision"]==clean["revision"],validation
+    assert validation["compilation"]["status"]=="not_requested" and not validation["runtimeTestsRun"],validation
+    refused=request(241,"tools/call",dict(name="dm_validate_changes",arguments=dict(compile=True)))
+    assert refused.get("isError"),refused
+    invalid_revision=call(242,"dm_validate_changes",dict(expectedRevision=clean["revision"]+1))
+    assert invalid_revision["status"]=="stale" and invalid_revision["diagnostics"] is None,invalid_revision
     with source_file.open("a", encoding="utf-8") as file:
         file.write("\n/datum/dm_mcp_probe/proc/broken_check()\n    dm_mcp_missing_procedure_123()\n")
     call(231, "dm_refresh_index", {})
@@ -468,6 +476,13 @@ try:
     checked = call(233, "dm_get_diagnostics", dict(mode="check", file="probe.dm", limit=100))
     assert checked["checkerRan"] and checked["checkerRuns"] == 1, checked
     assert any("dm_mcp_missing_procedure_123" in v["message"] and v["stage"] == "dreamchecker" for v in checked["diagnostics"]["items"]), checked
+    failed_validation=call(243,"dm_validate_changes",dict(afterRevision=clean["revision"],expectedRevision=checked["revision"],limit=100))
+    assert failed_validation["status"]=="failed" and failed_validation["reason"]=="static_errors",failed_validation
+    assert failed_validation["diagnostics"]["summary"]==checked["summary"],failed_validation
+    assert failed_validation["journal"]["through"]==checked["revision"],failed_validation
+    # The pre-edit graph was already replaced by diagnostics. The workflow
+    # reports missing historical context instead of treating it as current.
+    assert "error" in failed_validation["historicalImpact"],failed_validation
     again = call(234, "dm_get_diagnostics", dict(mode="check", file="probe.dm", limit=100, expectedRevision=checked["revision"]))
     assert again["diagnostics"] == checked["diagnostics"] and again["checkerRuns"] == 1, again
     parse_again = call(235, "dm_get_diagnostics", dict(mode="parse"))
@@ -478,6 +493,8 @@ try:
     errors = call(237, "dm_get_diagnostics", dict(mode="parse", severity="error", limit=100))
     assert any("dm_mcp_missing_file_123" in v["message"] for v in errors["diagnostics"]["items"]), errors
     assert errors["summary"]["error"] > 0, errors
+    fatal_validation=call(244,"dm_validate_changes",dict(mode="check",expectedRevision=errors["revision"]))
+    assert fatal_validation["status"]=="failed" and fatal_validation["reason"]=="static_errors",fatal_validation
     stale = call(238, "dm_get_diagnostics", dict(expectedRevision=checked["revision"]))
     assert "error" in stale, stale
     # Exercise project detection and allowlisted plans without executing fixture scripts.

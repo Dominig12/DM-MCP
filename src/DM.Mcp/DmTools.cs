@@ -469,6 +469,11 @@ public sealed class DmTools(Workspace workspace)
     public string BuildInfo(string profile = "auto")
         => JsonSerializer.Serialize(ProjectBuild.Plan(workspace, profile));
 
+    [McpServerTool(Name = "dm_validate_changes"), Description("Validate the current DM revision with parser or DreamChecker diagnostics, optional revision-journal and historical dependency context, and optional authorized compilation. One overall timeout; bounded evidence. Does not launch DreamDaemon or run tests. Compilation requires DM_MCP_ALLOW_BUILD=1; observed revision changes invalidate the report.")]
+    public Task<string> ValidateChanges(string mode="check",long? afterRevision=null,long? expectedRevision=null,
+        bool compile=false,string profile="auto",int limit=30,int timeoutSeconds=600,CancellationToken cancellationToken=default)
+        =>ChangeValidation.Run(workspace,mode,afterRevision,expectedRevision,compile,profile,limit,timeoutSeconds,cancellationToken);
+
     [McpServerTool(Name = "dm_compile"), Description("Compile via the project build pipeline or BYOND directly. Profiles: auto, direct, dm, low-memory, full, tgui, test-hermetic, test-full-map. Requires DM_MCP_ALLOW_BUILD=1; trusted projects only. Does not launch a game server.")]
     public async Task<string> Compile(int timeoutSeconds = 600, string profile = "auto", CancellationToken cancellationToken = default)
     {

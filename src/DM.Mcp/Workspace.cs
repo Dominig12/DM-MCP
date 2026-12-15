@@ -564,13 +564,21 @@ public sealed class Workspace : IDisposable
     }
     public Task<string> Run(string executable, IEnumerable<string> args, int timeout, CancellationToken token)
         => metrics.Track("external-process", () => RunCore(executable, args, timeout, token));
-    private async Task<string> RunCore(string executable, IEnumerable<string> args, int timeout, CancellationToken token)
+    internal Task<string> RunForRevision(string executable,IEnumerable<string> args,int timeout,long expectedRevision,CancellationToken token)
+        =>metrics.Track("external-process",()=>RunCore(executable,args,timeout,token,expectedRevision));
+    private async Task<string> RunCore(string executable, IEnumerable<string> args, int timeout, CancellationToken token,long? expectedRevision=null)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
         limit.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(timeout, 1, 1800)));
         await gate.WaitAsync(limit.Token);
         try
         {
+            if(expectedRevision.HasValue)
+            {
+                await WaitForEditSettle(limit.Token);
+                if(CurrentRevision!=expectedRevision.Value)
+                    return JsonSerializer.Serialize(new {error="Workspace changed before process launch.",revision=CurrentRevision});
+            }
             var stopwatch = Stopwatch.StartNew();
             using var process = Process.Start(StartInfo(executable, args)) ?? throw new InvalidOperationException("Cannot start process.");
             try

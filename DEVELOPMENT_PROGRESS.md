@@ -27,3 +27,7 @@ Dependency evidence lives in [the native collector](native/semantic_dependencies
 The new builds passed `snapshots`, `navigation`, `smoke`, `runtime`, `debug` and `tool_groups` on Windows 11 and Ubuntu 24.04 under WSL2. The hosts were built with .NET SDK 10.0.405 and the workers with Rust 1.95.0. An isolated Windows fixture compiled through `dm_compile` on BYOND 516.1688, emitted its startup marker under the managed DreamDaemon, and stopped by its session ID. BlueMoon’s source checkout stayed at the CI pin and was used for read-only native analysis.
 
 The DM edit work passed the same six suites on both platforms. The regression fixture covers edits to captured and uncaptured procedure bodies, annotation-branch includes, and removal of a captured input. The benchmark compares every reference page with a clean rebuild after six edit scenarios. The selective path rebuilt one of two shards after a procedure-body edit. Its full validation and query still took longer than the clean rebuild on the fixture. [DM edit measurements](BENCHMARKS.md#selective-dm-edit-results)
+
+## Host validation workflow
+
+IMPLEMENTED (pending local/CI verification): dm_validate_changes combines bounded journal/history, project-wide diagnostic summary and optional permission-gated compilation. It rejects observed revision drift, queries historical impact before rebuilding the graph, and skips compilation after static errors. Runtime test adapters and a content-bound build artifact identity remain open. No benchmark or CI result is claimed for this stage.
