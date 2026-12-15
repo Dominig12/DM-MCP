@@ -32,6 +32,8 @@ internal static class ProjectBuild
     {
         var ss13 = HasSs13Pipeline(workspace);
         var supported = ss13 ? Ss13Profiles : GenericProfiles;
+        if (profile == "auto" && !string.IsNullOrWhiteSpace(workspace.Options.DefaultBuildProfile))
+            profile = workspace.Options.DefaultBuildProfile;
         if (!supported.Contains(profile, StringComparer.Ordinal))
             throw new ArgumentException("Unsupported build profile. Available: " + string.Join(", ", supported));
         if (profile == "auto") profile = ss13 ? "low-memory" : "direct";

@@ -5,6 +5,7 @@ internal sealed class GraphSession : IDisposable
 {
     private readonly Process process;
     public bool IsAlive => !process.HasExited;
+    internal ProcessSample? Sample() => ProcessTelemetry.Sample(process);
     public GraphSession(ProcessStartInfo start)
     {
         process = Process.Start(start) ?? throw new InvalidOperationException("Could not start dm-mcp-tree.");

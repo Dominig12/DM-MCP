@@ -12,7 +12,11 @@ png = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack(">IIBBBBB", 4, 2, 8, 6, 
 png += chunk(b'tEXt', b'Description\0' + description)
 png += chunk(b'IDAT', zlib.compress((b'\0' + b'\0'*16)*2)) + chunk(b'IEND', b'')
 (root / "probe.dmi").write_bytes(png)
-env = dict(os.environ, DM_MCP_ROOT=str(root))
+config_file = Path(temp.name) / "dm-mcp.json"
+config_file.write_text(json.dumps(dict(root="fixture", dme="probe.dme", maxIndexAgeSeconds=900, editSettleMilliseconds=80, defaultBuildProfile="auto")), encoding="utf-8")
+env = dict(os.environ, DM_MCP_CONFIG=str(config_file), DM_MCP_INDEX_MAX_AGE_SECONDS="600")
+for key in ("DM_MCP_ROOT","DM_MCP_DME","DM_MCP_EDIT_SETTLE_MS","DM_MCP_BUILD_PROFILE","DM_MCP_ALLOW_BUILD"):
+    env.pop(key, None)
 p = subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8", env=env)
 q = queue.Queue()
 def reader():
@@ -41,6 +45,12 @@ try:
     assert {"dm_search_symbols", "dm_get_type", "dm_find_references", "dm_check_errors", "dm_compile"} <= names, names
     info = call(3, "dm_workspace_info", {})
     assert "probe.dme" in info["environments"], info
+    config = call(310, "dm_get_project_config", {})
+    assert Path(config["root"]) == root and config["selectedDme"] == "probe.dme", config
+    assert config["maxIndexAgeSeconds"] == 600 and config["editSettleMilliseconds"] == 80 and config["defaultBuildProfile"] == "auto", config
+    before = call(311, "dm_get_performance", {})
+    assert before["processes"]["host"]["pid"] == p.pid, before
+    assert before["processes"]["semanticWorker"] is None and before["processes"]["languageServer"] is None, before
     source = call(4, "dm_read_source", dict(file="probe.dm"))
     assert "dm_mcp_probe" in source["lines"][0]["text"], source
     result = call(5, "dm_search_symbols", dict(query="dm_mcp_probe"))
@@ -54,6 +64,11 @@ try:
     again = call(66, "dm_get_type", dict(path="/datum/dm_mcp_probe"))
     assert again == tree
     assert call(67, "dm_index_status", {})["cacheHits"] == 1
+    perf = call(312, "dm_get_performance", {})
+    ops = {v["operation"]:v for v in perf["operations"]}
+    assert perf["processes"]["languageServer"]["workingSetBytes"] > 0, perf
+    assert perf["startup"]["languageServerStarts"] == 1 and perf["startup"]["lastLanguageServerMs"] > 0, perf
+    assert ops["lsp/experimental/dreammaker/objectTree2"]["completed"] == 2, perf
     plan = call(68, "dm_build_info", {})
     assert plan["backend"] == "dreammaker" and plan["profile"] == "direct", plan
     assert not plan["enabled"], plan
@@ -301,6 +316,13 @@ try:
     assert call(298, "dm_validate_icon_state", dict(file="probe.dmi", state="run"))["status"] == "found"
     assert call(299, "dm_validate_icon_state", dict(file="probe.dmi", state="ru"))["status"] == "not_found"
     assert call(300, "dm_validate_icon_state", dict(file="probe.dmi", state=""))["status"] == "not_found"
+    call(314, "dm_get_map_info", dict(file="probe.dmm", limit=1))
+    perf = call(313, "dm_get_performance", {})
+    assert perf["processes"]["semanticWorker"]["workingSetBytes"] > 0 and perf["processes"]["resourceWorker"]["workingSetBytes"] > 0, perf
+    assert perf["startup"]["semanticWorkerStarts"] > 0 and perf["startup"]["resourceWorkerStarts"] > 0, perf
+    assert perf["invalidation"]["watcherEvents"] > 0 and perf["invalidation"]["manualInvalidations"] > 0, perf
+    assert any(v["operation"] == "resource" and v["completed"] > 0 for v in perf["operations"]), perf
+    assert any(v["operation"] == "rename-preview" and v["faulted"] > 0 for v in perf["operations"]), perf
     check = call(7, "dm_check_errors", dict(parseOnly=True))
     assert check["exitCode"] == 0 and "Found " in check["stdout"], check
     assert "unknown argument" not in check["stderr"], check

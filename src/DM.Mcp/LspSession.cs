@@ -14,6 +14,7 @@ internal sealed class LspSession : IDisposable
     private readonly Channel<JsonElement> responses = Channel.CreateBounded<JsonElement>(32);
     private readonly Task pump;
     public int Pid => process.Id;
+    internal ProcessSample? Sample() => ProcessTelemetry.Sample(process);
     public bool IsAlive => !process.HasExited && !pump.IsCompleted;
     public LspSession(ProcessStartInfo start)
     {

@@ -4,7 +4,16 @@ using System.Text.Json;
 
 public sealed class Workspace : IDisposable
 {
-    public string Root { get; } = Path.GetFullPath(Environment.GetEnvironmentVariable("DM_MCP_ROOT") ?? Directory.GetCurrentDirectory());
+    internal WorkspaceOptions Options { get; } = WorkspaceOptions.Load();
+    public string Root => Options.Root;
+    private readonly OperationMetrics metrics = new();
+    private long watcherEvents;
+    private long watcherErrors;
+    private long manualInvalidations;
+    private long lastEditTimestamp;
+    private double lastLspInitMs;
+    private double lastGraphInitMs;
+    private double lastResourceInitMs;
     private readonly SemaphoreSlim gate = new(1, 1);
     private readonly FileSystemWatcher watcher;
     private LspSession? worker;
@@ -24,7 +33,7 @@ public sealed class Workspace : IDisposable
     private const int CacheBudget = 2_000_000;
     private const int CacheEntries = 128;
     private DateTime lastStartUtc;
-    private static readonly TimeSpan MaxIndexAge = TimeSpan.FromMinutes(5);
+    private TimeSpan MaxIndexAge => TimeSpan.FromSeconds(Options.MaxIndexAgeSeconds);
 
     public Workspace()
     {
@@ -33,16 +42,62 @@ public sealed class Workspace : IDisposable
             NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite | NotifyFilters.Size,
             InternalBufferSize = 64 * 1024
         };
-        watcher.Changed += (_, e) => { if (Relevant(e.FullPath)) Invalidate(); };
-        watcher.Created += (_, e) => { if (Relevant(e.FullPath) || Directory.Exists(e.FullPath)) Invalidate(); };
-        watcher.Deleted += (_, e) => { if (Relevant(e.FullPath) || string.IsNullOrEmpty(Path.GetExtension(e.FullPath))) Invalidate(); };
-        watcher.Renamed += (_, e) => { if (Relevant(e.FullPath) || Relevant(e.OldFullPath) || Directory.Exists(e.FullPath)) Invalidate(); };
-        watcher.Error += (_, _) => Invalidate();
+        watcher.Changed += (_, e) => { if (Relevant(e.FullPath)) OnEdit(); };
+        watcher.Created += (_, e) => { if (Relevant(e.FullPath) || Directory.Exists(e.FullPath)) OnEdit(); };
+        watcher.Deleted += (_, e) => { if (Relevant(e.FullPath) || string.IsNullOrEmpty(Path.GetExtension(e.FullPath))) OnEdit(); };
+        watcher.Renamed += (_, e) => { if (Relevant(e.FullPath) || Relevant(e.OldFullPath) || Directory.Exists(e.FullPath)) OnEdit(); };
+        watcher.Error += (_, _) => { Interlocked.Increment(ref watcherErrors); OnEdit(); };
         watcher.EnableRaisingEvents = true;
     }
     private static bool Relevant(string path)
         => Path.GetExtension(path).ToLowerInvariant() is ".dm" or ".dme" or ".dmm" or ".dmp" or ".dmf" or ".dms" or ".toml";
-    public void Invalidate() => Interlocked.Increment(ref revision);
+    private void OnEdit()
+    {
+        Interlocked.Exchange(ref lastEditTimestamp,Stopwatch.GetTimestamp());
+        Interlocked.Increment(ref watcherEvents);
+        Interlocked.Increment(ref revision);
+    }
+    public void Invalidate()
+    {
+        Interlocked.Increment(ref manualInvalidations);
+        Interlocked.Increment(ref revision);
+    }
+    private async Task WaitForEditSettle(CancellationToken token)
+    {
+        if(Options.EditSettleMilliseconds==0)return;
+        var start=Stopwatch.GetTimestamp();
+        // Bound wait even under continuous editing. Revision checks after
+        // parsing/querying still reject stale results; no events are ignored.
+        while(Stopwatch.GetElapsedTime(start).TotalMilliseconds<2000)
+        {
+            var last=Interlocked.Read(ref lastEditTimestamp);
+            if(last==0)return;
+            var remaining=Options.EditSettleMilliseconds-Stopwatch.GetElapsedTime(last).TotalMilliseconds;
+            if(remaining<=0)return;
+            await Task.Delay(TimeSpan.FromMilliseconds(Math.Min(remaining,100)),token);
+        }
+    }
+    internal async Task<string> Performance(CancellationToken token)
+    {
+        await gate.WaitAsync(token);
+        try
+        {
+            using var self=Process.GetCurrentProcess();
+            return JsonSerializer.Serialize(new
+            {
+                revision=Interlocked.Read(ref revision),
+                processes=new {host=ProcessTelemetry.Sample(self),languageServer=worker?.Sample(),semanticWorker=graph?.Sample(),resourceWorker=resources?.Sample()},
+                startup=new {languageServerStarts=starts,semanticWorkerStarts=graphStarts,resourceWorkerStarts=resourceStarts,
+                    lastLanguageServerMs=lastLspInitMs,lastSemanticWorkerMs=lastGraphInitMs,lastResourceWorkerMs=lastResourceInitMs},
+                invalidation=new {watcherEvents=Interlocked.Read(ref watcherEvents),watcherErrors=Interlocked.Read(ref watcherErrors),
+                    manualInvalidations=Interlocked.Read(ref manualInvalidations),editSettleMilliseconds=Options.EditSettleMilliseconds,maxIndexAgeSeconds=Options.MaxIndexAgeSeconds},
+                cache=new {hits=cacheHits,entries=cache.Count,chars=cacheChars},
+                operations=metrics.Snapshot(),
+                coverage="Process snapshots are OS-reported cumulative CPU time and current/peak memory, not sampled CPU utilization. Operations include gate waiting and worker initialization; faulted counts exceptions, not tool-level diagnostic results."
+            });
+        }
+        finally {gate.Release();}
+    }
     public async Task<string> IndexStatus(bool refresh, CancellationToken token)
     {
         await gate.WaitAsync(token);
@@ -80,7 +135,10 @@ public sealed class Workspace : IDisposable
         var current = Interlocked.Read(ref revision);
         if (worker is not null && worker.IsAlive && indexedRevision == current && DateTime.UtcNow - lastStartUtc < MaxIndexAge)
             return worker;
+        await WaitForEditSettle(token);
+        current = Interlocked.Read(ref revision);
         DropWorker();
+        var started = Stopwatch.GetTimestamp();
         var lsp = new LspSession(StartInfo(Tool("dm-langserver", "DM_MCP_LANGSERVER"), []));
         try
         {
@@ -91,6 +149,7 @@ public sealed class Workspace : IDisposable
             indexedRevision = current;
             lastStartUtc = DateTime.UtcNow;
             starts++;
+            lastLspInitMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
             return lsp;
         }
         catch { lsp.Dispose(); throw; }
@@ -106,7 +165,9 @@ public sealed class Workspace : IDisposable
         try { DropResources(); }
         finally { gate.Release(); }
     }
-    internal async Task<JsonElement> Resource(object query, CancellationToken token)
+    internal Task<JsonElement> Resource(object query, CancellationToken token)
+        => metrics.Track("resource", () => ResourceCore(query, token));
+    private async Task<JsonElement> ResourceCore(object query, CancellationToken token)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(120));
@@ -116,9 +177,11 @@ public sealed class Workspace : IDisposable
             if (resources is null || !resources.IsAlive)
             {
                 DropResources();
+                var started = Stopwatch.GetTimestamp();
                 resources = new GraphSession(StartInfo(Tool("dm-mcp-resources", "DM_MCP_RESOURCES"), []));
                 await resources.Initialize(timeout.Token);
                 resourceStarts++;
+                lastResourceInitMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
             }
             return await resources.Query(query, timeout.Token);
         }
@@ -131,7 +194,9 @@ public sealed class Workspace : IDisposable
         graph = null;
         graphRevision = -1;
     }
-    public async Task<string> Graph(string method, string path, string? name, bool direct, int offset, int limit, CancellationToken token, int? definitionIndex = null, int depth = 2, string? severity = null, string? code = null, int timeoutSeconds = 300, long? expectedRevision = null, bool includeVirtual = false)
+    public Task<string> Graph(string method, string path, string? name, bool direct, int offset, int limit, CancellationToken token, int? definitionIndex = null, int depth = 2, string? severity = null, string? code = null, int timeoutSeconds = 300, long? expectedRevision = null, bool includeVirtual = false)
+        => metrics.Track("graph/" + method, () => GraphCore(method, path, name, direct, offset, limit, token, definitionIndex, depth, severity, code, timeoutSeconds, expectedRevision, includeVirtual));
+    private async Task<string> GraphCore(string method, string path, string? name, bool direct, int offset, int limit, CancellationToken token, int? definitionIndex, int depth, string? severity, string? code, int timeoutSeconds, long? expectedRevision, bool includeVirtual)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(timeoutSeconds, 1, 1800)));
@@ -141,14 +206,22 @@ public sealed class Workspace : IDisposable
             for (int attempt = 0; attempt < 2; attempt++)
             {
                 var current = Interlocked.Read(ref revision);
+                if (expectedRevision.HasValue && expectedRevision.Value != current)
+                    return JsonSerializer.Serialize(new { error = "Index changed; restart pagination.", revision = current });
                 if (graph is null || !graph.IsAlive || graphRevision != current || DateTime.UtcNow - graphStartedUtc >= MaxIndexAge)
                 {
+                    await WaitForEditSettle(timeout.Token);
+                    current = Interlocked.Read(ref revision);
+                    if (expectedRevision.HasValue && expectedRevision.Value != current)
+                        return JsonSerializer.Serialize(new { error = "Index changed; restart pagination.", revision = current });
                     DropGraph();
+                    var started = Stopwatch.GetTimestamp();
                     graph = new GraphSession(StartInfo(Tool("dm-mcp-tree", "DM_MCP_TREE"), [Dme()]));
                     await graph.Initialize(timeout.Token);
                     graphRevision = current;
                     graphStartedUtc = DateTime.UtcNow;
                     graphStarts++;
+                    lastGraphInitMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
                 }
                 if (expectedRevision.HasValue && expectedRevision.Value != current)
                     return JsonSerializer.Serialize(new { error = "Index changed; restart pagination.", revision = current });
@@ -171,7 +244,7 @@ public sealed class Workspace : IDisposable
     }
     public string Dme()
     {
-        var explicitPath = Environment.GetEnvironmentVariable("DM_MCP_DME");
+        var explicitPath = Options.Dme;
         if (!string.IsNullOrWhiteSpace(explicitPath))
             return FileInRoot(explicitPath, ".dme");
         var files = Directory.GetFiles(Root, "*.dme", SearchOption.TopDirectoryOnly);
@@ -205,7 +278,9 @@ public sealed class Workspace : IDisposable
         foreach (var arg in arguments) psi.ArgumentList.Add(arg);
         return psi;
     }
-    public async Task<string> Run(string executable, IEnumerable<string> args, int timeout, CancellationToken token)
+    public Task<string> Run(string executable, IEnumerable<string> args, int timeout, CancellationToken token)
+        => metrics.Track("external-process", () => RunCore(executable, args, timeout, token));
+    private async Task<string> RunCore(string executable, IEnumerable<string> args, int timeout, CancellationToken token)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
         limit.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(timeout, 1, 1800)));
@@ -253,7 +328,9 @@ public sealed class Workspace : IDisposable
         }
         return head.ToString() + (total > half * 2 ? "\n[output truncated; end follows]\n" : "") + tail.ToString();
     }
-    public async Task<string> PrepareRename(string file, int line, int column, string newName, int offset, int limit, long? expectedRevision, CancellationToken token)
+    public Task<string> PrepareRename(string file, int line, int column, string newName, int offset, int limit, long? expectedRevision, CancellationToken token)
+        => metrics.Track("rename-preview", () => PrepareRenameCore(file, line, column, newName, offset, limit, expectedRevision, token));
+    private async Task<string> PrepareRenameCore(string file, int line, int column, string newName, int offset, int limit, long? expectedRevision, CancellationToken token)
     {
         RenamePreview.ValidateName(newName);
         if (line < 1 || column < 1) throw new ArgumentException("Line and column are one-based.");
@@ -300,7 +377,9 @@ public sealed class Workspace : IDisposable
         catch { DropWorker(); throw; }
         finally { gate.Release(); }
     }
-    public async Task<string> Semantic(string method, object parameters, string? document, int offset, int limit, CancellationToken token, int childrenOffset = 0, int varsOffset = 0, int procsOffset = 0, long? expectedRevision = null)
+    public Task<string> Semantic(string method, object parameters, string? document, int offset, int limit, CancellationToken token, int childrenOffset = 0, int varsOffset = 0, int procsOffset = 0, long? expectedRevision = null)
+        => metrics.Track("lsp/" + method, () => SemanticCore(method, parameters, document, offset, limit, token, childrenOffset, varsOffset, procsOffset, expectedRevision));
+    private async Task<string> SemanticCore(string method, object parameters, string? document, int offset, int limit, CancellationToken token, int childrenOffset, int varsOffset, int procsOffset, long? expectedRevision)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(300));
@@ -310,6 +389,8 @@ public sealed class Workspace : IDisposable
             JsonElement value = default;
             for (var attempt = 0; attempt < 2; attempt++)
             {
+                if (expectedRevision.HasValue && expectedRevision.Value != Interlocked.Read(ref revision))
+                    throw new InvalidOperationException("Index changed; restart pagination using the new revision.");
                 var lsp = await GetWorker(timeout.Token);
                 string? key = document is null && (method is "workspace/symbol" or "experimental/dreammaker/objectTree2")
                     ? method + "\n" + JsonSerializer.Serialize(parameters) : null;

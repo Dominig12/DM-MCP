@@ -107,6 +107,10 @@ try:
         assert inventory["files"]["total"] > 1000, inventory
         paths = call(30, "dm_validate_resource_paths", dict(query=".dmi", limit=5))
         assert paths["resources"]["total"] > 1000, paths
+        perf = call(31, "dm_get_performance", {})
+        assert perf["processes"]["semanticWorker"]["workingSetBytes"] > 0, perf
+        assert perf["processes"]["resourceWorker"]["workingSetBytes"] > 0, perf
+        print("BlueMoon performance:", perf["startup"], perf["processes"], flush=True)
         print("BlueMoon inventory:", inventory["files"]["total"], "include dependencies:", deps["dependencies"]["total"], "DMI paths:", paths["resources"]["total"], flush=True)
         print("BlueMoon resource index:", refs["index"], flush=True)
         print("BlueMoon resources:", maps[0].name, map_info["tileCount"], icons[0].name, icon_info["stateCount"], flush=True)

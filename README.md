@@ -49,6 +49,8 @@ If several .dme files exist, configure SpacemanDMM.toml's environment option for
 | Name | Function |
 | --- | --- |
 | dm_workspace_info | workspace / paths / build permission |
+| dm_get_project_config | effective explicit startup configuration |
+| dm_get_performance | OS process memory/CPU time and elapsed operation aggregates |
 | dm_index_status | worker status and source/index revisions |
 | dm_refresh_index | invalidate and rebuild lazily on next query |
 | dm_list_project_files | bounded project file inventory and optional active include membership |
@@ -130,6 +132,12 @@ Four read-only tools use a separate native executable, dm-mcp-resources, built f
 ## Workspace and dependency analysis
 
 `dm_list_project_files` inventories supported BYOND source/resource extensions, with totals by extension and optional active include membership for each returned page. It skips common VCS/build/dependency directories and linked paths; scans at most 200,000 filesystem entries. `expectedSnapshot` detects changes to listed paths/sizes (not file contents); `expectedRevision` checks the semantic page. Not observed in active includes is not proof a file is unused. `dm_get_file_dependencies` walks active resolved includes or reverse dependents using breadth-first search, returns one shortest witness per file, handles cycles and caps depth at 64, scanned edges at 100,000 and discovered files at 50,000. `depthBoundary` and `scanTruncated` distinguish incomplete traversals. Paths in dependency results are normalized absolute paths. `dm_validate_resource_paths` probes distinct indexed paths under the workspace and active DME directory; does not implement FILE_DIR or compiler/runtime search semantics. `dm_validate_icon_state` validates exact case-sensitive names (including empty names), exposes duplicate matches and layout validity; no runtime fallback. These are inspection tools, not automatic changes or proof of compilation.
+
+## Explicit workspace configuration and performance
+
+Set DM_MCP_CONFIG to an operator-selected JSON file (maximum 64 KiB). It is not auto-discovered and cannot authorize build execution or arbitrary commands. Relative root is resolved against the config file directory; DME is relative to the effective root. Environment variables override the file. Supported keys: root, dme, maxIndexAgeSeconds (30–3600, default 300), editSettleMilliseconds (0–1000, default 120), defaultBuildProfile (existing allowlisted profile). Corresponding overrides: DM_MCP_ROOT, DM_MCP_DME, DM_MCP_INDEX_MAX_AGE_SECONDS, DM_MCP_EDIT_SETTLE_MS and DM_MCP_BUILD_PROFILE. DM_MCP_ALLOW_BUILD=1 remains mandatory for actual compilation. Changes to startup configuration require a host restart. Configure SpacemanDMM.toml to select the same DME when using LSP in a multi-environment or nested-DME project.
+
+dm_get_performance reports per-process working set, private bytes, peak working set and cumulative CPU milliseconds, plus initialization durations, watcher event counts and per-operation elapsed aggregates (including queue wait). Faulted counts exceptions; normal tool results can contain errors. No performance polling or additional workers are started. Before a stale index is rebuilt, the host waits briefly for the current edit burst to settle (bounded to two seconds). Every relevant watcher event still invalidates the revision, and in-flight analysis checks revision before returning. This reduces redundant reparses during bursty saves; it is not incremental AST parsing and does not guarantee filesystem watcher completeness.
 
 ## Native semantic graph
 

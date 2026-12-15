@@ -17,6 +17,24 @@ public sealed class DmTools(Workspace workspace)
         buildBackend = ProjectBuild.HasSs13Pipeline(workspace) ? "ss13" : "dreammaker"
     });
 
+    [McpServerTool(Name = "dm_get_project_config"), Description("Inspect effective startup settings and configuration source. Does not execute commands; build authorization remains environment-only.")]
+    public string ProjectConfig() => JsonSerializer.Serialize(new
+    {
+        root = workspace.Root,
+        configFile = workspace.Options.ConfigFile,
+        selectedDme = workspace.Options.Dme,
+        dmeSelection = workspace.Options.Dme is null ? "automatic_root_discovery" : "explicit",
+        maxIndexAgeSeconds = workspace.Options.MaxIndexAgeSeconds,
+        editSettleMilliseconds = workspace.Options.EditSettleMilliseconds,
+        defaultBuildProfile = workspace.Options.DefaultBuildProfile ?? "auto",
+        buildEnabled = Environment.GetEnvironmentVariable("DM_MCP_ALLOW_BUILD") == "1",
+        lspEnvironment = "selected independently by SpacemanDMM.toml / root discovery; configure it to match DME"
+    });
+
+    [McpServerTool(Name = "dm_get_performance"), Description("Snapshot host and worker CPU time, memory, initialization durations, invalidation counts and per-operation elapsed-time aggregates. No new workers started.")]
+    public Task<string> Performance(CancellationToken cancellationToken = default)
+        => workspace.Performance(cancellationToken);
+
     [McpServerTool(Name = "dm_index_status"), Description("Get persistent semantic worker status, source revision, process ID and worker start count. Does not start a worker.")]
     public Task<string> IndexStatus(CancellationToken cancellationToken = default)
         => workspace.IndexStatus(false, cancellationToken);
