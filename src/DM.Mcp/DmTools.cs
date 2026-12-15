@@ -253,6 +253,17 @@ public sealed class DmTools(Workspace workspace)
             JsonSerializer.Serialize(new {line,column,referenceFiles=files,projectFileOffset,projectFileLimit,expectedSymbolId,projectRoot=projectFileOffset.HasValue?workspace.Root:null}),false,offset,limit,cancellationToken,expectedRevision:expectedRevision);
     }
 
+    [McpServerTool(Name = "dm_export_reference_shard"), Description("Export a versioned read-only semantic reference shard for one active DM file, with independent use and candidate-count pages. Pass the original expectedRevision for subsequent pages. Oversized files return explicit status; no disk writes or cache import. Native backend only.")]
+    public Task<string> ExportReferenceShard(string file,int offset=0,int countsOffset=0,int limit=30,long? expectedRevision=null,CancellationToken cancellationToken=default)
+    {
+        if(workspace.Options.NavigationBackend!="native")throw new ArgumentException("Reference shard export requires native navigation.");
+        if(offset<0||countsOffset<0)throw new ArgumentException("Expected non-negative page offsets.");
+        if((offset>0||countsOffset>0)&&!expectedRevision.HasValue)
+            throw new ArgumentException("Pass expectedRevision when advancing shard pages.");
+        return workspace.Graph("native_reference_shard",workspace.FileInRoot(file,".dm"),
+            JsonSerializer.Serialize(new {countsOffset}),false,offset,limit,cancellationToken,expectedRevision:expectedRevision);
+    }
+
     [McpServerTool(Name = "dm_find_symbol_references"), Description("Reuse a native definition/hover/reference symbolHandle and its response revision to find references. Revalidates the original source anchor against its structural symbolId; rejects stale/mismatched identity. Same reference coverage and file-batch pagination as dm_find_references. Handles are session-local, not authorization tokens.")]
     public Task<string> SymbolReferences(string symbolHandle,long expectedRevision,int offset=0,int limit=30,string[]? referenceFiles=null,int? projectFileOffset=null,int projectFileLimit=16,CancellationToken cancellationToken=default)
     {

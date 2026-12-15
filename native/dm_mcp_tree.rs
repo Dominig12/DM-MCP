@@ -69,6 +69,16 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse
         return constant_values::evaluate(q["name"].as_str().unwrap_or(""));
     }
     if fatal {return Err("Fatal parse: inspect dm_get_diagnostics before semantic queries".into());}
+    if method=="native_reference_shard"{
+        let offset=q["offset"].as_u64().unwrap_or(0).min(u32::MAX as u64) as usize;
+        let limit=q["limit"].as_u64().unwrap_or(30).clamp(1,100) as usize;
+        let mut result=positions.export_shard(ctx,tree,history.ok_or("No preprocessor history")?,q,offset,limit)?;
+        result["backend"]=json!("native");
+        result["locationFormat"]=json!("dm-one-based-point");
+        result["parseErrors"]=json!(errors);
+        result["partial"]=json!(errors>0||result["annotationDiagnostics"].as_u64().unwrap_or(0)>0);
+        return Ok(result);
+    }
     if matches!(method,"native_document"|"native_definition"|"native_hover"|"native_implementations"|"native_references"){
         let offset=q["offset"].as_u64().unwrap_or(0).min(u32::MAX as u64) as usize;
         let limit=q["limit"].as_u64().unwrap_or(30).clamp(1,100) as usize;

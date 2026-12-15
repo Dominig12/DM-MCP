@@ -420,6 +420,29 @@ with tempfile.TemporaryDirectory() as temp:
         assert context["ancestry"][0]["path"]=="/datum/probe",context
         final=call("dm_index_status")
         assert final["residencyEvictions"]==0 and final["graphStarts"]==1 and final["workerPid"] is None,final
+        # Export is a deterministic, independently paginated representation
+        # of the live shard, not an import or permission to restore it.
+        export=call("dm_export_reference_shard",file="other.dm",limit=1)
+        assert export["status"]=="exported" and export["formatVersion"]==1 and not export["semanticReuseAllowed"],export
+        assert export["cacheHit"] and export["uses"]["total"]>1 and export["candidateCounts"]["total"]>1,export
+        revision=export["revision"]
+        rows=list(export["uses"]["items"]);counts=list(export["candidateCounts"]["items"])
+        u=export["uses"]["nextOffset"];c=export["candidateCounts"]["nextOffset"]
+        while u is not None or c is not None:
+            page=call("dm_export_reference_shard",file="other.dm",offset=u if u is not None else export["uses"]["total"],
+                countsOffset=c if c is not None else export["candidateCounts"]["total"],limit=100,expectedRevision=revision)
+            assert page["cacheHit"] and page["revision"]==revision,page
+            assert not page["uses"]["oversizedItem"] and not page["candidateCounts"]["oversizedItem"],page
+            rows.extend(page["uses"]["items"]);counts.extend(page["candidateCounts"]["items"])
+            u=page["uses"]["nextOffset"];c=page["candidateCounts"]["nextOffset"]
+        assert len(rows)==export["uses"]["total"] and len(counts)==export["candidateCounts"]["total"],export
+        matching=[r for r in rows if r["symbolId"]==field_id and r["selectorMask"]&export["selectors"]["field"]]
+        other_use=next(r for r in cross["items"] if Path(r["location"]["file"]).name=="other.dm")
+        assert len(matching)==1 and matching[0]["start"]["line"]==other_use["location"]["line"],matching
+        assert matching[0]["access"]==other_use["access"] and matching[0]["resolution"]==other_use["resolution"],matching
+        assert all(r["unresolved"]<=r["examined"] for r in counts),counts
+        stale_export=call("dm_export_reference_shard",file="other.dm",expectedRevision=revision+1)
+        assert "error" in stale_export,stale_export
         # A change in the other file changes the inherited field identity
         # without touching the source file of the reference query.
         other_path=root/"other.dm"
@@ -431,6 +454,10 @@ with tempfile.TemporaryDirectory() as temp:
         assert after_edit["annotationFreeFiles"]==0 and after_edit["semanticReferenceIndex"]["hits"]==0,after_edit
         assert after_edit["total"]==1 and after_edit["items"]==field["items"],after_edit
         assert call("dm_index_status")["graphStarts"]==2,after_edit
+        changed_export=call("dm_export_reference_shard",file="other.dm",limit=100,expectedRevision=after_edit["revision"])
+        assert changed_export["revision"]!=revision and changed_export["cacheHit"],changed_export
+        # The changed inherited reference is no longer indexed under the old field ID.
+        assert not any(r["symbolId"]==field_id and r["start"]["line"]==other_use["location"]["line"] for r in changed_export["uses"]["items"]),changed_export
         print("Native navigation, rename preview and single residency passed",flush=True)
     finally:
         if p.poll() is None:

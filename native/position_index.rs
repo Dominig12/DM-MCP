@@ -470,7 +470,39 @@ struct ReferenceShard{
     candidates:usize,
     string_bytes:usize,
 }
+// Export bounded pages without materializing every row (a structural
+// symbol ID can be much larger than an individual use).
+fn export_page<I:Iterator<Item=Value>>(rows:I,total:usize,offset:usize,limit:usize)->Value{
+    let start=offset.min(total);
+    let mut bytes=0usize;
+    let items:Vec<_>=rows.skip(start).take(limit).take_while(|row|{
+        bytes=bytes.saturating_add(row.to_string().len());bytes<=40_000
+    }).collect();
+    let next=start+items.len();
+    json!({"total":total,"offset":start,"returned":items.len(),
+        "nextOffset":if next<total&&next>start{Some(next)}else{None},
+        "oversizedItem":next==start&&start<total,"items":items})
+}
 impl ReferenceShard{
+    fn export(&self,uses_offset:usize,counts_offset:usize,limit:usize)->Value{
+        let total_uses=self.by_id.values().map(Vec::len).sum();
+        let uses=self.by_id.iter().flat_map(|(id,sites)|sites.iter().map(move |site|json!({
+            "symbolId":id,"start":{"line":site.start.0,"column":site.start.1},
+            "endInclusive":{"line":site.end.0,"column":site.end.1},
+            "selectorMask":site.selectors,"resolution":site.resolution,"access":site.access
+        })));
+        let counts=self.counts.iter().map(|((name,selector),count)|json!({
+            "name":name,"selectorMask":selector,"examined":count.examined,"unresolved":count.unresolved
+        }));
+        json!({"format":"dm-mcp-reference-shard","formatVersion":1,"symbolIdVersion":1,
+            "status":"exported","sourceFile":self.source_file,"annotationDiagnostics":self.annotation_errors,
+            "accessScanTruncated":self.access_truncated,"candidateCount":self.candidates,
+            "retainedStringBytes":self.string_bytes,"symbolCount":self.by_id.len(),
+            "selectors":{"field":REF_FIELD,"lexical":REF_LEXICAL,"type":REF_TYPE},
+            "uses":export_page(uses,total_uses,uses_offset,limit),
+            "candidateCounts":export_page(counts,self.counts.len(),counts_offset,limit),
+            "complete":false,"semanticReuseAllowed":false})
+    }
     fn build(f:&FileAnnotations,tree:&ObjectTree,access_index:&mut super::call_analysis::VariableAccessIndex)->Option<Self>{
         let start=dm::Location{file:f.file,line:1,column:1};
         let end=dm::Location{file:f.file,line:u32::MAX,column:u16::MAX};
@@ -626,6 +658,33 @@ impl PositionIndex{
         self.annotation_loads+=1;
         self.cached=Some(FileAnnotations{file:id,context:branch_ctx,annotations,key:requested,errors,source:bytes,line_starts});
         Ok(self.cached.as_ref().unwrap())
+    }
+    pub(super) fn export_shard(&mut self,ctx:&dm::Context,tree:&ObjectTree,history:&DefineHistory,q:&Value,
+        offset:usize,limit:usize)->Result<Value,String>{
+        let path=q["path"].as_str().ok_or("Missing source file")?;
+        let input:Value=serde_json::from_str(q["name"].as_str().unwrap_or("{}")).map_err(|e|e.to_string())?;
+        let counts_offset=input["countsOffset"].as_u64().unwrap_or(0).min(u32::MAX as u64) as usize;
+        let key=Path::new(path).canonicalize().map_err(|e|e.to_string())?;
+        let hit=self.semantic_references.touch(&key);
+        if !hit{
+            self.load(ctx,history,path)?;
+            let f=self.cached.as_ref().expect("loaded annotations");
+            self.semantic_references.insert(f,tree,&mut self.access_index);
+        }
+        // Never export partial contents of an oversized negative-cache entry.
+        // Do not count this as a targeted lookup fallback: no scan is run.
+        let mut result=match self.semantic_references.files.back().and_then(|(_,s)|s.as_ref()){
+            Some(shard)=>shard.export(offset,counts_offset,limit),
+            None=>json!({"format":"dm-mcp-reference-shard","formatVersion":1,"symbolIdVersion":1,
+                "status":"oversized","complete":false,"semanticReuseAllowed":false,
+                "uses":export_page(std::iter::empty::<Value>(),0,offset,limit),
+                "candidateCounts":export_page(std::iter::empty::<Value>(),0,counts_offset,limit)}),
+        };
+        result["file"]=json!(path);
+        result["cacheHit"]=json!(hit);
+        result["semanticReferenceIndex"]=self.semantic_references.stats();
+        result["coverage"]=json!("Read-only export of bounded resolved variable/local/parameter and absolute type-expression uses and candidate counts from the current worker. No procedure/macro reference export, complete reference guarantee, source fingerprint attestation, file writes or cache import. Use both page cursors and the response revision.");
+        Ok(result)
     }
     pub(super) fn variable_type_references(&mut self,ctx:&dm::Context,tree:&ObjectTree,history:&DefineHistory,q:&Value,
         target:&Value,offset:usize,limit:usize)->Result<Value,String>{
