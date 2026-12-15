@@ -218,6 +218,45 @@ public sealed class DmTools(Workspace workspace)
         return workspace.Run(workspace.Tool("dreamchecker", "DM_MCP_DREAMCHECKER"), args, timeoutSeconds, cancellationToken);
     }
 
+    [McpServerTool(Name = "dm_debug_info"), Description("Inspect local attach-only DAP configuration and permission; requires compatible Extools or Auxtools hooks.")]
+    public string DebugInfo()=>workspace.Debugger.Info();
+
+    [McpServerTool(Name = "dm_debug_open"), Description("Start the pinned SpacemanDMM DAP adapter over stdio and initialize; requires DM_MCP_ALLOW_DEBUG=1. Does not launch or attach a debuggee.")]
+    public Task<string> DebugOpen(CancellationToken cancellationToken=default)=>workspace.Debugger.Open(cancellationToken);
+
+    [McpServerTool(Name = "dm_debug_attach"), Description("Attach the open DAP session to the operator-configured loopback DM_MCP_DEBUG_PORT. Wait for initialized event before configuration.")]
+    public Task<string> DebugAttach(string sessionId,CancellationToken cancellationToken=default)=>workspace.Debugger.Attach(sessionId,cancellationToken);
+
+    [McpServerTool(Name = "dm_debug_status"), Description("Inspect debug adapter state, session ID, initialization, execution and stop epoch.")]
+    public Task<string> DebugStatus(CancellationToken cancellationToken=default)=>workspace.Debugger.Status(cancellationToken);
+
+    [McpServerTool(Name = "dm_debug_events"), Description("Read bounded DAP event summaries with sequence cursor, stopped/continued/terminated events and output.")]
+    public Task<string> DebugEvents(string sessionId,long after=0,int limit=30,CancellationToken cancellationToken=default)=>workspace.Debugger.Events(sessionId,after,limit,cancellationToken);
+
+    [McpServerTool(Name = "dm_debug_set_breakpoints"), Description("Replace all source line breakpoints for one workspace DM file. Empty lines removes them. Return adapter verification, not guaranteed runtime binding.")]
+    public Task<string> DebugBreakpoints(string sessionId,string file,int[] lines,CancellationToken cancellationToken=default)=>workspace.Debugger.Breakpoints(sessionId,file,lines,cancellationToken);
+
+    [McpServerTool(Name = "dm_debug_configure"), Description("Set runtime exception filter and send configurationDone after initialized event.")]
+    public Task<string> DebugConfigure(string sessionId,bool breakOnRuntime=true,CancellationToken cancellationToken=default)=>workspace.Debugger.Configure(sessionId,breakOnRuntime,cancellationToken);
+
+    [McpServerTool(Name = "dm_debug_threads"), Description("List debugger threads after configuration; DM sleeping stacks may appear as threads.")]
+    public Task<string> DebugThreads(string sessionId,CancellationToken cancellationToken=default)=>workspace.Debugger.Threads(sessionId,cancellationToken);
+
+    [McpServerTool(Name = "dm_debug_stack"), Description("Read stack frames for a thread at the current stopped epoch. Host-side pagination of adapter result.")]
+    public Task<string> DebugStack(string sessionId,long epoch,long threadId,int offset=0,int limit=30,CancellationToken cancellationToken=default)=>workspace.Debugger.Stack(sessionId,epoch,threadId,offset,limit,cancellationToken);
+
+    [McpServerTool(Name = "dm_debug_scopes"), Description("Read scopes of a stack frame at the current stopped epoch.")]
+    public Task<string> DebugScopes(string sessionId,long epoch,long frameId,CancellationToken cancellationToken=default)=>workspace.Debugger.Scopes(sessionId,epoch,frameId,cancellationToken);
+
+    [McpServerTool(Name = "dm_debug_variables"), Description("Read variable children from a DAP variablesReference at the current stopped epoch. Host-side pagination; no mutation or expression evaluation.")]
+    public Task<string> DebugVariables(string sessionId,long epoch,long variablesReference,int offset=0,int limit=30,CancellationToken cancellationToken=default)=>workspace.Debugger.Variables(sessionId,epoch,variablesReference,offset,limit,cancellationToken);
+
+    [McpServerTool(Name = "dm_debug_control"), Description("Allowlisted pause, continue, next, stepIn, stepOut actions. Resume or step requires current stop epoch; action may affect all DM threads.")]
+    public Task<string> DebugControl(string sessionId,string action,long threadId=0,long? epoch=null,CancellationToken cancellationToken=default)=>workspace.Debugger.Control(sessionId,action,threadId,epoch,cancellationToken);
+
+    [McpServerTool(Name = "dm_debug_close"), Description("Close owned adapter; request disconnect without terminating the externally managed debuggee.")]
+    public Task<string> DebugClose(string sessionId,CancellationToken cancellationToken=default)=>workspace.Debugger.Close(sessionId,cancellationToken);
+
     [McpServerTool(Name = "dm_runtime_info"), Description("Inspect DreamDaemon configuration, permissions and optional explicit DMB launch plan without starting a process.")]
     public string RuntimeInfo(string file = "", int port = 0, string security = "safe")
         => workspace.Runtime.Info(file, port, security);

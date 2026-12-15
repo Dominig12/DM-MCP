@@ -92,6 +92,19 @@ If several .dme files exist, configure SpacemanDMM.toml's environment option for
 | dm_validate_icon_state | exact DMI state match, duplicates and layout validity |
 | dm_get_diagnostics | structured parser / DreamChecker diagnostics, cached per revision |
 | dm_check_errors | DreamChecker diagnostics / parse-only |
+| dm_debug_info | inspect local attach-only DAP configuration |
+| dm_debug_open | initialize owned DAP adapter |
+| dm_debug_attach | attach to configured local debug hook |
+| dm_debug_status | adapter and execution state, stop epoch |
+| dm_debug_events | bounded event summaries with cursor |
+| dm_debug_set_breakpoints | replace source line breakpoints |
+| dm_debug_configure | runtime exception filter and configurationDone |
+| dm_debug_threads | debugger thread list |
+| dm_debug_stack | stack frames at stopped epoch |
+| dm_debug_scopes | stack frame scopes |
+| dm_debug_variables | inspect variables at stopped epoch |
+| dm_debug_control | pause, continue and step |
+| dm_debug_close | detach and close owned adapter |
 | dm_runtime_info | inspect DreamDaemon launch configuration |
 | dm_runtime_start | launch one explicitly authorized managed runtime |
 | dm_runtime_status | managed process status and CPU/memory |
@@ -151,6 +164,12 @@ dm_get_performance reports per-process working set, private bytes, peak working 
 Runtime execution is separately disabled by default. Set DM_MCP_ALLOW_RUNTIME=1 explicitly and, if necessary, DM_MCP_DREAMDAEMON to the local executable. dm_runtime_start accepts an existing workspace DMB (default: corresponding to selected DME), port 0 or 1024–65535, and security safe (default), ultrasafe or trusted. Trusted additionally requires DM_MCP_ALLOW_TRUSTED_RUNTIME=1. The fixed argument list requests loopback IP, invisible hosting and close-on-world-exit; no arbitrary commands, shell, or existing process attachment. This is not an OS sandbox or a verified firewall policy; run trusted local projects only. Process status does not establish world readiness or the actual bound port. The working directory is the DMB directory. Stop and restart forcibly terminate only the managed process tree, not a graceful world shutdown; persisted world data can be lost. A clean MCP shutdown attempts to stop the managed runtime; a forced host crash can leave child processes.
 
 Logs retain at most 4000 lines and 512000 characters, truncating individual lines at 2048 characters. Use nextAfter and expectedSession for pagination; droppedBeforeCursor signals lost history. Restart creates a new session and buffer. Captured streams may interleave and project file logs are not collected. dm_runtime_errors recognizes runtime error headers only, not complete stack traces or all errors. No automatic external server discovery, debugger or production service management.
+
+## Attach-only debug adapter
+
+Set DM_MCP_ALLOW_DEBUG=1 and DM_MCP_DEBUG_PORT to the operator-authorized local hook port (1024–65535). The host runs the pinned dm-langserver --debugger --dreamseeker-exe in the workspace; DM_MCP_DREAMSEEKER can configure the executable path required by the adapter CLI (not launched by MCP). The adapter selects Extools/Auxtools and DME independently through SpacemanDMM configuration/discovery; source and compiled artifact must match. Compatible native debugging hooks must already be configured and running on the debuggee. No hook injection or auto-installation, no debug launch (upstream launch uses trusted mode), no arbitrary remote endpoints, no evaluate or variable mutation. This is separate from managed DreamDaemon startup.
+
+Open, attach, observe initialized via status/events, set breakpoints, then configure (optional runtime exception break). Wait for stopped, read epoch and thread ID, then inspect stack/scopes/variables. Frame/variable references expire when epoch changes. Attach and new breakpoint placement are rejected if the workspace revision changed since opening; source and artifact identity still need operator verification. Resume/step requires the current stop epoch; pause does not. Close requests terminateDebuggee=false and disposes the owned adapter, never kills an external debuggee. Abrupt termination may leave the debuggee paused. Request timeouts discard the adapter session. Event history retains 256 summarized events; stdout output per event is bounded. Stack and variables are host-paged after the upstream result (which may ignore DAP pagination); messages over 8 MiB fail explicitly. Attach success alone is not proof of hook readiness. Tests include real upstream initialize and a simulated DAP transport workflow, not a native hook integration test.
 
 ## Native semantic graph
 

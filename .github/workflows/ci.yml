@@ -50,6 +50,8 @@ jobs:
           if ($LASTEXITCODE) { throw 'Semantic smoke test failed' }
           python tests/runtime.py (Join-Path $PWD 'dist/app/${{ matrix.exe }}')
           if ($LASTEXITCODE) { throw 'Runtime smoke test failed' }
+          python tests/debug.py (Join-Path $PWD 'dist/app/${{ matrix.exe }}')
+          if ($LASTEXITCODE) { throw 'DAP smoke test failed' }
       - name: Package
         shell: pwsh
         run: |

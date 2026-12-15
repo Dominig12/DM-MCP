@@ -6,8 +6,10 @@ public sealed class Workspace : IDisposable
 {
     internal WorkspaceOptions Options { get; } = WorkspaceOptions.Load();
     public string Root => Options.Root;
+    internal long CurrentRevision => Interlocked.Read(ref revision);
     private readonly OperationMetrics metrics = new();
     internal RuntimeManager Runtime { get; }
+    internal DebugManager Debugger { get; }
     private long watcherEvents;
     private long watcherErrors;
     private long manualInvalidations;
@@ -39,6 +41,7 @@ public sealed class Workspace : IDisposable
     public Workspace()
     {
         Runtime = new RuntimeManager(this);
+        Debugger = new DebugManager(this);
         watcher = new FileSystemWatcher(Root) {
             IncludeSubdirectories = true,
             NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite | NotifyFilters.Size,
@@ -127,6 +130,7 @@ public sealed class Workspace : IDisposable
     public void Dispose()
     {
         watcher.Dispose();
+        Debugger.Dispose();
         Runtime.Dispose();
         DropWorker();
         DropGraph();
