@@ -99,7 +99,7 @@ pub(super) fn query(ctx:&dm::Context,tree:&ObjectTree,q:&Value,offset:usize,limi
     match q["method"].as_str().unwrap_or(""){
         "var_context"=>{
             if name.is_empty(){return Err("Variable name required".into());}
-            let defs:Vec<_>=types.iter().filter_map(|&t|t.vars.get(name).map(|v|(t,v))).collect();
+            let defs:Vec<_>=types.iter().filter_map(|&t|t.get().vars.get(name).map(|v|(t,v))).collect();
             let &(effective_owner,effective)=defs.first().ok_or("Unknown variable on requested type")?;
             let decl=defs.iter().find_map(|&(t,v)|v.declaration.as_ref().map(|d|json!({
                 "owner":owner(t),"location":loc(ctx,d.location),
@@ -121,14 +121,14 @@ pub(super) fn query(ctx:&dm::Context,tree:&ObjectTree,q:&Value,offset:usize,limi
         }
         "var_list"=>{
             let mut members=BTreeMap::new();
-            for &t in &types{for (name,v) in t.vars.iter(){
+            for &t in &types{for (name,v) in t.get().vars.iter(){
                 members.entry(name.as_str()).or_insert((t,v));
             }}
             let only_const=q["direct"].as_bool().unwrap_or(false);
             let filter=name.to_lowercase();
             let matches:Vec<_>=members.into_iter().filter(|(name,_)|name.to_lowercase().contains(&filter))
                 .filter_map(|(name,(t,v))|{
-                    let d=types.iter().find_map(|ty|ty.vars.get(name).and_then(|v|v.declaration.as_ref()));
+                    let d=types.iter().find_map(|ty|ty.get().vars.get(name).and_then(|v|v.declaration.as_ref()));
                     if only_const&&!d.is_some_and(|d|d.var_type.flags.is_const()){None}else{Some((name,t,v,d))}
                 }).collect();
             let total=matches.len();
