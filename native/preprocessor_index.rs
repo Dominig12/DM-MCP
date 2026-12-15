@@ -88,6 +88,16 @@ impl PreprocessorIndex {
         result.includes.sort_by(|a,b|(a.location,&a.target).cmp(&(b.location,&b.target)));
         result
     }
+    pub(super) fn references_to_macro(&self,ctx:&dm::Context,target:&Value,offset:usize,limit:usize)->Value{
+        let name=target["name"].as_str().unwrap_or("");
+        let definition=&target["location"];
+        let uses=self.uses.get(name).map(Vec::as_slice).unwrap_or(&[]);
+        // Historical definition identity, not merely same macro spelling.
+        let matches:Vec<_>=uses.iter().filter(|u|!definition.is_null()&&loc(ctx,u.definition)==*definition).collect();
+        bounded_page(matches.iter().copied(),matches.len(),offset,limit,|u|json!({
+            "location":loc(ctx,u.location),"definition":loc(ctx,u.definition),"kind":"macro_use","resolution":"preprocessor_definition"
+        }))
+    }
     pub(super) fn visit_macro_symbols(&self,mut visit:impl FnMut(&str,dm::Location)){
         for (name,defs) in &self.macros{for d in defs{visit(name,d.location);}}
     }

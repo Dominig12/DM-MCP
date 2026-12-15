@@ -174,30 +174,41 @@ public sealed class DmTools(Workspace workspace)
         return workspace.Semantic(method, new { textDocument = new { uri = new Uri(full).AbsoluteUri }, position = new { line = line - 1, character = column - 1 }, context = new { includeDeclaration = true } }, full, offset, limit, token);
     }
 
+    private Task<string> NativePosition(string method,string file,int line,int column,int offset,int limit,CancellationToken token,long? expectedRevision=null)
+    {
+        if(line<1||column<1||column>ushort.MaxValue)throw new ArgumentException("Expected one-based DM source coordinates.");
+        return workspace.Graph(method,workspace.FileInRoot(file,".dm"),JsonSerializer.Serialize(new {line,column}),false,offset,limit,token,expectedRevision:expectedRevision);
+    }
+
     [McpServerTool(Name = "dm_get_definition"), Description("Find static definition candidates at a source position. Native mode uses one-based DM lexer coordinates; LSP mode uses one-based UTF-16 coordinates. Dynamic and unsupported constructs may be unresolved.")]
     public Task<string> Definition(string file, int line, int column, CancellationToken cancellationToken = default)
     {
         if(workspace.Options.NavigationBackend!="native")
             return Position("textDocument/definition",file,line,column,0,30,cancellationToken);
-        if(line<1||column<1||column>ushort.MaxValue)throw new ArgumentException("Expected one-based DM source coordinates.");
-        return workspace.Graph("native_definition",workspace.FileInRoot(file,".dm"),JsonSerializer.Serialize(new {line,column}),false,0,30,cancellationToken);
+        return NativePosition("native_definition",file,line,column,0,30,cancellationToken);
     }
 
     [McpServerTool(Name = "dm_prepare_rename"), Description("Read-only reference-based rename preview at a source identifier. Shows exact-token candidate replacements, approximate locations for manual review, file SHA-256, revision and global name collision hints. Never applies edits or claims complete/safe rename. ASCII identifiers and source lines only.")]
     public Task<string> PrepareRename(string file, int line, int column, string newName, int offset = 0, int limit = 30, long? expectedRevision = null, CancellationToken cancellationToken = default)
         => workspace.PrepareRename(file, line, column, newName, offset, limit, expectedRevision, cancellationToken);
 
-    [McpServerTool(Name = "dm_find_references"), Description("Find statically resolvable references at a source position; dynamic calls may be missing. One-based line and UTF-16 column.")]
-    public Task<string> References(string file, int line, int column, int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
-        => Position("textDocument/references", file, line, column, offset, limit, cancellationToken);
+    [McpServerTool(Name = "dm_find_references"), Description("Native: find call sites for selected procedure or uses of exact macro definition; other symbol kinds explicitly unsupported. Virtual candidates separate; not complete references. One-based DM lexer coordinates. LSP comparison mode uses UTF-16.")]
+    public Task<string> References(string file, int line, int column, int offset = 0, int limit = 30, long? expectedRevision=null, CancellationToken cancellationToken = default)
+        => workspace.Options.NavigationBackend=="native"
+            ? NativePosition("native_references",file,line,column,offset,limit,cancellationToken,expectedRevision)
+            : Position("textDocument/references", file, line, column, offset, limit, cancellationToken);
 
-    [McpServerTool(Name = "dm_hover"), Description("Get symbol type and documentation at a one-based source line and UTF-16 column.")]
+    [McpServerTool(Name = "dm_hover"), Description("Get structured symbol type, signature and bounded documentation at one-based DM lexer coordinates (UTF-16 in LSP comparison mode).")]
     public Task<string> Hover(string file, int line, int column, CancellationToken cancellationToken = default)
-        => Position("textDocument/hover", file, line, column, 0, 30, cancellationToken);
+        => workspace.Options.NavigationBackend=="native"
+            ? NativePosition("native_hover",file,line,column,0,30,cancellationToken)
+            : Position("textDocument/hover", file, line, column, 0, 30, cancellationToken);
 
-    [McpServerTool(Name = "dm_find_implementations"), Description("Find implementations at a one-based source line and UTF-16 column.")]
-    public Task<string> Implementations(string file, int line, int column, int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
-        => Position("textDocument/implementation", file, line, column, offset, limit, cancellationToken);
+    [McpServerTool(Name = "dm_find_implementations"), Description("Find static dispatch candidates or semantic descendant types at a one-based DM lexer position. Native results do not prove runtime targets; LSP comparison mode uses UTF-16.")]
+    public Task<string> Implementations(string file, int line, int column, int offset = 0, int limit = 30, long? expectedRevision=null, CancellationToken cancellationToken = default)
+        => workspace.Options.NavigationBackend=="native"
+            ? NativePosition("native_implementations",file,line,column,offset,limit,cancellationToken,expectedRevision)
+            : Position("textDocument/implementation", file, line, column, offset, limit, cancellationToken);
 
     [McpServerTool(Name = "dm_read_source"), Description("Read a bounded line range of a .dm file relative to the workspace root. Lines are one-based.")]
     public string Read(string file, int startLine = 1, int count = 80)

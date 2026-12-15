@@ -68,10 +68,65 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse
         return constant_values::evaluate(q["name"].as_str().unwrap_or(""));
     }
     if fatal {return Err("Fatal parse: inspect dm_get_diagnostics before semantic queries".into());}
-    if matches!(method,"native_document"|"native_definition"){
+    if matches!(method,"native_document"|"native_definition"|"native_hover"|"native_implementations"|"native_references"){
         let offset=q["offset"].as_u64().unwrap_or(0).min(u32::MAX as u64) as usize;
         let limit=q["limit"].as_u64().unwrap_or(30).clamp(1,100) as usize;
         let mut result=positions.query(ctx,tree,history.ok_or("No preprocessor history")?,q,offset,limit)?;
+        if matches!(method,"native_implementations"|"native_references"){
+            let target=result["items"].as_array().and_then(|a|a.first()).cloned();
+            let mut answer=json!({"status":result["status"],"symbol":target,"total":0,"offset":0,"items":[],
+                "nextOffset":null,"annotationDiagnostics":result["annotationDiagnostics"],"complete":false});
+            if let Some(target)=target{
+                let kind=target["kind"].as_str().unwrap_or("");
+                let path=target["owner"].as_str().unwrap_or("/");
+                let name=target["name"].as_str().unwrap_or("");
+                if method=="native_references"&&kind=="proc"{
+                    let data=call_analysis::query(ctx,tree,&json!({"method":"callers","path":path,"name":name,
+                        "definitionIndex":target["definitionIndex"],"includeVirtual":true,"direct":false}),offset,limit,reverse)?;
+                    answer=data["calls"].clone();
+                    answer["status"]=json!("call_sites");
+                    answer["symbol"]=target;
+                    answer["virtualCalls"]=data["virtualCalls"].clone();
+                    answer["index"]=data["index"].clone();
+                    answer["complete"]=json!(false);
+                    answer["coverage"]=json!("Calls to the selected procedure definition, with additional possible virtual callers in a separate page. Not all symbol references; dynamic calls, callbacks and path-valued references are excluded.");
+                }else if method=="native_references"&&kind=="macro"{
+                    answer=pp.references_to_macro(ctx,&target,offset,limit);
+                    answer["status"]=json!("macro_uses");answer["symbol"]=target;
+                    answer["complete"]=json!(false);
+                    answer["coverage"]=json!("Active preprocessor use sites for the same historical macro definition. Inactive branches and nested macro expansions are excluded.");
+                }else if method=="native_implementations"&&kind=="proc"{
+                    if target["resolution"]=="parent_definition"{
+                        let items=if offset==0{vec![target.clone()]}else{Vec::new()};
+                        answer=json!({"status":"explicit_parent","symbol":target,"total":1,"offset":offset.min(1),
+                            "items":items,"nextOffset":null,"complete":false,
+                            "coverage":"Explicit parent call target only."});
+                    }else{
+                        let receiver=target["receiverType"].as_str().unwrap_or(path);
+                        let data=call_analysis::query(ctx,tree,&json!({"method":"dispatch_targets","path":receiver,"name":name}),offset,limit,reverse)?;
+                        answer=data["targets"].clone();answer["symbol"]=target;
+                        answer["status"]=json!("dispatch_candidates");answer["complete"]=json!(false);
+                        answer["coverage"]=data["coverage"].clone();
+                    }
+                }else if method=="native_implementations"&&kind=="type"{
+                    let mut matches=BTreeMap::new();
+                    for t in tree.iter_types(){
+                        if t.is_root()||t.path==path{continue;}
+                        if chain(t)?.iter().skip(1).any(|p|p.path==path){
+                            matches.insert(t.path.clone(),json!({"path":t.path,"location":loc(ctx,t.location)}));
+                        }
+                    }
+                    answer=page(matches.into_values().collect(),offset,limit);
+                    answer["symbol"]=target;answer["status"]=json!("descendant_types");answer["complete"]=json!(false);
+                    answer["coverage"]=json!("Actual semantic inheritance descendants, not lexical path prefix.");
+                }else{
+                    answer["status"]=json!("unsupported_symbol_kind");
+                    answer["coverage"]=json!("Native project-wide references currently support procedure call sites and macro uses; implementation lookup supports procedures and types. Other symbol kinds are not indexed.");
+                }
+            }
+            answer["annotationDiagnostics"]=result["annotationDiagnostics"].clone();
+            result=answer;
+        }
         result["backend"]=json!("native");
         result["locationFormat"]=json!("dm-one-based-point");
         result["parseErrors"]=json!(errors);

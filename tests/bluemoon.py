@@ -57,6 +57,10 @@ try:
         context=call(42,"dm_get_type_context",dict(path="/datum/controller/subsystem",limit=10))
         assert context["ancestry"][0]["path"]=="/datum/controller/subsystem",context
         assert call(43,"dm_get_type",dict(path="/datum/controller/subsystem",limit=10))==tree
+        source_file=tree["location"]["file"]
+        doc=call(46,"dm_document_symbols",dict(file=source_file,limit=10))
+        assert doc["backend"]=="native" and doc["total"]>0,doc
+        print("BlueMoon native document annotations:",doc["annotationCount"],"symbols:",doc["total"],flush=True)
         status=call(44,"dm_index_status",{})
         assert status["graphStarts"]==1 and status["workerStarts"]==0 and status["graphCacheHits"]>=1,status
         perf=call(45,"dm_get_performance",{})

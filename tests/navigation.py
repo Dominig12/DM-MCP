@@ -4,7 +4,7 @@ exe=str(Path(sys.argv[1]).resolve())
 with tempfile.TemporaryDirectory() as temp:
     root=Path(temp)
     (root/"probe.dme").write_text('#include "probe.dm"\n',encoding="utf-8")
-    (root/"probe.dm").write_text('#define PROBE_MACRO 42\n/datum/probe\n    var/probe_value = PROBE_MACRO\n    proc/probe_run()\n        return probe_value\n/datum/probe/child_a\n    var/child_a_value = 1\n/datum/probe/child_b\n    var/child_b_value = 2\n',encoding="utf-8")
+    (root/"probe.dm").write_text('#define PROBE_MACRO 42\n/datum/probe\n    var/probe_value = PROBE_MACRO\n    proc/probe_run()\n        return probe_value\n/datum/probe/child_a\n    var/child_a_value = 1\n/datum/probe/child_b\n    var/child_b_value = 2\n/datum/probe/child_a/probe_run()\n    return ..()\n/datum/probe/proc/invoke_probe()\n    return src.probe_run()\n#undef PROBE_MACRO\n#define PROBE_MACRO 99\n/datum/probe/child_b/child_b_value = PROBE_MACRO\n',encoding="utf-8")
     env=dict(os.environ,DM_MCP_ROOT=str(root),DM_MCP_TOOL_GROUPS="all")
     for key in ("DM_MCP_CONFIG","DM_MCP_DME","DM_MCP_NAVIGATION_BACKEND","DM_MCP_SEMANTIC_RESIDENCY"):env.pop(key,None)
     p=subprocess.Popen([exe],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,encoding="utf-8",env=env)
@@ -63,8 +63,36 @@ with tempfile.TemporaryDirectory() as temp:
         assert macro["items"][0]["kind"]=="macro" and macro["items"][0]["location"]["line"]==1,macro
         native_status=call("dm_index_status")
         assert native_status["graphStarts"]==1 and native_status["workerStarts"]==0,native_status
-        # A remaining LSP-only request still exercises residency switching.
-        call("dm_hover",file="probe.dm",line=5,column=17)
+        hover=call("dm_hover",file="probe.dm",line=5,column=17)
+        assert hover["backend"]=="native" and hover["items"][0]["kind"]=="var",hover
+        assert "declaredType" in hover["items"][0],hover
+        source=(root/"probe.dm").read_text(encoding="utf-8").splitlines()
+        line=next(i for i,v in enumerate(source,1) if "return src.probe_run()" in v)
+        column=source[line-1].index("probe_run")+2
+        proc_hover=call("dm_hover",file="probe.dm",line=line,column=column)
+        assert proc_hover["items"][0]["name"]=="probe_run" and "parameters" in proc_hover["items"][0],proc_hover
+        implementations=call("dm_find_implementations",file="probe.dm",line=line,column=column)
+        assert implementations["status"]=="dispatch_candidates" and implementations["total"]>=2,implementations
+        assert any(v["target"]["owner"]=="/datum/probe/child_a" for v in implementations["items"]),implementations
+        references=call("dm_find_references",file="probe.dm",line=line,column=column)
+        assert references["status"]=="call_sites" and references["total"]>=1 and not references["complete"],references
+        macro_refs=call("dm_find_references",file="probe.dm",line=3,column=24)
+        assert macro_refs["status"]=="macro_uses" and macro_refs["total"]==1,macro_refs
+        second_macro_line=next(i for i,v in enumerate(source,1) if "child_b_value = PROBE_MACRO" in v)
+        second_macro_col=source[second_macro_line-1].index("PROBE_MACRO")+2
+        second_macro=call("dm_find_references",file="probe.dm",line=second_macro_line,column=second_macro_col)
+        assert second_macro["status"]=="macro_uses" and second_macro["total"]==1,second_macro
+        assert macro_refs["symbol"]["location"]!=second_macro["symbol"]["location"],second_macro
+        parent_line=next(i for i,v in enumerate(source,1) if "return ..()" in v)
+        parent_col=source[parent_line-1].index("..")+1
+        parent_target=call("dm_find_implementations",file="probe.dm",line=parent_line,column=parent_col)
+        assert parent_target["status"]=="explicit_parent" and parent_target["total"]==1,parent_target
+        unsupported=call("dm_find_references",file="probe.dm",line=5,column=17)
+        assert unsupported["status"]=="unsupported_symbol_kind" and not unsupported["complete"],unsupported
+        native_status=call("dm_index_status")
+        assert native_status["graphStarts"]==1 and native_status["workerStarts"]==0,native_status
+        # Remaining LSP-only rename preview exercises residency switching.
+        call("dm_prepare_rename",file="probe.dm",line=5,column=17,newName="probe_value_new")
         switched=call("dm_get_performance")
         assert switched["processes"]["semanticWorker"] is None and switched["processes"]["languageServer"] is not None,switched
         context=call("dm_get_type_context",path="/datum/probe")

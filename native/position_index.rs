@@ -50,6 +50,42 @@ fn var_value(ctx:&dm::Context,ty:TypeRef,name:&str,l:dm::Location,reason:&str)->
 fn type_value(ctx:&dm::Context,ty:TypeRef)->Value{
     json!({"kind":"type","name":ty.name(),"owner":owner(ty),"location":source_location(ctx,ty.location),"resolution":"absolute_type"})
 }
+fn bounded(s:&str,limit:usize)->String{s.chars().take(limit).collect()}
+fn enrich_hover(tree:&ObjectTree,v:&mut Value){
+    let kind=v["kind"].as_str().unwrap_or("").to_owned();
+    let name=v["name"].as_str().unwrap_or("").to_owned();
+    let Some(path)=v["owner"].as_str() else{return;};
+    let Some(ty)=tree.find(if path=="/"{""}else{path}) else{return;};
+    match kind.as_str(){
+        "type"=>{v["documentation"]=json!(bounded(&ty.docs.text(),8000));v["parentType"]=json!(ty.parent_type_without_root().map(owner));}
+        "var"=>{
+            if let Some(decl)=ty.get_var_declaration(&name){
+                v["declaredType"]=json!(decl.var_type.type_path.iter().map(|n|n.to_string()).collect::<Vec<_>>());
+                v["flags"]=json!(format!("{:?}",decl.var_type.flags));
+            }
+            if let Some(var)=ty.get().vars.get(name.as_str()){
+                v["documentation"]=json!(bounded(&var.value.docs.text(),8000));
+            }
+        }
+        "proc"=>{
+            let index=v["definitionIndex"].as_u64().unwrap_or(0);
+            if let Some(proc)=ty.iter_self_procs().find(|p|p.name()==name.as_str()&&p.index() as u64==index){
+                v["documentation"]=json!(bounded(&proc.get().docs.text(),8000));
+                v["parameters"]=json!(proc.get().parameters.iter().take(64).map(|p|json!({
+                    "name":p.name.to_string(),"signature":bounded(&p.to_string(),256),
+                    "declaredType":p.var_type.type_path.iter().map(|n|n.to_string()).collect::<Vec<_>>()
+                })).collect::<Vec<_>>());
+                v["parameterCount"]=json!(proc.get().parameters.len());
+                if let Some(d)=proc.get_declaration(){
+                    v["returnType"]=json!(bounded(&format!("{:?}",d.return_type),2048));
+                    v["flags"]=json!(format!("{:?}",d.flags));
+                    v["declarationKind"]=json!(d.kind.name());
+                }
+            }
+        }
+        _=>{}
+    }
+}
 impl PositionIndex{
     fn load<'a>(&'a mut self,ctx:&dm::Context,history:&DefineHistory,path:&str)->Result<&'a FileAnnotations,String>{
         let requested=Path::new(path).canonicalize().map_err(|e|e.to_string())?;
@@ -127,7 +163,7 @@ impl PositionIndex{
         let mut at:Vec<_>=f.annotations.get_location(location).filter(|(s,_)|s.start.file==f.file&&s.end.file==f.file&&s.start<=location&&location<=s.end).collect();
         // Prefer innermost scope; the parser's interval order is not a
         // guarantee of lexical shadowing.
-        at.sort_by_key(|(span,_)|(std::cmp::Reverse(span.start),span.end));
+        at.sort_by_key(|(span,a)|(!matches!(a,Annotation::MacroUse{..}),std::cmp::Reverse(span.start),span.end));
         let current=at.iter().find_map(|(_,a)|match a{
             Annotation::ProcBody(p,_)|Annotation::ProcHeader(p,_)=>proc_owner(tree,p),_=>None
         });
@@ -140,19 +176,21 @@ impl PositionIndex{
             .find(|p|p.get().body_range.as_ref().is_some_and(|range|range.start.file==f.file&&range.start<=location&&location<=range.end)));
         let mut target=None;
         let mut recognized=false;
+        let hover=q["method"]=="native_hover";
         for (_,a) in &at{
             match a{
-                Annotation::MacroUse{name,definition_location,..}=>{
+                Annotation::MacroUse{name,definition_location,docs}=>{
                     target=Some(json!({"kind":"macro","name":name,"location":source_location(ctx,*definition_location),"resolution":"preprocessor_definition"}));
+                    if hover {if let (Some(v),Some(d))=(target.as_mut(),docs.as_ref()){v["documentation"]=json!(bounded(&d.text(),8000));}}
                     recognized=true;break;
                 }
                 Annotation::UnscopedVar(name)=>{
                     recognized=true;
                     let name=name.as_str();
-                    if let Some((span,_))=at.iter().find(|(_,a)|matches!(a,Annotation::LocalVarScope(_,n) if n.as_str()==name)){
-                        target=Some(json!({"kind":"local","name":name,"location":loc(ctx,span.start),"resolution":"lexical_scope"}));
+                    if let Some((span,Annotation::LocalVarScope(v,_)))=at.iter().find(|(_,a)|matches!(a,Annotation::LocalVarScope(_,n) if n.as_str()==name)){
+                        target=Some(json!({"kind":"local","name":name,"location":loc(ctx,span.start),"resolution":"lexical_scope","declaredType":v.type_path.iter().map(|n|n.to_string()).collect::<Vec<_>>()}));
                     }else if let Some(param)=active_proc.and_then(|p|p.get().parameters.iter().find(|p|p.name.as_str()==name)){
-                        target=Some(json!({"kind":"parameter","name":name,"location":loc(ctx,param.location),"resolution":"parameter"}));
+                        target=Some(json!({"kind":"parameter","name":name,"location":loc(ctx,param.location),"resolution":"parameter","declaredType":param.var_type.type_path.iter().map(|n|n.to_string()).collect::<Vec<_>>()}));
                     }else if current.is_none()||active_proc.is_some(){
                         target=resolve_var(ty,name).map(|(t,l)|var_value(ctx,t,name,l,"static_candidate"));
                     }
@@ -160,7 +198,7 @@ impl PositionIndex{
                 }
                 Annotation::UnscopedCall(name)=>{
                     recognized=true;
-                    target=ty.get_proc(name.as_str()).map(|p|proc_value(ctx,p,"static_candidate"));break;
+                    target=ty.get_proc(name.as_str()).map(|p|{let mut v=proc_value(ctx,p,"static_candidate");v["receiverType"]=json!(owner(ty));v});break;
                 }
                 Annotation::ScopedCall(priors,name)|Annotation::ScopedVar(priors,name)=>{
                     recognized=true;
@@ -171,18 +209,18 @@ impl PositionIndex{
                         "src"=>Some(ty),"global"=>Some(tree.root()),"usr"=>tree.find("/mob"),
                         first=>{
                             if let Some((_,Annotation::LocalVarScope(v,_)))=at.iter().find(|(_,a)|matches!(a,Annotation::LocalVarScope(_,n) if n.as_str()==first)){
-                                if v.type_path.is_empty(){None}else{type_for(tree,&v.type_path)}
+                                if v.type_path.is_empty(){None}else{tree.type_by_path(v.type_path.iter())}
                             }else if let Some(p)=active_proc.and_then(|p|p.get().parameters.iter().find(|p|p.name.as_str()==first)){
-                                if p.var_type.type_path.is_empty(){None}else{type_for(tree,&p.var_type.type_path)}
+                                if p.var_type.type_path.is_empty(){None}else{tree.type_by_path(p.var_type.type_path.iter())}
                             }else if current.is_none()||active_proc.is_some(){
                                 ty.get_var_declaration(first).and_then(|v|{
                                     let v=v.get();
-                                    if v.var_type.type_path.is_empty(){None}else{type_for(tree,&v.var_type.type_path)}
+                                    if v.var_type.type_path.is_empty(){None}else{tree.type_by_path(v.var_type.type_path.iter())}
                                 })
                             }else{None}
                         }
                     }};
-                    target=receiver.and_then(|r|if is_call{r.get_proc(name.as_str()).map(|p|proc_value(ctx,p,"static_candidate"))}
+                    target=receiver.and_then(|r|if is_call{r.get_proc(name.as_str()).map(|p|{let mut v=proc_value(ctx,p,"static_candidate");v["receiverType"]=json!(owner(r));v})}
                         else{resolve_var(r,name.as_str()).map(|(t,l)|var_value(ctx,t,name.as_str(),l,"static_candidate"))});
                     break;
                 }
@@ -199,6 +237,7 @@ impl PositionIndex{
                 _=>{}
             }
         }
+        if hover {if let Some(v)=target.as_mut(){enrich_hover(tree,v);}}
         let status=if target.is_some(){"resolved_candidate"}else if recognized{"unresolved"}else{"unsupported_position"};
         Ok(json!({"file":path,"line":line,"column":column,"status":status,"total":target.is_some() as usize,
             "items":target.into_iter().collect::<Vec<_>>(),"annotationDiagnostics":f.errors,
