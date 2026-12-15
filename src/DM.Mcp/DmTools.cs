@@ -45,13 +45,17 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> Callees(string path, string name, int? definitionIndex = null, int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
         => workspace.Graph("callees", path, name, false, offset, limit, cancellationToken, definitionIndex);
 
-    [McpServerTool(Name = "dm_get_callers"), Description("Find AST call sites targeting a specific effective procedure/definition. Optional unresolved same-name candidates are not confirmed callers. Scans the existing AST; paginated.")]
+    [McpServerTool(Name = "dm_get_callers"), Description("Find AST call sites targeting a specific effective procedure/definition. Optional unresolved same-name candidates are not confirmed callers. Uses a lazy per-revision reverse call index; paginated.")]
     public Task<string> Callers(string path, string name, int? definitionIndex = null, bool includeUnresolved = false, int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
         => workspace.Graph("callers", path, name, includeUnresolved, offset, limit, cancellationToken, definitionIndex);
 
     [McpServerTool(Name = "dm_get_call_graph"), Description("Bounded outgoing AST graph. Follows exact and static candidate edges, leaves dynamic targets unresolved, handles recursion. Depth 1-5, maxNodes 1-50, at most 200 call sites.")]
     public Task<string> CallGraph(string path, string name, int? definitionIndex = null, int depth = 2, int maxNodes = 30, CancellationToken cancellationToken = default)
         => workspace.Graph("callgraph", path, name, false, 0, maxNodes, cancellationToken, definitionIndex, depth);
+
+    [McpServerTool(Name = "dm_get_change_impact"), Description("Reverse breadth-first traversal of potential callers of a procedure definition, including transitive dependents. Exact and static-candidate witnesses are distinguished; unresolved name matches are counted but not followed. Depth 1-5, maxAffected 1-50.")]
+    public Task<string> ChangeImpact(string path, string name, int? definitionIndex = null, int depth = 2, int maxAffected = 30, bool includeStaticCandidates = true, CancellationToken cancellationToken = default)
+        => workspace.Graph("impact", path, name, includeStaticCandidates, 0, maxAffected, cancellationToken, definitionIndex, depth);
 
     [McpServerTool(Name = "dm_find_subtypes"), Description("Find actual semantic descendants (including parent_type reparenting), not lexical path prefixes. Set direct=true for immediate children.")]
     public Task<string> Subtypes(string path, bool direct = false, int offset = 0, int limit = 30, CancellationToken cancellationToken = default)

@@ -4,7 +4,7 @@ use dreammaker as dm;
 use dm::ast::{Block, Case, Expression, Follow, Statement, Term};
 use dm::objtree::{ObjectTree, ProcRef};
 use serde_json::{Value,json};
-use std::collections::{BTreeSet,VecDeque};
+use std::collections::{BTreeMap,BTreeSet,VecDeque};
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 struct Key { owner: String, name: String, index: usize }
@@ -127,7 +127,123 @@ fn sites<'a>(tree:&'a ObjectTree,p:ProcRef<'a>)->Vec<Site>{
 fn find<'a>(tree:&'a ObjectTree,key:&Key)->Option<ProcRef<'a>>{
     tree.find(&key.owner)?.iter_self_procs().find(|p|p.name()==key.name && p.index()==key.index)
 }
-pub(super) fn query(ctx:&dm::Context,tree:&ObjectTree,q:&Value,offset:usize,limit:usize)->Result<Value,String>{
+
+#[derive(Clone, Copy)]
+struct Incoming {
+    source: usize,
+    location: dm::Location,
+    kind: &'static str,
+    resolution: &'static str,
+}
+
+const MAX_INDEX_SITES: usize = 2_000_000;
+const MAX_INDEX_PROCS: usize = 500_000;
+#[derive(Default)]
+pub(super) struct ReverseIndex {
+    sources: Vec<Key>,
+    resolved: BTreeMap<Key, Vec<Incoming>>,
+    unresolved: BTreeMap<String, Vec<Incoming>>,
+    scanned: usize,
+    site_count: usize,
+    builds: u64,
+    hits: u64,
+    ready: bool,
+}
+impl ReverseIndex {
+    fn ensure(&mut self, tree:&ObjectTree)->Result<(),String> {
+        if self.ready {self.hits+=1;return Ok(());}
+        // Publish only a complete index. A capacity failure must not look like
+        // a project with no references.
+        let mut next=Self::default();
+        for t in tree.iter_types(){for p in t.iter_self_procs(){
+            next.scanned+=1;
+            if next.scanned>MAX_INDEX_PROCS {return Err("Reverse call index procedure capacity exceeded".into());}
+            let calls=sites(tree,p);
+            if calls.is_empty(){continue;}
+            let source=next.sources.len();
+            next.sources.push(Key::of(p));
+            for s in calls {
+                next.site_count+=1;
+                if next.site_count>MAX_INDEX_SITES{return Err("Reverse call index site capacity exceeded".into());}
+                let incoming=Incoming{source,location:s.location,kind:s.kind,resolution:s.resolution};
+                if let Some(target)=s.target {next.resolved.entry(target).or_default().push(incoming);}
+                else {next.unresolved.entry(s.name).or_default().push(incoming);}
+            }
+        }}
+        next.ready=true;
+        next.builds=self.builds+1;
+        *self=next;
+        Ok(())
+    }
+    fn stats(&self)->Value {
+        json!({"ready":self.ready,"builds":self.builds,"hits":self.hits,"scannedProcedures":self.scanned,
+            "callSites":self.site_count,"resolvedTargets":self.resolved.len(),"unresolvedNames":self.unresolved.len(),
+            "maxSites":MAX_INDEX_SITES,"maxProcedures":MAX_INDEX_PROCS})
+    }
+    fn resolved(&self,key:&Key)->&[Incoming] {
+        self.resolved.get(key).map(Vec::as_slice).unwrap_or(&[])
+    }
+    fn unresolved(&self,name:&str)->&[Incoming] {
+        self.unresolved.get(name).map(Vec::as_slice).unwrap_or(&[])
+    }
+    fn incoming_value(&self,ctx:&dm::Context,site:&Incoming,name:&str,target:Option<&Key>)->Value {
+        json!({"source":self.sources[site.source].value(),"location":loc(ctx,site.location),"name":name,
+            "kind":site.kind,"resolution":site.resolution,"target":target.map(Key::value)})
+    }
+    fn callers(&self,ctx:&dm::Context,key:&Key,include_unresolved:bool,offset:usize,limit:usize)->Value {
+        let resolved=self.resolved(key);
+        let unresolved=if include_unresolved{self.unresolved(&key.name)}else{&[]};
+        let total=resolved.len()+unresolved.len();
+        let start=offset.min(total);
+        let mut bytes=0;
+        let items:Vec<_>=resolved.iter().map(|s|(s,Some(key))).chain(unresolved.iter().map(|s|(s,None)))
+            .skip(start).take(limit)
+            .map(|(s,target)|self.incoming_value(ctx,s,&key.name,target))
+            .take_while(|v|{bytes+=v.to_string().len();bytes<=100_000}).collect();
+        let end=start+items.len();
+        json!({"total":total,"offset":start,"nextOffset":if end<total && end>start{Some(end)}else{None},
+            "oversizedItem":end==start && start<total,"items":items})
+    }
+    fn impact(&self,ctx:&dm::Context,key:&Key,depth:usize,max_nodes:usize,include_static:bool)->Value {
+        // BFS on reversed edges. Each node describes one shortest witness,
+        // not every possible runtime dependency path.
+        let mut queue=VecDeque::from([(key.clone(),0usize,true)]);
+        let mut seen=BTreeSet::from([key.clone()]);
+        let mut affected=Vec::new();
+        let mut truncated=false;
+        let mut examined=0usize;
+        let mut depth_boundary=false;
+        'walk: while let Some((target,d,exact_path))=queue.pop_front(){
+            if d>=depth {
+                if self.resolved(&target).iter().any(|s|(include_static||s.resolution=="exact")&&!seen.contains(&self.sources[s.source])) {depth_boundary=true;}
+                continue;
+            }
+            for site in self.resolved(&target) {
+                examined+=1;
+                if examined>100_000 {truncated=true;break 'walk;}
+                if !include_static && site.resolution!="exact"{continue;}
+                let source=&self.sources[site.source];
+                if seen.contains(source){continue;}
+                if affected.len()>=max_nodes{truncated=true;break 'walk;}
+                seen.insert(source.clone());
+                let exact=exact_path && site.resolution=="exact";
+                affected.push(json!({"procedure":source.value(),"distance":d+1,
+                    "witnessResolution":if exact{"exact"}else{"static_candidate"},
+                    "via":self.incoming_value(ctx,site,&target.name,Some(&target))}));
+                queue.push_back((source.clone(),d+1,exact));
+            }
+        }
+        let direct=self.resolved(key);
+        json!({"affected":affected,"directExactSites":direct.iter().filter(|s|s.resolution=="exact").count(),
+            "directStaticCandidateSites":direct.iter().filter(|s|s.resolution=="static_candidate").count(),
+            "unresolvedSameNameSites":self.unresolved(&key.name).len(),
+            "depth":depth,"maxAffected":max_nodes,"includesStaticCandidates":include_static,
+            "examinedEdges":examined.min(100_000),"truncated":truncated,"depthBoundary":depth_boundary,
+            "interpretation":"Potential source-level dependents; one shortest witness per definition. Unresolved name matches are counted, never traversed."})
+    }
+}
+
+pub(super) fn query(ctx:&dm::Context,tree:&ObjectTree,q:&Value,offset:usize,limit:usize,reverse:&mut ReverseIndex)->Result<Value,String>{
     let path=q["path"].as_str().ok_or("Missing path")?;
     let name=q["name"].as_str().ok_or("Missing procedure name")?;
     let ty=tree.find(if path=="/"{""}else{path}).ok_or("Unknown type")?;
@@ -139,24 +255,18 @@ pub(super) fn query(ctx:&dm::Context,tree:&ObjectTree,q:&Value,offset:usize,limi
     let result=match q["method"].as_str().unwrap_or("") {
         "callees"=>json!({"procedure":key.value(),"coverage":coverage,"calls":page(sites(tree,proc).iter().map(|s|s.value(ctx,&key)).collect(),offset,limit)}),
         "callers"=>{
-            // Scan the existing parsed tree, not the filesystem. Only retain matching sites.
-            let mut matches=Vec::new();let mut scanned=0usize;let mut total=0usize;let mut bytes=0usize;let mut blocked=false;
+            reverse.ensure(tree)?;
             let include_unresolved=q["direct"].as_bool().unwrap_or(false);
-            for t in tree.iter_types(){for p in t.iter_self_procs(){
-                scanned+=1;
-                let source=Key::of(p);
-                for s in sites(tree,p){
-                    if s.target.as_ref()!=Some(&key) && !(include_unresolved && s.target.is_none() && s.name==name){continue;}
-                    total+=1;
-                    if total<=offset || matches.len()>=limit || blocked{continue;}
-                    let item=s.value(ctx,&source);bytes+=item.to_string().len();
-                    if bytes>100_000 {blocked=true;continue;}
-                    matches.push(item);
-                }
-            }}
-            let start=offset.min(total);let end=start+matches.len();
-            json!({"procedure":key.value(),"coverage":coverage,"scannedProcedures":scanned,"includesUnresolvedNameMatches":include_unresolved,
-                "calls":{"total":total,"offset":start,"nextOffset":if end<total && end>start{Some(end)}else{None},"oversizedItem":end==start && start<total,"items":matches}})
+            json!({"procedure":key.value(),"coverage":coverage,"scannedProcedures":reverse.scanned,
+                "includesUnresolvedNameMatches":include_unresolved,"index":reverse.stats(),
+                "calls":reverse.callers(ctx,&key,include_unresolved,offset,limit)})
+        }
+        "impact"=>{
+            reverse.ensure(tree)?;
+            let depth=q["depth"].as_u64().unwrap_or(2).clamp(1,5) as usize;
+            let include_static=q["direct"].as_bool().unwrap_or(false);
+            json!({"procedure":key.value(),"coverage":coverage,"index":reverse.stats(),
+                "impact":reverse.impact(ctx,&key,depth,limit.min(50),include_static)})
         }
         "callgraph"=>{
             let depth=q["depth"].as_u64().unwrap_or(2).clamp(1,5) as usize;

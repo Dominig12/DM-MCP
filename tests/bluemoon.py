@@ -63,6 +63,11 @@ try:
         assert proc["implementations"]["total"] > 0, proc
         calls = call(11, "dm_get_callees", dict(path="/datum/controller/subsystem", name="fire", limit=10))
         assert "calls" in calls and "coverage" in calls, calls
+        incoming = call(12, "dm_get_callers", dict(path="/datum/controller/subsystem", name="fire", limit=5))
+        assert incoming["index"]["ready"] and incoming["index"]["scannedProcedures"] > 1000, incoming["index"]
+        impact = call(13, "dm_get_change_impact", dict(path="/datum/controller/subsystem", name="fire", depth=2, maxAffected=10))
+        assert impact["index"]["builds"] == 1 and impact["index"]["hits"] >= 1, impact["index"]
+        print("BlueMoon reverse index:", impact["index"], flush=True)
         print("BlueMoon semantic queries passed:", status, flush=True)
 finally:
     p.stdin.close()

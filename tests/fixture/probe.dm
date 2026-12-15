@@ -33,3 +33,9 @@
     other.helper()
     call(src, "helper")()
     return .()
+
+/datum/dm_mcp_call_probe/proc/top_entry()
+    entry()
+
+/proc/dm_mcp_global_caller()
+    ::dm_mcp_global_helper()

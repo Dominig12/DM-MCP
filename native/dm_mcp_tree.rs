@@ -51,7 +51,7 @@ fn member(ctx: &dm::Context, ty: TypeRef<'_>, name: &str, proc_kind: bool) -> Op
             "location":loc(ctx,v.value.location)}))
     }
 }
-fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize) -> Result<Value,String> {
+fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse: &mut call_analysis::ReverseIndex) -> Result<Value,String> {
     let path=q["path"].as_str().ok_or("Missing path")?;
     if path.is_empty() || !path.starts_with('/') { return Err("Expected absolute DM type path".into()); }
     let ty=tree.find(if path=="/"{""}else{path}).ok_or_else(||format!("Unknown type {path}"))?;
@@ -59,7 +59,7 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize) -> Resu
     let offset=q["offset"].as_u64().unwrap_or(0).min(u32::MAX as u64) as usize;
     let limit=q["limit"].as_u64().unwrap_or(30).clamp(1,100) as usize;
     let mut result = match method {
-        "callees" | "callers" | "callgraph" => call_analysis::query(ctx,tree,q,offset,limit)?,
+        "callees" | "callers" | "callgraph" | "impact" => call_analysis::query(ctx,tree,q,offset,limit,reverse)?,
         "context" => {
             let ancestors=chain(ty)?;
             let ancestry:Vec<_>=ancestors.iter().map(|t|json!({
@@ -157,10 +157,11 @@ fn main() -> Result<(),Box<dyn std::error::Error>> {
     writeln!(out,"{}",json!({"ready":!fatal,"parseErrors":errors}))?;
     out.flush()?;
     if fatal {return Ok(());}
+    let mut reverse = call_analysis::ReverseIndex::default();
     for line in io::stdin().lock().lines() {
         let line=line?;
         let answer=match serde_json::from_str::<Value>(&line) {
-            Ok(q)=>match query(&ctx,&tree,&q,errors) {Ok(v)=>json!({"result":v}),Err(e)=>json!({"error":e})},
+            Ok(q)=>match query(&ctx,&tree,&q,errors,&mut reverse) {Ok(v)=>json!({"result":v}),Err(e)=>json!({"error":e})},
             Err(e)=>json!({"error":e.to_string()}),
         };
         writeln!(out,"{answer}")?;

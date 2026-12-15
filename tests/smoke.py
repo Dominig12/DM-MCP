@@ -102,8 +102,29 @@ try:
     assert callers["calls"]["total"] == 2, callers
     candidates = call(203, "dm_get_callers", dict(path="/datum/dm_mcp_call_probe", name="helper", includeUnresolved=True))
     assert candidates["calls"]["total"] == 3, candidates
+    assert callers["index"]["builds"] == candidates["index"]["builds"] == 1, candidates
+    assert candidates["index"]["hits"] == callers["index"]["hits"] + 1, candidates
+    assert callers["index"]["callSites"] > 0, callers
+    caller_page = call(205, "dm_get_callers", dict(path="/datum/dm_mcp_call_probe", name="helper", offset=1, limit=1))
+    assert caller_page["calls"]["items"] == callers["calls"]["items"][1:2], caller_page
+    impact = call(206, "dm_get_change_impact", dict(path="/datum/dm_mcp_call_probe", name="helper", depth=3))
+    affected = {v["procedure"]["name"]: v for v in impact["impact"]["affected"]}
+    assert affected["entry"]["distance"] == 1 and affected["top_entry"]["distance"] == 2, impact
+    assert affected["top_entry"]["witnessResolution"] == "static_candidate", impact
+    assert impact["impact"]["unresolvedSameNameSites"] == 1, impact
+    assert impact["index"]["builds"] == 1, impact
+    exact = call(207, "dm_get_change_impact", dict(path="/datum/dm_mcp_call_probe", name="helper", includeStaticCandidates=False))
+    assert not exact["impact"]["affected"], exact
+    global_impact = call(208, "dm_get_change_impact", dict(path="/", name="dm_mcp_global_helper", includeStaticCandidates=False))
+    assert any(v["procedure"]["name"] == "dm_mcp_global_caller" and v["witnessResolution"] == "exact" for v in global_impact["impact"]["affected"]), global_impact
+    bounded = call(209, "dm_get_change_impact", dict(path="/datum/dm_mcp_call_probe", name="helper", depth=3, maxAffected=1))
+    assert len(bounded["impact"]["affected"]) == 1 and bounded["impact"]["truncated"], bounded
     graph = call(204, "dm_get_call_graph", dict(path="/datum/dm_mcp_call_probe", name="entry", depth=3))
     assert len(graph["nodes"]) == 3 and not graph["truncated"], graph
+    call(210, "dm_refresh_index", {})
+    rebuilt = call(211, "dm_get_callers", dict(path="/datum/dm_mcp_call_probe", name="helper"))
+    assert rebuilt["index"]["builds"] == 1 and rebuilt["index"]["hits"] == 0, rebuilt
+    assert rebuilt["calls"]["items"] == callers["calls"]["items"], rebuilt
     check = call(7, "dm_check_errors", dict(parseOnly=True))
     assert check["exitCode"] == 0, check
     denied = request(8, "tools/call", dict(name="dm_compile", arguments={}))
