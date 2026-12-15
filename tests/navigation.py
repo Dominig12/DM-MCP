@@ -120,6 +120,11 @@ with tempfile.TemporaryDirectory() as temp:
         assert field["status"]=="scoped_symbol_uses" and field["total"]==1 and not field["complete"],field
         cross=call("dm_find_references",file="probe.dm",line=5,column=17,referenceFiles=["other.dm"])
         assert cross["total"]==2 and cross["scannedFiles"]==2,cross
+        # Both selected files have resolved shards from the handle lookup.
+        # Neither the source nor the additional file needs annotation loading
+        # during this reference scan. The source anchor was resolved before it.
+        assert cross["annotationFreeFiles"]==2 and cross["referenceScanAnnotationLoads"]==0,cross
+        assert cross["items"]==handle_refs["items"],cross
         skipped=call("dm_find_references",file="probe.dm",line=5,column=17,referenceFiles=["other.dm","inactive.dm"])
         assert skipped["total"]==2 and len(skipped["skippedFiles"])==1 and not skipped["complete"],skipped
         assert any(Path(v["location"]["file"]).name=="other.dm" and v["location"]["line"]==2 for v in cross["items"]),cross
@@ -219,7 +224,8 @@ with tempfile.TemporaryDirectory() as temp:
         # Different symbols in the same file reuse the same AST shard.
         reused=chain_at("return src.middle.leaf.chain_value","chain_value","dm_find_references",limit=4)
         assert reused["accessIndex"]["builds"]==eof_result["accessIndex"]["builds"],reused
-        assert reused["accessIndex"]["hits"]>eof_result["accessIndex"]["hits"],reused
+        assert reused["accessIndex"]["hits"]==eof_result["accessIndex"]["hits"],reused
+        assert reused["annotationFreeFiles"]==1 and reused["referenceScanAnnotationLoads"]==0,reused
         # Same file, distinct symbol: the resolved inverted shard is reused,
         # not just the previous one-symbol result page or AST access cache.
         assert reused["indexedFiles"]==1 and reused["fallbackFiles"]==0,reused
@@ -414,6 +420,17 @@ with tempfile.TemporaryDirectory() as temp:
         assert context["ancestry"][0]["path"]=="/datum/probe",context
         final=call("dm_index_status")
         assert final["residencyEvictions"]==0 and final["graphStarts"]==1 and final["workerPid"] is None,final
+        # A change in the other file changes the inherited field identity
+        # without touching the source file of the reference query.
+        other_path=root/"other.dm"
+        other_before=other_path.read_text(encoding="utf-8")
+        other_path.write_text(other_before+"\n/datum/probe/child_b/parent_type = /datum/unrelated\n",encoding="utf-8")
+        call("dm_refresh_index")
+        after_edit=call("dm_find_references",file="probe.dm",line=5,column=17,referenceFiles=["other.dm"])
+        assert after_edit["revision"]!=cross["revision"] and after_edit["semanticReferenceIndex"]["builds"]==2,after_edit
+        assert after_edit["annotationFreeFiles"]==0 and after_edit["semanticReferenceIndex"]["hits"]==0,after_edit
+        assert after_edit["total"]==1 and after_edit["items"]==field["items"],after_edit
+        assert call("dm_index_status")["graphStarts"]==2,after_edit
         print("Native navigation, rename preview and single residency passed",flush=True)
     finally:
         if p.poll() is None:

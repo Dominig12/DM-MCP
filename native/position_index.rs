@@ -53,6 +53,7 @@ pub(super) struct PositionIndex {
     reference_batch:Option<ReferenceBatch>,
     access_index:super::call_analysis::VariableAccessIndex,
     semantic_references:SemanticReferenceIndex,
+    annotation_loads:u64,
 }
 fn source_location(ctx:&dm::Context,l:dm::Location)->Value{
     if l.is_builtins()||l.file==dm::FileId::UNKNOWN{Value::Null}else{loc(ctx,l)}
@@ -453,19 +454,24 @@ const MAX_RETAINED_STRING_BYTES:usize=8*1024*1024;
 #[derive(Clone,Copy,Default)]
 struct CandidateCounts{examined:usize,unresolved:usize}
 struct IndexedUse{
-    start:dm::Location,
-    end:dm::Location,
+    start:(u32,u16),
+    end:(u32,u16),
     selectors:u8,
     resolution:String,
+    access:&'static str,
 }
 struct ReferenceShard{
+    // Path and coordinates are independent of transient parser FileIds.
+    source_file:String,
+    annotation_errors:usize,
+    access_truncated:bool,
     by_id:BTreeMap<String,Vec<IndexedUse>>,
     counts:BTreeMap<(String,u8),CandidateCounts>,
     candidates:usize,
     string_bytes:usize,
 }
 impl ReferenceShard{
-    fn build(f:&FileAnnotations,tree:&ObjectTree)->Option<Self>{
+    fn build(f:&FileAnnotations,tree:&ObjectTree,access_index:&mut super::call_analysis::VariableAccessIndex)->Option<Self>{
         let start=dm::Location{file:f.file,line:1,column:1};
         let end=dm::Location{file:f.file,line:u32::MAX,column:u16::MAX};
         let mut candidates=BTreeMap::<(String,dm::Location,dm::Location),u8>::new();
@@ -487,8 +493,14 @@ impl ReferenceShard{
             if candidates.len()>=MAX_SHARD_CANDIDATES||name_bytes>MAX_SHARD_STRING_BYTES{return None;}
             candidates.insert(key,selectors);
         }
-        let mut shard=Self{by_id:BTreeMap::new(),counts:BTreeMap::new(),
-            candidates:candidates.len(),string_bytes:0};
+        let empty=BTreeMap::new();
+        let (accesses,access_truncated)=if candidates.values().any(|&v|v&(REF_FIELD|REF_LEXICAL)!=0){
+            access_index.file_sites(tree,f.file)
+        }else{(&empty,false)};
+        let source_file=f.context.file_path(f.file).to_string_lossy().into_owned();
+        let string_bytes=source_file.len();
+        let mut shard=Self{source_file,annotation_errors:f.errors,access_truncated,
+            by_id:BTreeMap::new(),counts:BTreeMap::new(),candidates:candidates.len(),string_bytes};
         for ((name,start,end),selectors) in candidates{
             let (resolved,_)=resolve_point(f,tree,start,false);
             for selector in [REF_FIELD,REF_LEXICAL,REF_TYPE]{
@@ -506,7 +518,13 @@ impl ReferenceShard{
                         let resolution=other["resolution"].as_str().unwrap_or("").to_owned();
                         if !shard.by_id.contains_key(&id){shard.string_bytes=shard.string_bytes.saturating_add(id.len());}
                         shard.string_bytes=shard.string_bytes.saturating_add(resolution.len());
-                        shard.by_id.entry(id).or_default().push(IndexedUse{start,end,selectors,resolution});
+                        let empty_sites=super::call_analysis::AccessSites::new();
+                        let access=if selectors&(REF_FIELD|REF_LEXICAL)==0{"unknown"}else{
+                            classify_access(f,start,&name,accesses.get(&name).unwrap_or(&empty_sites))
+                        };
+                        shard.by_id.entry(id).or_default().push(IndexedUse{
+                            start:(start.line,start.column),end:(end.line,end.column),selectors,resolution,access
+                        });
                     }
                 }
             }
@@ -528,14 +546,17 @@ struct SemanticReferenceIndex{
     fallbacks:u64,
 }
 impl SemanticReferenceIndex{
-    fn get(&mut self,f:&FileAnnotations,tree:&ObjectTree)->Option<&ReferenceShard>{
-        if let Some(index)=self.files.iter().position(|(key,_)|*key==f.key){
+    fn touch(&mut self,key:&Path)->bool{
+        if let Some(index)=self.files.iter().position(|(path,_)|path.as_path()==key){
             let entry=self.files.remove(index).expect("reference shard");
             self.files.push_back(entry);
             self.hits+=1;
-        }else{
+            true
+        }else{false}
+    }
+    fn insert(&mut self,f:&FileAnnotations,tree:&ObjectTree,access_index:&mut super::call_analysis::VariableAccessIndex){
             self.builds+=1;
-            let shard=ReferenceShard::build(f,tree);
+            let shard=ReferenceShard::build(f,tree,access_index);
             if shard.is_none(){self.oversized+=1;}
             let candidates=shard.as_ref().map_or(0,|s|s.candidates);
             let bytes=shard.as_ref().map_or(0,|s|s.string_bytes);
@@ -547,7 +568,8 @@ impl SemanticReferenceIndex{
             }
             self.candidates+=candidates;self.string_bytes+=bytes;
             self.files.push_back((f.key.clone(),shard));
-        }
+    }
+    fn current(&mut self)->Option<&ReferenceShard>{
         let result=self.files.back().and_then(|(_,s)|s.as_ref());
         if result.is_none(){self.fallbacks+=1;}
         result
@@ -601,6 +623,7 @@ impl PositionIndex{
         annotations.merge(pp.take_annotations().unwrap_or_default());
         drop(pp);
         let errors=branch_ctx.errors().len().saturating_sub(before);
+        self.annotation_loads+=1;
         self.cached=Some(FileAnnotations{file:id,context:branch_ctx,annotations,key:requested,errors,source:bytes,line_starts});
         Ok(self.cached.as_ref().unwrap())
     }
@@ -662,29 +685,39 @@ impl PositionIndex{
         let mut fallback_files=0usize;
         let identity=symbol_id(target);
         let selector=match kind{"type"=>REF_TYPE,"var"=>REF_FIELD,_=>REF_LEXICAL};
+        let loads_before=self.annotation_loads;
+        let mut annotation_free_files=0usize;
         for path in files{
-            if let Err(error)=self.load(ctx,history,&path){
-                skipped.push(json!({"file":path,"error":error}));continue;
+            let canonical=match Path::new(&path).canonicalize(){
+                Ok(p)=>p,
+                Err(error)=>{skipped.push(json!({"file":path,"error":error.to_string()}));continue;}
+            };
+            if !visited.insert(canonical.clone()){continue;}
+            let hit=self.semantic_references.touch(&canonical);
+            if !hit{
+                if let Err(error)=self.load(ctx,history,&path){
+                    visited.remove(&canonical);
+                    skipped.push(json!({"file":path,"error":error}));continue;
+                }
+                let f=self.cached.as_ref().expect("loaded annotations");
+                self.semantic_references.insert(f,tree,&mut self.access_index);
             }
-            let f=self.cached.as_ref().expect("loaded annotations");
-            if !visited.insert(f.key.clone()){continue;}
-            diagnostics=diagnostics.saturating_add(f.errors);
-            if let Some(shard)=self.semantic_references.get(f,tree){
+            if let Some(shard)=self.semantic_references.current(){
                 indexed_files+=1;
+                if hit{annotation_free_files+=1;}
+                diagnostics=diagnostics.saturating_add(shard.annotation_errors);
                 let counts=shard.counts.get(&(name.to_owned(),selector)).copied().unwrap_or_default();
                 examined+=counts.examined;
                 unresolved+=counts.unresolved;
                 if examined>20_000{return Err("Reference candidate capacity exceeded; narrow the file batch".into());}
-                let empty=super::call_analysis::AccessSites::new();
-                let (accesses,truncated)=if kind=="type"||counts.examined==0{(&empty,false)}
-                    else{self.access_index.query(tree,f.file,name)};
-                access_truncated|=truncated;
+                if kind!="type"&&counts.examined>0{access_truncated|=shard.access_truncated;}
                 if let Some(uses)=identity.as_ref().and_then(|id|shard.by_id.get(id)){
                     for site in uses.iter().filter(|site|site.selectors&selector!=0){
-                        matches.push(json!({"location":loc(&f.context,site.start),
-                            "range":{"start":loc(&f.context,site.start),"endInclusive":loc(&f.context,site.end)},
+                        let point=|(line,column)|json!({"file":shard.source_file,"line":line,"column":column});
+                        matches.push(json!({"location":point(site.start),
+                            "range":{"start":point(site.start),"endInclusive":point(site.end)},
                             "kind":if kind=="type"{"type_use"}else{"variable_use"},
-                            "access":if kind=="type"{"unknown"}else{classify_access(f,site.start,name,accesses)},
+                            "access":if kind=="type"{"unknown"}else{site.access},
                             "resolution":site.resolution}));
                     }
                 }
@@ -693,6 +726,12 @@ impl PositionIndex{
             // Oversized files use the previous targeted scan. Never serve
             // a partially constructed shard as if it were exhaustive.
             fallback_files+=1;
+            if let Err(error)=self.load(ctx,history,&path){
+                visited.remove(&canonical);
+                skipped.push(json!({"file":path,"error":error}));continue;
+            }
+            let f=self.cached.as_ref().expect("loaded annotations");
+            diagnostics=diagnostics.saturating_add(f.errors);
             let start=dm::Location{file:f.file,line:1,column:1};
             let end=dm::Location{file:f.file,line:u32::MAX,column:u16::MAX};
             let mut candidates=std::collections::BTreeSet::new();
@@ -745,7 +784,9 @@ impl PositionIndex{
             "accessCoverage":"AST expression roles for resolved source tokens: reads, direct assignments, compound assignments and increments. Unmatched, dynamic or ambiguous tokens remain unknown; no alias or container mutation analysis.",
             "accessScanTruncated":access_truncated,"accessIndex":self.access_index.stats(),
             "semanticReferenceIndex":self.semantic_references.stats(),
-            "indexedFiles":indexed_files,"fallbackFiles":fallback_files});
+            "indexedFiles":indexed_files,"fallbackFiles":fallback_files,
+            "annotationFreeFiles":annotation_free_files,"referenceScanAnnotationLoads":self.annotation_loads-loads_before,
+            "annotationLoads":self.annotation_loads});
         result["symbol"]=target.clone();
         result["scope"]=json!(if !project_page.is_null(){"project_file_batch"}else if matches!(kind,"local"|"parameter"){"source_file_lexical"}else{"explicit_files"});
         if !project_page.is_null(){result["projectFiles"]=project_page;}

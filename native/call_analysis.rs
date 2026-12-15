@@ -71,7 +71,7 @@ pub(super) struct VariableAccessIndex{
     evictions:u64,
 }
 impl VariableAccessIndex{
-    pub(super) fn query(&mut self,tree:&ObjectTree,file:dm::FileId,name:&str)->(&AccessSites,bool){
+    pub(super) fn file_sites(&mut self,tree:&ObjectTree,file:dm::FileId)->(&BTreeMap<String,AccessSites>,bool){
         if let Some(index)=self.files.iter().position(|(id,_)|*id==file){
             let entry=self.files.remove(index).unwrap();
             self.files.push_back(entry);self.hits+=1;
@@ -83,9 +83,13 @@ impl VariableAccessIndex{
             self.sites+=entry.count;self.files.push_back((file,entry));
         }
         let shard=&self.files.back().unwrap().1;
+        (&shard.sites,shard.truncated)
+    }
+    pub(super) fn query(&mut self,tree:&ObjectTree,file:dm::FileId,name:&str)->(&AccessSites,bool){
+        let (sites,truncated)=self.file_sites(tree,file);
         // A shared empty map avoids allocations for missing names.
         static EMPTY:std::sync::LazyLock<AccessSites>=std::sync::LazyLock::new(AccessSites::new);
-        (shard.sites.get(name).unwrap_or(&*EMPTY),shard.truncated)
+        (sites.get(name).unwrap_or(&*EMPTY),truncated)
     }
     pub(super) fn stats(&self)->Value{
         json!({"files":self.files.len(),"sites":self.sites,"builds":self.builds,"hits":self.hits,"evictions":self.evictions,
