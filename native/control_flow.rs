@@ -580,6 +580,17 @@ fn ssa_binding(ctx:&dm::Context,b:&Builder,offset:usize,limit:usize)->Result<Val
         out_version[id]=after;
         for &child in children[id].iter().rev(){stack.push((child,after));}
     }
+    // Count direct undefined operands over the entire projection, not
+    // merely the returned page. A phi result can still depend transitively
+    // on an undefined operand; these counters are not a safety guarantee.
+    let undefined_reads=read_version.iter().filter(|v|**v==Some(0)).count();
+    let mut undefined_phi_inputs=0usize;
+    for &id in &d.rpo{
+        if !phi[id]{continue;}
+        for &pred in &d.predecessors[id]{
+            if out_version[pred]==0{undefined_phi_inputs+=1;}
+        }
+    }
     // All predecessor versions are now known, including loop backedges.
     let rows=b.nodes.iter().enumerate().map(|(id,n)|{
         let operands:Vec<_>=if phi[id]{d.predecessors[id].iter().map(|&pred|
@@ -591,6 +602,7 @@ fn ssa_binding(ctx:&dm::Context,b:&Builder,offset:usize,limit:usize)->Result<Val
             "phi":phi_version[id].map(|version|json!({"version":version,"operands":operands}))})
     }).collect();
     Ok(json!({"status":"analyzed","complete":false,"undefinedVersion":0,
+        "undefinedReads":undefined_reads,"undefinedPhiInputs":undefined_phi_inputs,
         "versionCount":next_version-1,"phiCount":phi.iter().filter(|v|**v).count(),
         "phiOperandCount":operand_count,"nodes":page(rows,offset,limit),
         "work":work,"maxWork":MAX_SSA_WORK,"maxPhiOperands":MAX_PHI_OPERANDS,

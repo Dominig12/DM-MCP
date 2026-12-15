@@ -296,6 +296,8 @@ with tempfile.TemporaryDirectory() as temp:
             ss_nodes={n["id"]:n for n in ssa["nodes"]["items"]}
             rr_nodes={n["id"]:n for n in reference["nodes"]["items"]}
             assert set(ss_nodes)==set(rr_nodes),ssa
+            assert ssa["undefinedReads"]==sum(n["readVersion"]==0 for n in ss_nodes.values())==0,ssa
+            assert ssa["undefinedPhiInputs"]==sum(o["version"]==0 for n in ss_nodes.values() if n["phi"] is not None for o in n["phi"]["operands"])==0,ssa
             version_writes={n["writeVersion"]:n["id"] for n in ss_nodes.values() if n["writeVersion"] is not None}
             version_phis={n["phi"]["version"]:n["phi"] for n in ss_nodes.values() if n["phi"] is not None}
             assert not set(version_writes)&set(version_phis),ssa
@@ -322,7 +324,9 @@ with tempfile.TemporaryDirectory() as temp:
                 assert header["kind"]=="loop_condition" and len(header["phi"]["operands"])==3,header
             if proc_name=="rd_late":assert ssa["phiCount"]==0,ssa
             args.update(offset=1,limit=1)
-            assert call("dm_get_ssa",**args)["nodes"]["items"]==ssa["nodes"]["items"][1:2],ssa
+            ssa_page=call("dm_get_ssa",**args)
+            assert ssa_page["nodes"]["items"]==ssa["nodes"]["items"][1:2],ssa_page
+            assert ssa_page["undefinedReads"]==ssa["undefinedReads"] and ssa_page["undefinedPhiInputs"]==ssa["undefinedPhiInputs"],ssa_page
         ambiguous_ssa=call("dm_get_ssa",path="/",name="rd_shadow",variable="value")
         assert ambiguous_ssa["status"]=="unsupported" and len(ambiguous_ssa["bindingCandidates"])==2,ambiguous_ssa
         # Native rename uses the same semantic worker and never writes files.
