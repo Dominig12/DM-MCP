@@ -19,7 +19,7 @@ fn collect(c:&Constant,paths:&mut BTreeSet<String>,depth:usize,budget:&mut usize
     if depth>64||*budget==0{*partial=true;return;}
     *budget-=1;
     match c{
-        Constant::Resource(p)=>{paths.insert(p.clone());},
+        Constant::Resource(p)=>{paths.insert(p.to_string());},
         Constant::List(args)|Constant::Call(_,args)=>{
             for (key,value) in args.iter(){
                 collect(key,paths,depth+1,budget,partial);
