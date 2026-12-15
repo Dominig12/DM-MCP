@@ -47,7 +47,9 @@ jobs:
         shell: pwsh
         run: |
           python tests/smoke.py (Join-Path $PWD 'dist/app/${{ matrix.exe }}')
-          if ($LASTEXITCODE) { throw 'Smoke test failed' }
+          if ($LASTEXITCODE) { throw 'Semantic smoke test failed' }
+          python tests/runtime.py (Join-Path $PWD 'dist/app/${{ matrix.exe }}')
+          if ($LASTEXITCODE) { throw 'Runtime smoke test failed' }
       - name: Package
         shell: pwsh
         run: |

@@ -76,6 +76,9 @@ jobs:
       - name: Native compile through MCP
         if: steps.byond.outcome == 'success'
         run: python3 toolkit/tests/bluemoon.py "$PWD/station" "$PWD/toolkit/dist/app/dm-mcp" --compile-only
+      - name: Native DreamDaemon lifecycle smoke
+        if: steps.byond.outcome == 'success'
+        run: python3 toolkit/tests/runtime.py "$PWD/toolkit/dist/app/dm-mcp" --real
       - name: Report blocked native build
         if: always() && steps.byond.outcome == 'failure'
         run: |

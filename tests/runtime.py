@@ -1,0 +1,100 @@
+# Cross-platform lifecycle test with a controlled subprocess, or real BYOND on Linux CI.
+import json, os, queue, subprocess, sys, tempfile, threading, time
+from pathlib import Path
+
+exe = str(Path(sys.argv[1]).resolve())
+real = "--real" in sys.argv[2:]
+with tempfile.TemporaryDirectory() as temp:
+    root = Path(temp)
+    artifact = root / "probe.dmb"
+    if real:
+        (root / "probe.dm").write_text('/world/New()\n    ..()\n    world.log << "DM_MCP_RUNTIME_READY"\n    spawn(1)\n        var/datum/missing = null\n        missing:runtime_probe()\n', encoding="utf-8")
+        (root / "probe.dme").write_text('#include "probe.dm"\n', encoding="utf-8")
+        subprocess.run(["DreamMaker", "probe.dme"], cwd=root, check=True, timeout=60)
+        assert artifact.is_file()
+    else:
+        artifact.write_text('import sys,time\nprint("DM_MCP_RUNTIME_READY",flush=True)\nfor i in range(4100): print("fill",flush=True)\nprint("x"*3000,flush=True)\nprint("runtime error: probe failure",file=sys.stderr,flush=True)\nprint("DM_MCP_FILL_DONE",flush=True)\nwhile True: time.sleep(0.1)\n', encoding="utf-8")
+    env=dict(os.environ,DM_MCP_ROOT=str(root),DM_MCP_ALLOW_RUNTIME="1")
+    for key in ("DM_MCP_CONFIG","DM_MCP_DME","DM_MCP_ALLOW_TRUSTED_RUNTIME","DM_MCP_DREAMDAEMON"):
+        env.pop(key,None)
+    if not real: env["DM_MCP_DREAMDAEMON"]=sys.executable
+    p=subprocess.Popen([exe],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,encoding="utf-8",env=env)
+    q=queue.Queue()
+    def reader():
+        try:
+            for line in p.stdout:q.put(json.loads(line))
+        finally:q.put(None)
+    threading.Thread(target=reader,daemon=True).start()
+    sequence=0
+    def request(method,params=None):
+        global sequence
+        sequence+=1
+        p.stdin.write(json.dumps(dict(jsonrpc="2.0",id=sequence,method=method,params=params or {}))+"\n")
+        p.stdin.flush()
+        while True:
+            result=q.get(timeout=60)
+            assert result is not None, "MCP exited"
+            if result.get("id")==sequence:
+                assert "error" not in result,result
+                return result["result"]
+    def call(name,**args):
+        result=request("tools/call",dict(name=name,arguments=args))
+        assert not result.get("isError"),result
+        return json.loads(result["content"][0]["text"])
+    def deny(name,**args):
+        result=request("tools/call",dict(name=name,arguments=args))
+        assert result.get("isError"),result
+    def wait_logs(session,query):
+        for _ in range(150):
+            data=call("dm_runtime_logs",expectedSession=session,query=query)
+            if data["items"]:return data
+            time.sleep(.1)
+        raise AssertionError("Missing runtime log: "+query)
+    try:
+        request("initialize",dict(protocolVersion="2025-03-26",capabilities={},clientInfo=dict(name="runtime-smoke",version="1")))
+        p.stdin.write(json.dumps(dict(jsonrpc="2.0",method="notifications/initialized"))+"\n");p.stdin.flush()
+        info=call("dm_runtime_info",file="probe.dmb")
+        assert info["enabled"] and info["plan"]["arguments"][-1]=="-safe",info
+        assert info["plan"]["arguments"][2:4]==["-ip","127.0.0.1"],info
+        deny("dm_runtime_start",file="probe.dmb",security="trusted")
+        deny("dm_runtime_start",file="../probe.dmb")
+        deny("dm_runtime_start",file="probe.dmb",port=80)
+        start=call("dm_runtime_start",file="probe.dmb")
+        sid=start["sessionId"]
+        deny("dm_runtime_start",file="probe.dmb")
+        if real:
+            wait_logs(sid,"DM_MCP_RUNTIME_READY")
+            for _ in range(150):
+                errors=call("dm_runtime_errors",expectedSession=sid)
+                if errors["items"]:break
+                time.sleep(.1)
+            assert errors["items"],errors
+        else:
+            wait_logs(sid,"DM_MCP_FILL_DONE")
+            long_line=call("dm_runtime_logs",expectedSession=sid,query="x"*40)
+            assert long_line["items"][0]["truncated"] and len(long_line["items"][0]["text"])==2048,long_line
+            for _ in range(50):
+                errors=call("dm_runtime_errors",expectedSession=sid)
+                if errors["items"]:break
+                time.sleep(.1)
+            assert errors["items"][0]["message"]=="probe failure",errors
+            logs=call("dm_runtime_logs",expectedSession=sid,limit=1)
+            assert logs["droppedBeforeCursor"] and logs["hasMore"] and logs["retainedLines"]<=4000,logs
+            next_page=call("dm_runtime_logs",expectedSession=sid,after=logs["nextAfter"],limit=1)
+            assert next_page["items"][0]["sequence"]>logs["items"][0]["sequence"],next_page
+        status=call("dm_runtime_status")
+        assert status["state"]=="running" and status["pid"]==start["pid"],status
+        deny("dm_runtime_stop",expectedSession="stale")
+        restarted=call("dm_runtime_restart",expectedSession=sid)
+        assert restarted["sessionId"]!=sid,restarted
+        deny("dm_runtime_logs",expectedSession=sid)
+        stopped=call("dm_runtime_stop",expectedSession=restarted["sessionId"])
+        assert stopped["state"] in ("stopped","exited"),stopped
+        print("Runtime lifecycle passed", "native BYOND" if real else "controlled process",flush=True)
+    finally:
+        if p.poll() is None:
+            try:call("dm_runtime_stop")
+            except Exception:pass
+            p.stdin.close()
+            try:p.wait(timeout=10)
+            except subprocess.TimeoutExpired:p.kill();p.wait(timeout=5)

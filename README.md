@@ -92,6 +92,13 @@ If several .dme files exist, configure SpacemanDMM.toml's environment option for
 | dm_validate_icon_state | exact DMI state match, duplicates and layout validity |
 | dm_get_diagnostics | structured parser / DreamChecker diagnostics, cached per revision |
 | dm_check_errors | DreamChecker diagnostics / parse-only |
+| dm_runtime_info | inspect DreamDaemon launch configuration |
+| dm_runtime_start | launch one explicitly authorized managed runtime |
+| dm_runtime_status | managed process status and CPU/memory |
+| dm_runtime_stop | force-stop managed process tree |
+| dm_runtime_restart | restart last managed plan with a new session |
+| dm_runtime_logs | bounded stdout/stderr with sequence cursor |
+| dm_runtime_errors | best-effort runtime error headers |
 | dm_build_info | inspect detected build backend, profiles and pinned versions without execution |
 | dm_compile | project-native or direct BYOND compilation, explicitly enabled |
 
@@ -138,6 +145,12 @@ Four read-only tools use a separate native executable, dm-mcp-resources, built f
 Set DM_MCP_CONFIG to an operator-selected JSON file (maximum 64 KiB). It is not auto-discovered and cannot authorize build execution or arbitrary commands. Relative root is resolved against the config file directory; DME is relative to the effective root. Environment variables override the file. Supported keys: root, dme, maxIndexAgeSeconds (30–3600, default 300), editSettleMilliseconds (0–1000, default 120), defaultBuildProfile (existing allowlisted profile). Corresponding overrides: DM_MCP_ROOT, DM_MCP_DME, DM_MCP_INDEX_MAX_AGE_SECONDS, DM_MCP_EDIT_SETTLE_MS and DM_MCP_BUILD_PROFILE. DM_MCP_ALLOW_BUILD=1 remains mandatory for actual compilation. Changes to startup configuration require a host restart. Configure SpacemanDMM.toml to select the same DME when using LSP in a multi-environment or nested-DME project.
 
 dm_get_performance reports per-process working set, private bytes, peak working set and cumulative CPU milliseconds, plus initialization durations, watcher event counts and per-operation elapsed aggregates (including queue wait). Faulted counts exceptions; normal tool results can contain errors. No performance polling or additional workers are started. Before a stale index is rebuilt, the host waits briefly for the current edit burst to settle (bounded to two seconds). Every relevant watcher event still invalidates the revision, and in-flight analysis checks revision before returning. This reduces redundant reparses during bursty saves; it is not incremental AST parsing and does not guarantee filesystem watcher completeness.
+
+## Managed DreamDaemon runtime
+
+Runtime execution is separately disabled by default. Set DM_MCP_ALLOW_RUNTIME=1 explicitly and, if necessary, DM_MCP_DREAMDAEMON to the local executable. dm_runtime_start accepts an existing workspace DMB (default: corresponding to selected DME), port 0 or 1024–65535, and security safe (default), ultrasafe or trusted. Trusted additionally requires DM_MCP_ALLOW_TRUSTED_RUNTIME=1. The fixed argument list requests loopback IP, invisible hosting and close-on-world-exit; no arbitrary commands, shell, or existing process attachment. This is not an OS sandbox or a verified firewall policy; run trusted local projects only. Process status does not establish world readiness or the actual bound port. The working directory is the DMB directory. Stop and restart forcibly terminate only the managed process tree, not a graceful world shutdown; persisted world data can be lost. A clean MCP shutdown attempts to stop the managed runtime; a forced host crash can leave child processes.
+
+Logs retain at most 4000 lines and 512000 characters, truncating individual lines at 2048 characters. Use nextAfter and expectedSession for pagination; droppedBeforeCursor signals lost history. Restart creates a new session and buffer. Captured streams may interleave and project file logs are not collected. dm_runtime_errors recognizes runtime error headers only, not complete stack traces or all errors. No automatic external server discovery, debugger or production service management.
 
 ## Native semantic graph
 
