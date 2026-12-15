@@ -292,6 +292,36 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse
         return Ok(json!({"procedures":results,"parseErrors":errors,"partial":errors>0,
             "coverage":"Absolute procedure path lookup in the current semantic tree. No bare-name guessing, runtime override-index inference or source-to-DMB identity proof."}));
     }
+    if method=="semantic_environment"{
+        // Observed source inputs, not an assertion that all parser inputs
+        // or external configuration are represented by this inventory.
+        let mut files=std::collections::BTreeSet::new();
+        let mut missing=0usize;
+        let mut bytes=0usize;
+        let mut overflow=false;
+        ctx.files().for_each(|path|{
+            if overflow{return;}
+            match path.canonicalize(){
+                Ok(p)=>{
+                    let key=preprocessor_index::path_key(&p);
+                    if !files.contains(&key){
+                        bytes=bytes.saturating_add(key.len());
+                        if files.len()>=50_000||bytes>4*1024*1024{overflow=true;return;}
+                        files.insert(key);
+                    }
+                }
+                Err(_)=>missing+=1,
+            }
+        });
+        if overflow{return Err("Semantic environment input inventory capacity exceeded".into());}
+        let mut result=pp.query(ctx,&json!({"method":"pp_snapshot_edges"}),0,100)?;
+        result["observedFiles"]=json!(files);
+        result["unresolvedObservedFiles"]=json!(missing);
+        result["parseErrors"]=json!(errors);
+        result["partial"]=json!(errors>0);
+        if result.to_string().len()>12*1024*1024{return Err("Semantic environment export capacity exceeded".into());}
+        return Ok(result);
+    }
     if method.starts_with("pp_") {
         let offset=q["offset"].as_u64().unwrap_or(0).min(u32::MAX as u64) as usize;
         let limit=q["limit"].as_u64().unwrap_or(30).clamp(1,100) as usize;

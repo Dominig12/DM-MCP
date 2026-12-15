@@ -43,6 +43,13 @@ with tempfile.TemporaryDirectory() as temp:
                 except subprocess.TimeoutExpired:self.p.kill();self.p.wait(timeout=5)
     with Host() as h:
         assert not h.call("dm_snapshot_info")["exists"]
+        fingerprint=h.call("dm_get_semantic_fingerprint",limit=100)
+        assert len(fingerprint["fingerprint"])==64 and not fingerprint["semanticReuseAllowed"],fingerprint
+        assert fingerprint["sourceFiles"]==4 and fingerprint["trackedObservedFiles"]>=3,fingerprint
+        assert fingerprint["externalObservedFiles"]==0 and fingerprint["untrackedObservedFiles"]==0,fingerprint
+        assert any(v["file"]=="macros.dm" and v["status"]=="hashed" and len(v["sha256"])==64 for v in fingerprint["observedFiles"]["items"]),fingerprint
+        page=h.call("dm_get_semantic_fingerprint",expectedFingerprint=fingerprint["fingerprint"],offset=1,limit=1)
+        assert page["fingerprint"]==fingerprint["fingerprint"] and page["observedFiles"]["items"]==fingerprint["observedFiles"]["items"][1:2],page
         saved=h.call("dm_snapshot_capture")["snapshot"]
         assert saved["files"]==4 and saved["includeEdges"]>=3 and saved["macroEdges"]>=1,saved
         h.deny("dm_snapshot_capture")
@@ -65,6 +72,8 @@ with tempfile.TemporaryDirectory() as temp:
         assert h.call("dm_snapshot_info")["snapshot"]["id"]==saved["id"]
         (root/"other.dm").write_text("// restored\n",encoding="utf-8")
         time.sleep(.3)
+        changed_fingerprint=h.call("dm_get_semantic_fingerprint",expectedFingerprint=fingerprint["fingerprint"])
+        assert "error" in changed_fingerprint and changed_fingerprint["fingerprint"]!=fingerprint["fingerprint"],changed_fingerprint
         new=h.call("dm_snapshot_capture",expectedSnapshot=saved["id"])["snapshot"]
         assert new["id"]!=saved["id"],new
         h.deny("dm_snapshot_compare",expectedSnapshot=saved["id"])

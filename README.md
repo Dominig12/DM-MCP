@@ -55,6 +55,7 @@ If several .dme files exist, configure SpacemanDMM.toml's environment option for
 | dm_refresh_index | invalidate and rebuild lazily on next query |
 | dm_list_project_files | bounded project file inventory and optional active include membership |
 | dm_get_index_changes | bounded revision-based filesystem event journal |
+| dm_get_semantic_fingerprint | fresh analyzer/source/dependency fingerprints and observed input coverage |
 | dm_snapshot_info | inspect saved source baseline |
 | dm_snapshot_capture | save SHA-256 source and active dependency baseline |
 | dm_snapshot_compare | compare source content to saved baseline offline |
@@ -249,6 +250,10 @@ The default semanticResidency is single (DM_MCP_SEMANTIC_RESIDENCY=single), whic
 Native symbol search, type browsing, definition/hover/reference resolution and call-graph procedure keys expose a structural symbolId string. Type identity uses the absolute type path; procedure identity uses the declaring owner, name and definition index (symbol search refers to declaration definition 0); fields prefer declaration file/line/column over effective inherited value location; macros, locals and parameters use their actual observed definition/scope point. Unknown declaration points can have null IDs; effective-only field identities are separate. The resolver uses the same identity comparison for scoped reference matching. Local declaration points remain approximate; dynamic/unresolved symbols are not assigned guessed identities.
 
 Resolved native position results additionally expose symbolHandle, a versioned JSON string containing the symbolId and original source anchor. Pass it with the response revision to dm_find_symbol_references, optionally selecting the same reference file scopes or project batches. The host checks the revision and workspace file path, and the worker resolves the anchor again and compares identity before scanning references. Handles are session-local selectors, not authorization tokens or persistent IDs across edits/restarts. No registry or full project-wide reference index is introduced yet. IDs do not assert reference completeness or runtime dispatch. Other semantic tools and CFG-local IDs will be unified incrementally.
+
+## Semantic environment fingerprints
+
+dm_get_semantic_fingerprint performs a read-only fresh native parse between two bounded SHA-256 workspace scans using the same source/config extensions and limits as snapshots. No snapshot directory is required. The analyzer binary hash, selected DME, workspace path, platform, whole source manifest and observed include/macro dependency export contribute to a versioned fingerprint. The native worker additionally exports its observed file paths (50,000 paths / 4 MiB path payload; total export capped at 12 MiB). Each observed file is classified hashed, external or untracked, with unresolved path counts. External and untracked inputs are not hashed. The tool rejects partial parses and detected changes during observation. The source manifest includes inactive files conservatively; not every parser input is guaranteed observable. Pass expectedFingerprint when paging observedFiles; each invocation repeats the fresh observation and discards any resident semantic graph, so this is not a cheap per-query operation. No semantic reuse is authorized (semanticReuseAllowed=false), no persistent cache is read or written, and equal fingerprints are not a transactional equivalence proof. This provides a measurable prerequisite for a future validated persistent cache.
 
 ## Inverted semantic reference shards
 

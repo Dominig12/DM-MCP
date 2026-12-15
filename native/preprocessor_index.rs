@@ -33,7 +33,7 @@ pub(super) struct PreprocessorIndex {
     use_count: usize,
     definition_count: usize,
 }
-fn path_key(path:&Path)->String {
+pub(super) fn path_key(path:&Path)->String {
     // All paths originate in the parser or are used solely as query filters.
     // Normalize relative paths against the worker's fixed working directory.
     let path=if path.is_absolute(){path.to_path_buf()}else{std::env::current_dir().unwrap_or_default().join(path)};

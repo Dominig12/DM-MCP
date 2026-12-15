@@ -341,7 +341,7 @@ public sealed class Workspace : IDisposable
         catch { DropGraph(); throw; }
         finally { gate.Release(); }
     }
-    internal async Task<JsonElement> ExportSnapshotDependencies(string executable,long expectedRevision,CancellationToken token)
+    internal async Task<JsonElement> ExportSnapshotDependencies(string executable,long expectedRevision,CancellationToken token,bool environment=false)
     {
         using var timeout=CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(300));
@@ -353,7 +353,7 @@ public sealed class Workspace : IDisposable
             if(Options.SemanticResidency=="single"&&worker is not null){DropWorker();residencyEvictions++;}
             using var fresh=new GraphSession(StartInfo(executable,[Dme()]));
             await fresh.Initialize(timeout.Token);
-            var response=await fresh.Query(new {method="pp_snapshot_edges"},timeout.Token);
+            var response=await fresh.Query(new {method=environment?"semantic_environment":"pp_snapshot_edges"},timeout.Token);
             if(response.TryGetProperty("error",out var error))throw new InvalidOperationException(error.GetString());
             var result=response.GetProperty("result");
             if(result.GetProperty("partial").GetBoolean()||CurrentRevision!=expectedRevision)
