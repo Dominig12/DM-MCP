@@ -50,6 +50,7 @@ impl ReferenceBatch{
 pub(super) struct PositionIndex {
     cached:Option<FileAnnotations>,
     reference_batch:Option<ReferenceBatch>,
+    access_index:super::call_analysis::VariableAccessIndex,
 }
 fn source_location(ctx:&dm::Context,l:dm::Location)->Value{
     if l.is_builtins()||l.file==dm::FileId::UNKNOWN{Value::Null}else{loc(ctx,l)}
@@ -200,7 +201,13 @@ fn local_declaration(f:&FileAnnotations,location:dm::Location,name:&str,before:&
 }
 fn resolve_point(f:&FileAnnotations,tree:&ObjectTree,location:dm::Location,hover:bool)->(Option<Value>,bool){
     let ctx=&f.context;
-        let mut at:Vec<_>=f.annotations.get_location(location).filter(|(s,_)|s.start.file==f.file&&s.end.file==f.file&&s.start<=location&&location<=s.end).collect();
+        // At EOF the parser may close contextual ranges using UNKNOWN as
+        // the end file. Accept that sentinel only for enclosing scopes,
+        // never as the range of an identifier or macro token.
+        let mut at:Vec<_>=f.annotations.get_location(location).filter(|(s,a)|s.start.file==f.file
+            &&(s.end.file==f.file||(s.end.file==dm::FileId::UNKNOWN&&matches!(a,
+                Annotation::ProcBody(..)|Annotation::TreeBlock(..)|Annotation::LocalVarScope(..))))
+            &&s.start<=location&&location<=s.end).collect();
         // Prefer innermost scope; the parser's interval order is not a
         // guarantee of lexical shadowing.
         at.sort_by_key(|(span,a)|(!matches!(a,Annotation::MacroUse{..}),std::cmp::Reverse(span.start),span.end));
@@ -493,10 +500,10 @@ impl PositionIndex{
         let mut unresolved=0usize;
         let mut access_truncated=false;
         for path in files{
-            let f=match self.load(ctx,history,&path){
-                Ok(f)=>f,
-                Err(error)=>{skipped.push(json!({"file":path,"error":error}));continue;}
-            };
+            if let Err(error)=self.load(ctx,history,&path){
+                skipped.push(json!({"file":path,"error":error}));continue;
+            }
+            let f=self.cached.as_ref().expect("loaded annotations");
             if !visited.insert(f.key.clone()){continue;}
             diagnostics=diagnostics.saturating_add(f.errors);
             let start=dm::Location{file:f.file,line:1,column:1};
@@ -519,8 +526,9 @@ impl PositionIndex{
             }
             examined+=candidates.len();
             if examined>20_000{return Err("Reference candidate capacity exceeded; narrow the file batch".into());}
-            let (accesses,truncated)=if kind=="type"||candidates.is_empty(){(super::call_analysis::AccessSites::new(),false)}
-                else{super::call_analysis::variable_accesses(tree,f.file,name)};
+            let empty=super::call_analysis::AccessSites::new();
+            let (accesses,truncated)=if kind=="type"||candidates.is_empty(){(&empty,false)}
+                else{self.access_index.query(tree,f.file,name)};
             access_truncated|=truncated;
             for (start,end) in candidates{
                 let (resolved,_)=resolve_point(f,tree,start,false);
@@ -529,7 +537,7 @@ impl PositionIndex{
                         matches.push(json!({"location":loc(&f.context,start),
                             "range":{"start":loc(&f.context,start),"endInclusive":loc(&f.context,end)},
                             "kind":if kind=="type"{"type_use"}else{"variable_use"},
-                            "access":if kind=="type"{"unknown"}else{classify_access(f,start,name,&accesses)},
+                            "access":if kind=="type"{"unknown"}else{classify_access(f,start,name,accesses)},
                             "resolution":other["resolution"]}));
                     }
                 }else{unresolved+=1;}
@@ -548,7 +556,7 @@ impl PositionIndex{
         let mut result=json!({"status":"scoped_symbol_uses",
             "accessCounts":{"read":counts[0],"write":counts[1],"read_write":counts[2],"unknown":counts[3]},
             "accessCoverage":"AST expression roles for resolved source tokens: reads, direct assignments, compound assignments and increments. Unmatched, dynamic or ambiguous tokens remain unknown; no alias or container mutation analysis.",
-            "accessScanTruncated":access_truncated});
+            "accessScanTruncated":access_truncated,"accessIndex":self.access_index.stats()});
         result["symbol"]=target.clone();
         result["scope"]=json!(if !project_page.is_null(){"project_file_batch"}else if matches!(kind,"local"|"parameter"){"source_file_lexical"}else{"explicit_files"});
         if !project_page.is_null(){result["projectFiles"]=project_page;}

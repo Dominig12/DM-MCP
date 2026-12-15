@@ -34,17 +34,63 @@ impl Site {
 // Access locations use the AST's term/operator positions. Navigation
 // reconciles them with the exact source token before reporting a mode.
 pub(super) type AccessSites=BTreeMap<(dm::Location,bool),&'static str>;
-struct AccessCollector<'a>{
-    name:&'a str,
-    file:dm::FileId,
-    sites:AccessSites,
+const MAX_ACCESS_FILE_SITES:usize=100_000;
+const MAX_ACCESS_FILE_NAME_BYTES:usize=2*1024*1024;
+const MAX_ACCESS_CACHE_SITES:usize=250_000;
+const MAX_ACCESS_CACHE_FILES:usize=8;
+#[derive(Default)]
+struct AccessCollector{
+    file:Option<dm::FileId>,
+    sites:BTreeMap<String,AccessSites>,
+    count:usize,
+    name_bytes:usize,
     truncated:bool,
 }
-impl AccessCollector<'_>{
+impl AccessCollector{
     fn record(&mut self,location:dm::Location,field:bool,name:&str,mode:&'static str){
-        if location.file!=self.file||name!=self.name{return;}
-        if self.sites.len()>=20_000{self.truncated=true;return;}
-        self.sites.entry((location,field)).and_modify(|old|{if *old!=mode{*old="unknown";}}).or_insert(mode);
+        if Some(location.file)!=self.file||self.truncated{return;}
+        if let Some(old)=self.sites.get_mut(name).and_then(|s|s.get_mut(&(location,field))){
+            if *old!=mode{*old="unknown";}return;
+        }
+        let additional=if self.sites.contains_key(name){0}else{name.len()};
+        if self.count>=MAX_ACCESS_FILE_SITES||self.name_bytes.saturating_add(additional)>MAX_ACCESS_FILE_NAME_BYTES{
+            self.truncated=true;return;
+        }
+        self.sites.entry(name.to_owned()).or_default().insert((location,field),mode);
+        self.count+=1;self.name_bytes+=additional;
+    }
+}
+// Revision-scoped lazy file shards. Each shard indexes every AST name once;
+// semantic identity is still resolved against source annotations at query time.
+#[derive(Default)]
+pub(super) struct VariableAccessIndex{
+    files:VecDeque<(dm::FileId,AccessCollector)>,
+    sites:usize,
+    builds:u64,
+    hits:u64,
+    evictions:u64,
+}
+impl VariableAccessIndex{
+    pub(super) fn query(&mut self,tree:&ObjectTree,file:dm::FileId,name:&str)->(&AccessSites,bool){
+        if let Some(index)=self.files.iter().position(|(id,_)|*id==file){
+            let entry=self.files.remove(index).unwrap();
+            self.files.push_back(entry);self.hits+=1;
+        }else{
+            let entry=build_file_accesses(tree,file);self.builds+=1;
+            while self.files.len()>=MAX_ACCESS_CACHE_FILES||self.sites+entry.count>MAX_ACCESS_CACHE_SITES{
+                if let Some((_,old))=self.files.pop_front(){self.sites-=old.count;self.evictions+=1;}else{break;}
+            }
+            self.sites+=entry.count;self.files.push_back((file,entry));
+        }
+        let shard=&self.files.back().unwrap().1;
+        // A shared empty map avoids allocations for missing names.
+        static EMPTY:std::sync::LazyLock<AccessSites>=std::sync::LazyLock::new(AccessSites::new);
+        (shard.sites.get(name).unwrap_or(&*EMPTY),shard.truncated)
+    }
+    pub(super) fn stats(&self)->Value{
+        json!({"files":self.files.len(),"sites":self.sites,"builds":self.builds,"hits":self.hits,"evictions":self.evictions,
+            "maxFiles":MAX_ACCESS_CACHE_FILES,"maxSites":MAX_ACCESS_CACHE_SITES,"maxSitesPerFile":MAX_ACCESS_FILE_SITES,
+            "maxNameBytesPerFile":MAX_ACCESS_FILE_NAME_BYTES})
     }
 }
 struct Visitor<'a> {
@@ -52,7 +98,7 @@ struct Visitor<'a> {
     proc: ProcRef<'a>,
     sites: Vec<Site>,
     resource_literals: Option<Vec<(String,dm::Location)>>,
-    accesses:Option<AccessCollector<'a>>,
+    accesses:Option<AccessCollector>,
     scopes: Vec<BTreeMap<String, Option<TypeRef<'a>>>>,
 }
 impl<'a> Visitor<'a> {
@@ -248,25 +294,20 @@ pub(super) fn resource_literals<'a>(tree:&'a ObjectTree,p:ProcRef<'a>)->Vec<(Str
     if let Some(code)=&p.get().code {v.block(code);}
     v.resource_literals.unwrap_or_default()
 }
-pub(super) fn variable_accesses<'a>(tree:&'a ObjectTree,file:dm::FileId,name:&'a str)->(AccessSites,bool){
-    let mut result=AccessSites::new();
-    let mut truncated=false;
+fn build_file_accesses(tree:&ObjectTree,file:dm::FileId)->AccessCollector{
+    let mut result=AccessCollector{file:Some(file),..Default::default()};
     'types: for ty in tree.iter_types(){for p in ty.iter_self_procs(){
         if p.get().location.file!=file{continue;}
         let mut v=Visitor{tree,proc:p,sites:Vec::new(),resource_literals:None,
-            accesses:Some(AccessCollector{name,file,sites:AccessSites::new(),truncated:false}),scopes:vec![BTreeMap::new()]};
+            accesses:Some(result),scopes:vec![BTreeMap::new()]};
         for param in p.get().parameters.iter(){
             v.opt(param.default.as_ref());v.opt(param.in_list.as_ref());v.bind(&param.name,Some(&param.var_type));
         }
         if let Some(code)=&p.get().code{v.block(code);}
-        let Some(c)=v.accesses.take() else{continue;};
-        truncated|=c.truncated;
-        for (k,mode) in c.sites{
-            if result.len()>=20_000{truncated=true;break 'types;}
-            result.entry(k).and_modify(|old|{if *old!=mode{*old="unknown";}}).or_insert(mode);
-        }
+        result=v.accesses.take().expect("access collector");
+        if result.truncated{break 'types;}
     }}
-    (result,truncated)
+    result
 }
 fn find<'a>(tree:&'a ObjectTree,key:&Key)->Option<ProcRef<'a>>{
     tree.find(&key.owner)?.iter_self_procs().find(|p|p.name()==key.name && p.index()==key.index)

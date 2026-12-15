@@ -179,9 +179,20 @@ with tempfile.TemporaryDirectory() as temp:
         local_decl_line=next(i for i,v in enumerate(source,1) if "var/local_value = amount" in v)
         local_decl=call("dm_find_references",file="probe.dm",line=local_decl_line,column=source[local_decl_line-1].index("local_value")+2)
         assert local_decl["symbol"]["resolution"]=="local_declaration" and local_decl["total"]==local["total"],local_decl
-        access_result=chain_at("return access_value * 2","access_value","dm_find_references")
-        assert access_result["accessCounts"]=={"read":3,"write":2,"read_write":2,"unknown":0},access_result
+        access_result=chain_at("var/access_value = 0","access_value","dm_find_references")
+        assert access_result.get("status")=="scoped_symbol_uses",access_result
+        assert access_result.get("accessCounts")=={"read":3,"write":2,"read_write":2,"unknown":0},access_result
         assert not access_result["accessScanTruncated"],access_result
+        # The last procedure ends at physical EOF. Its final use must resolve
+        # to the same declaration as the earlier anchor.
+        eof_result=chain_at("return access_value * 2","access_value","dm_find_references")
+        assert eof_result.get("status")=="scoped_symbol_uses",eof_result
+        assert eof_result.get("accessCounts")==access_result["accessCounts"],eof_result
+        assert eof_result["symbol"]["declarationLocation"]==access_result["symbol"]["declarationLocation"],eof_result
+        # Different symbols in the same file reuse the same AST shard.
+        reused=chain_at("return src.middle.leaf.chain_value","chain_value","dm_find_references",limit=4)
+        assert reused["accessIndex"]["builds"]==eof_result["accessIndex"]["builds"],reused
+        assert reused["accessIndex"]["hits"]>eof_result["accessIndex"]["hits"],reused
         # Remaining LSP-only rename preview exercises residency switching.
         call("dm_prepare_rename",file="probe.dm",line=5,column=17,newName="probe_value_new")
         switched=call("dm_get_performance")
