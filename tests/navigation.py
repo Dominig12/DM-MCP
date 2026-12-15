@@ -256,6 +256,35 @@ with tempfile.TemporaryDirectory() as temp:
         assert next(n for n in late["nodes"]["items"] if n["kind"]=="return")["useDef"]==late["definitions"],late
         opaque_rd=call("dm_get_reaching_definitions",path="/",name="cfg_opaque",variable="value")
         assert opaque_rd["status"]=="unsupported",opaque_rd
+        # Independent set-intersection oracle checks the immediate dominator
+        # tree and frontier on both a branch/loop join and an unreachable tail.
+        for proc_name,graph in (("cfg_probe",cfg),("rd_probe",rd_cfg),("cfg_opaque",opaque)):
+            dom=call("dm_get_dominators",path="/",name=proc_name,limit=100,expectedRevision=graph["revision"])
+            actual={n["id"]:n for n in dom["nodes"]["items"]}
+            original={n["id"]:n for n in graph["nodes"]["items"]}
+            assert set(actual)==set(original),dom
+            reachable={n for n,v in original.items() if v["reachableInGraph"]}
+            entry=graph["entry"]
+            pred={n:{p for p in reachable if any(e["target"]==n for e in original[p]["successors"])} for n in reachable}
+            expected={n:({entry} if n==entry else set(reachable)) for n in reachable}
+            while True:
+                updated={n:({entry} if n==entry else {n}|set.intersection(*(expected[p] for p in pred[n]))) for n in reachable}
+                if updated==expected:break
+                expected=updated
+            for n,row in actual.items():
+                if n not in reachable:
+                    assert not row["reachableInGraph"] and row["immediateDominator"] is None and not row["dominanceFrontier"],row
+                    continue
+                strict=expected[n]-{n}
+                immediate=next((v for v in strict if strict-{v} <= expected[v]),None)
+                frontier={v for v in reachable if any(n in expected[p] for p in pred[v]) and not (n!=v and n in expected[v])}
+                assert row["immediateDominator"]==immediate and set(row["dominanceFrontier"])==frontier,(proc_name,row,expected)
+                assert set(row["predecessors"])==pred[n],row
+                assert set(row["dominatorChildren"])=={v for v,r in actual.items() if r["immediateDominator"]==n},row
+            assert dom["reachableNodes"]==len(reachable),dom
+            assert dom["unsupportedConstructs"]==graph["unsupportedConstructs"],dom
+            dom_page=call("dm_get_dominators",path="/",name=proc_name,offset=1,limit=1,expectedRevision=dom["revision"])
+            assert dom_page["nodes"]["items"]==dom["nodes"]["items"][1:2],dom_page
         # Native rename uses the same semantic worker and never writes files.
         before_rename=(root/"probe.dm").read_bytes(),(root/"other.dm").read_bytes()
         rename=call("dm_prepare_rename",file="probe.dm",line=5,column=17,newName="probe_value_new",referenceFiles=["other.dm"])

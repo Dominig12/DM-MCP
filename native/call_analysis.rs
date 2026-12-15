@@ -674,6 +674,7 @@ pub(super) fn query(ctx:&dm::Context,tree:&ObjectTree,q:&Value,offset:usize,limi
     let coverage="AST calls and parameter expressions; declared receiver types, field chains and explicit return type paths are static candidates. No flow-sensitive inference, list element inference, dynamic colon resolution, runtime observation, implicit operator calls or callback registration";
     let result=match q["method"].as_str().unwrap_or("") {
         "control_flow"=>super::control_flow::query(ctx,proc,offset,limit)?,
+        "dominators"=>super::control_flow::dominators(ctx,proc,offset,limit)?,
         "reaching_definitions"=>{
             let input:Value=serde_json::from_str(q["code"].as_str().ok_or("Missing variable selector")?).map_err(|_|"Invalid variable selector")?;
             let name=input["variable"].as_str().ok_or("Missing variable name")?;

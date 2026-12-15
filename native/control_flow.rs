@@ -368,3 +368,125 @@ pub(super) fn reaching(ctx:&dm::Context,p:ProcRef,name:&str,binding_node:Option<
         "definitions":defs,"iterations":steps,"maxDefinitions":MAX_DEFINITIONS,"maxIterations":MAX_STEPS,"nodes":page(rows,offset,limit),
         "coverage":"May-reaching definitions before statement execution, on the modeled CFG only. Definition IDs equal CFG node IDs. Supports explicitly selected lexical declarations and parameters; rejects duplicate same-block declarations, self-referencing initializers, unsupported statements, ambiguous identity, complex expressions and indirect writes. No constant condition evaluation, implicit exception/control transfer, operator side effects or runtime proof."}))
 }
+
+// Cooper-Harvey-Kennedy immediate dominators over reachable CFG nodes.
+// Reverse postorder is computed iteratively to avoid graph-depth recursion.
+const MAX_DOMINANCE_WORK:usize=4_000_000;
+const MAX_FRONTIER_ENTRIES:usize=131_072;
+struct Dominance{
+    idom:Vec<Option<usize>>,
+    frontier:Vec<BTreeSet<usize>>,
+    predecessors:Vec<Vec<usize>>,
+    rpo:Vec<usize>,
+    passes:usize,
+    work:usize,
+}
+fn dominance_tick(work:&mut usize)->Result<(),String>{
+    *work+=1;
+    if *work>MAX_DOMINANCE_WORK{Err("Dominance analysis work budget exceeded".into())}else{Ok(())}
+}
+fn intersect_idom(mut a:usize,mut b:usize,rank:&[usize],idom:&[Option<usize>],work:&mut usize)->Result<usize,String>{
+    while a!=b{
+        dominance_tick(work)?;
+        if rank[a]>rank[b]{a=idom[a].ok_or("Missing dominator")?;}
+        else{b=idom[b].ok_or("Missing dominator")?;}
+    }
+    Ok(a)
+}
+impl Dominance{
+    fn build(b:&Builder)->Result<Self,String>{
+        let count=b.nodes.len();
+        let mut visited=vec![false;count];
+        let mut stack=vec![(ENTRY,false)];
+        let mut rpo=Vec::new();
+        while let Some((id,exit))=stack.pop(){
+            if exit{rpo.push(id);continue;}
+            if visited[id]{continue;}
+            visited[id]=true;
+            stack.push((id,true));
+            for edge in b.nodes[id].edges.iter().rev(){
+                if !visited[edge.target]{stack.push((edge.target,false));}
+            }
+        }
+        rpo.reverse();
+        let mut rank=vec![usize::MAX;count];
+        for (i,&id) in rpo.iter().enumerate(){rank[id]=i;}
+        let mut predecessors=vec![Vec::<usize>::new();count];
+        for &id in &rpo{
+            for edge in &b.nodes[id].edges{predecessors[edge.target].push(id);}
+        }
+        for pred in &mut predecessors{pred.sort_unstable();pred.dedup();}
+        let mut idom=vec![None;count];
+        idom[ENTRY]=Some(ENTRY);
+        let mut passes=0usize;
+        let mut work=0usize;
+        loop{
+            passes+=1;
+            let mut changed=false;
+            for &id in rpo.iter().skip(1){
+                dominance_tick(&mut work)?;
+                let mut candidate=None;
+                for &pred in &predecessors[id]{
+                    dominance_tick(&mut work)?;
+                    if idom[pred].is_none(){continue;}
+                    candidate=Some(match candidate{
+                        None=>pred,
+                        Some(other)=>intersect_idom(other,pred,&rank,&idom,&mut work)?,
+                    });
+                }
+                if let Some(parent)=candidate{
+                    if idom[id]!=Some(parent){idom[id]=Some(parent);changed=true;}
+                }
+            }
+            if !changed{break;}
+        }
+        let mut frontier=vec![BTreeSet::new();count];
+        let mut entries=0usize;
+        for &join in &rpo{
+            if predecessors[join].len()<2{continue;}
+            let stop=idom[join].ok_or("Missing join dominator")?;
+            for &pred in &predecessors[join]{
+                let mut runner=pred;
+                while runner!=stop{
+                    dominance_tick(&mut work)?;
+                    if frontier[runner].insert(join){
+                        entries+=1;
+                        if entries>MAX_FRONTIER_ENTRIES{return Err("Dominance frontier capacity exceeded".into());}
+                    }
+                    let parent=idom[runner].ok_or("Missing frontier dominator")?;
+                    if parent==runner{return Err("Invalid dominator chain".into());}
+                    runner=parent;
+                }
+            }
+        }
+        Ok(Self{idom,frontier,predecessors,rpo,passes,work})
+    }
+}
+pub(super) fn dominators(ctx:&dm::Context,p:ProcRef,offset:usize,limit:usize)->Result<Value,String>{
+    let code=p.get().code.as_ref().ok_or("Procedure has no parsed body")?;
+    let mut b=Builder::new(None,None,false);
+    let first=b.block(code,EXIT,None,0)?;
+    b.edge(ENTRY,first,"enter");
+    let d=Dominance::build(&b)?;
+    let mut children=vec![Vec::<usize>::new();b.nodes.len()];
+    for (id,parent) in d.idom.iter().enumerate(){
+        if let Some(parent)=parent{if *parent!=id{children[*parent].push(id);}}
+    }
+    let mut rank=vec![None;b.nodes.len()];
+    for (i,&id) in d.rpo.iter().enumerate(){rank[id]=Some(i);}
+    let rows=b.nodes.iter().enumerate().map(|(id,n)|json!({
+        "id":id,"kind":n.kind,"location":n.location.map(|l|loc(ctx,l)),
+        "reachableInGraph":d.idom[id].is_some(),"reversePostorder":rank[id],
+        "immediateDominator":if id==ENTRY{None}else{d.idom[id]},
+        "dominatorChildren":children[id],"predecessors":d.predecessors[id],
+        "dominanceFrontier":d.frontier[id]
+    })).collect();
+    Ok(json!({
+        "procedure":{"owner":if p.ty().is_root(){"/".to_owned()}else{p.ty().path.clone()},"name":p.name(),"definitionIndex":p.index()},
+        "entry":ENTRY,"reachableNodes":d.rpo.len(),"unreachableNodes":b.nodes.len()-d.rpo.len(),
+        "nodes":page(rows,offset,limit),"passes":d.passes,"work":d.work,
+        "maxWork":MAX_DOMINANCE_WORK,"maxFrontierEntries":MAX_FRONTIER_ENTRIES,
+        "allStatementKindsModeled":b.unsupported.is_empty(),"unsupportedConstructs":b.unsupported,"complete":false,
+        "coverage":"Immediate dominators and dominance frontiers of the modeled statement CFG. Only reachable predecessors are included. Entry and unreachable nodes have null immediateDominator. Opaque control flow, implicit exceptions, scheduling, expression-level branches and runtime feasibility are not modeled; not a runtime dominance or SSA soundness guarantee."
+    }))
+}
