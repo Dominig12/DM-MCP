@@ -401,20 +401,41 @@ fn resolve_point(f:&FileAnnotations,tree:&ObjectTree,location:dm::Location,hover
         if hover {if let Some(v)=target.as_mut(){enrich_hover(tree,v);}}
     (target,recognized)
 }
-// Compare semantic identity, not text alone. For inherited field values,
-// prefer the declaration identity and keep effective value location separate.
-fn same_symbol(a:&Value,b:&Value)->bool{
-    if a["kind"]!=b["kind"]||a["name"]!=b["name"]{return false;}
-    match a["kind"].as_str().unwrap_or(""){
-        "type"=>a["owner"]==b["owner"],
-        "var"=>{
-            let da=&a["declarationLocation"];let db=&b["declarationLocation"];
-            if !da.is_null()&&!db.is_null(){da==db}
-            else{!a["location"].is_null()&&a["location"]==b["location"]&&a["owner"]==b["owner"]}
-        }
-        "local"|"parameter"=>!a["location"].is_null()&&a["location"]==b["location"],
-        _=>false
+// Versioned, structural, revision-local identity. JSON arrays avoid
+// delimiter ambiguity and do not require a resident symbol registry.
+// Effective inherited value locations are not declaration identities.
+pub(super) fn type_id(path:&str)->String{
+    json!([1,"type",if path.is_empty(){"/"}else{path}]).to_string()
+}
+pub(super) fn proc_id(path:&str,name:&str,index:usize)->String{
+    json!([1,"proc",if path.is_empty(){"/"}else{path},name,index]).to_string()
+}
+fn valid_point(v:&Value)->bool{
+    v["file"].as_str().is_some_and(|s|!s.is_empty()&&s!="(unknown)")
+        &&v["line"].as_u64().is_some_and(|n|n>0)
+        &&v["column"].as_u64().is_some_and(|n|n>0)
+}
+pub(super) fn declaration_id(kind:&str,name:&str,point:&Value)->Option<String>{
+    if !valid_point(point){return None;}
+    Some(json!([1,kind,name,point["file"],point["line"],point["column"]]).to_string())
+}
+fn symbol_id(v:&Value)->Option<String>{
+    let kind=v["kind"].as_str()?;
+    let name=v["name"].as_str()?;
+    match kind{
+        "type"=>Some(type_id(v["owner"].as_str()?)),
+        "proc"=>Some(proc_id(v["owner"].as_str()?,name,usize::try_from(v["definitionIndex"].as_u64()?).ok()?)),
+        "var"=>declaration_id(kind,name,&v["declarationLocation"]).or_else(||{
+            let point=&v["location"];
+            if !valid_point(point){return None;}
+            Some(json!([1,"var_effective",v["owner"].as_str()?,name,point["file"],point["line"],point["column"]]).to_string())
+        }),
+        "macro"|"local"|"parameter"=>declaration_id(kind,name,&v["location"]),
+        _=>None,
     }
+}
+fn same_symbol(a:&Value,b:&Value)->bool{
+    symbol_id(a).is_some_and(|id|symbol_id(b).as_ref()==Some(&id))
 }
 impl PositionIndex{
     fn load<'a>(&'a mut self,ctx:&dm::Context,history:&DefineHistory,path:&str)->Result<&'a FileAnnotations,String>{
@@ -620,7 +641,17 @@ impl PositionIndex{
         let line=point["line"].as_u64().filter(|n|*n>0&&*n<=u32::MAX as u64).ok_or("Invalid line")? as u32;
         let column=point["column"].as_u64().filter(|n|*n>0&&*n<=u16::MAX as u64).ok_or("Invalid column")? as u16;
         let location=dm::Location{file:f.file,line,column};
-        let (target,recognized)=resolve_point(f,tree,location,q["method"]=="native_hover");
+        let (mut target,recognized)=resolve_point(f,tree,location,q["method"]=="native_hover");
+        let identity=target.as_ref().and_then(symbol_id);
+        if let Some(expected)=point["expectedSymbolId"].as_str(){
+            if identity.as_deref()!=Some(expected){return Err("Symbol identity changed or could not be verified; resolve the symbol again".into());}
+        }
+        if let Some(v)=target.as_mut(){
+            v["symbolId"]=json!(identity);
+            if let Some(id)=identity.as_ref(){
+                v["symbolHandle"]=json!(json!({"version":1,"symbolId":id,"file":path,"line":line,"column":column}).to_string());
+            }else{v["symbolHandle"]=Value::Null;}
+        }
         let status=if target.is_some(){"resolved_candidate"}else if recognized{"unresolved"}else{"unsupported_position"};
         Ok(json!({"file":path,"line":line,"column":column,"status":status,"total":target.is_some() as usize,
             "items":target.into_iter().collect::<Vec<_>>(),"annotationDiagnostics":f.errors,

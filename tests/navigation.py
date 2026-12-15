@@ -80,6 +80,20 @@ with tempfile.TemporaryDirectory() as temp:
         hover=call("dm_hover",file="probe.dm",line=5,column=17)
         assert hover["backend"]=="native" and hover["items"][0]["kind"]=="var",hover
         assert "declaredType" in hover["items"][0],hover
+        field_id=definition["items"][0]["symbolId"]
+        assert field_id and hover["items"][0]["symbolId"]==field_id,hover
+        field_search=call("dm_search_symbols",query="var/probe_value")
+        assert any(n["symbolId"]==field_id for n in field_search["items"]),field_search
+        assert tree["vars"][0]["symbolId"]==field_id,tree
+        handle=definition["items"][0]["symbolHandle"]
+        handle_refs=call("dm_find_symbol_references",symbolHandle=handle,expectedRevision=definition["revision"],referenceFiles=["other.dm"])
+        assert handle_refs["symbol"]["symbolId"]==field_id and handle_refs["total"]==2,handle_refs
+        invalid_handle=json.loads(handle)
+        invalid_handle["symbolId"]="wrong"
+        invalid=call("dm_find_symbol_references",symbolHandle=json.dumps(invalid_handle),expectedRevision=definition["revision"])
+        assert "error" in invalid,invalid
+        stale_handle=call("dm_find_symbol_references",symbolHandle=handle,expectedRevision=definition["revision"]+1)
+        assert "error" in stale_handle,stale_handle
         source=(root/"probe.dm").read_text(encoding="utf-8").splitlines()
         line=next(i for i,v in enumerate(source,1) if "return src.probe_run()" in v)
         column=source[line-1].index("probe_run")+2
@@ -97,6 +111,7 @@ with tempfile.TemporaryDirectory() as temp:
         second_macro=call("dm_find_references",file="probe.dm",line=second_macro_line,column=second_macro_col)
         assert second_macro["status"]=="macro_uses" and second_macro["total"]==1,second_macro
         assert macro_refs["symbol"]["location"]!=second_macro["symbol"]["location"],second_macro
+        assert macro_refs["symbol"]["symbolId"]!=second_macro["symbol"]["symbolId"],second_macro
         parent_line=next(i for i,v in enumerate(source,1) if "return ..()" in v)
         parent_col=source[parent_line-1].index("..")+1
         parent_target=call("dm_find_implementations",file="probe.dm",line=parent_line,column=parent_col)
@@ -159,9 +174,13 @@ with tempfile.TemporaryDirectory() as temp:
         proc_decl=call("dm_find_references",file="probe.dm",line=4,column=12)
         assert proc_decl["symbol"]["kind"]=="proc" and proc_decl["symbol"]["resolution"]=="procedure_declaration",proc_decl
         assert proc_decl["total"]==references["total"],proc_decl
+        assert proc_decl["symbol"]["symbolId"]==references["symbol"]["symbolId"],proc_decl
+        proc_search=call("dm_search_symbols",query="proc/probe_run")
+        assert any(n["symbolId"]==proc_decl["symbol"]["symbolId"] for n in proc_search["items"]),proc_search
         field_decl=call("dm_find_references",file="probe.dm",line=3,column=12,referenceFiles=["other.dm"])
         assert field_decl["symbol"]["kind"]=="var" and field_decl["symbol"]["resolution"]=="field_declaration",field_decl
         assert field_decl["total"]==cross["total"],field_decl
+        assert field_decl["symbol"]["symbolId"]==cross["symbol"]["symbolId"]==field_id,field_decl
         # The source position anchors identity but does not force the source
         # file into every batch. File and result pagination are independent.
         first_batch=call("dm_find_references",file="probe.dm",line=5,column=17,projectFileOffset=0,projectFileLimit=1)
@@ -184,6 +203,9 @@ with tempfile.TemporaryDirectory() as temp:
         local_decl_line=next(i for i,v in enumerate(source,1) if "var/local_value = amount" in v)
         local_decl=call("dm_find_references",file="probe.dm",line=local_decl_line,column=source[local_decl_line-1].index("local_value")+2)
         assert local_decl["symbol"]["resolution"]=="local_declaration" and local_decl["total"]==local["total"],local_decl
+        assert local_decl["symbol"]["symbolId"]==local["symbol"]["symbolId"],local_decl
+        local_handle=call("dm_find_symbol_references",symbolHandle=local_decl["symbol"]["symbolHandle"],expectedRevision=local_decl["revision"])
+        assert local_handle["symbol"]["symbolId"]==local["symbol"]["symbolId"] and local_handle["total"]==local["total"],local_handle
         access_result=chain_at("var/access_value = 0","access_value","dm_find_references")
         assert access_result.get("status")=="scoped_symbol_uses",access_result
         assert access_result.get("accessCounts")=={"read":3,"write":2,"read_write":2,"unknown":0},access_result

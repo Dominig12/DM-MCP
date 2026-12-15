@@ -13,7 +13,7 @@ impl Key {
         Self { owner: p.ty().path.clone(), name: p.name().to_owned(), index:p.index() }
     }
     fn value(&self) -> Value {
-        json!({"owner":if self.owner.is_empty(){"/"}else{&self.owner},"name":self.name,"definitionIndex":self.index})
+        json!({"owner":if self.owner.is_empty(){"/"}else{&self.owner},"name":self.name,"definitionIndex":self.index,"symbolId":super::position_index::proc_id(&self.owner,&self.name,self.index)})
     }
 }
 #[derive(Clone)]

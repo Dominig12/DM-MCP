@@ -227,11 +227,13 @@ public sealed class DmTools(Workspace workspace)
         => workspace.PrepareRename(file, line, column, newName, offset, limit, expectedRevision, cancellationToken, referenceFiles);
 
     [McpServerTool(Name = "dm_find_references"), Description("Native: procedure call sites, historical macro uses, or resolved variable/local/parameter/absolute type uses in selected active files. referenceFiles adds up to 15 files for fields/types only. projectFileOffset enables paged scans of active project files (projectFileLimit 1–16); page matches separately with offset. All results are partial; AST expression roles classify resolved source tokens as read/write/read_write; unmatched or ambiguous accesses unknown. Bounded last-batch cache for pagination. One-based DM lexer coordinates; LSP uses UTF-16.")]
-    public Task<string> References(string file, int line, int column, int offset = 0, int limit = 30, long? expectedRevision=null, string[]? referenceFiles=null, int? projectFileOffset=null, int projectFileLimit=16, CancellationToken cancellationToken = default)
+    public Task<string> References(string file, int line, int column, int offset = 0, int limit = 30, long? expectedRevision=null, string[]? referenceFiles=null, int? projectFileOffset=null, int projectFileLimit=16, string? expectedSymbolId=null, CancellationToken cancellationToken = default)
     {
+        if(expectedSymbolId is not null&&(expectedSymbolId.Length>16384||!expectedRevision.HasValue))
+            throw new ArgumentException("Expected symbol identity requires a revision and a bounded identifier.");
         if(workspace.Options.NavigationBackend!="native")
         {
-            if(referenceFiles is {Length:>0}||projectFileOffset.HasValue)throw new ArgumentException("Explicit reference files and project batches require native navigation.");
+            if(referenceFiles is {Length:>0}||projectFileOffset.HasValue||expectedSymbolId is not null)throw new ArgumentException("Explicit files, project batches and symbol identity checks require native navigation.");
             return Position("textDocument/references",file,line,column,offset,limit,cancellationToken);
         }
         if(line<1||column<1||column>ushort.MaxValue)throw new ArgumentException("Expected one-based DM source coordinates.");
@@ -244,7 +246,22 @@ public sealed class DmTools(Workspace workspace)
         }
         var files=(referenceFiles??[]).Select(p=>workspace.FileInRoot(p,".dm")).Distinct().ToArray();
         return workspace.Graph("native_references",workspace.FileInRoot(file,".dm"),
-            JsonSerializer.Serialize(new {line,column,referenceFiles=files,projectFileOffset,projectFileLimit,projectRoot=projectFileOffset.HasValue?workspace.Root:null}),false,offset,limit,cancellationToken,expectedRevision:expectedRevision);
+            JsonSerializer.Serialize(new {line,column,referenceFiles=files,projectFileOffset,projectFileLimit,expectedSymbolId,projectRoot=projectFileOffset.HasValue?workspace.Root:null}),false,offset,limit,cancellationToken,expectedRevision:expectedRevision);
+    }
+
+    [McpServerTool(Name = "dm_find_symbol_references"), Description("Reuse a native definition/hover/reference symbolHandle and its response revision to find references. Revalidates the original source anchor against its structural symbolId; rejects stale/mismatched identity. Same reference coverage and file-batch pagination as dm_find_references. Handles are session-local, not authorization tokens.")]
+    public Task<string> SymbolReferences(string symbolHandle,long expectedRevision,int offset=0,int limit=30,string[]? referenceFiles=null,int? projectFileOffset=null,int projectFileLimit=16,CancellationToken cancellationToken=default)
+    {
+        if(string.IsNullOrEmpty(symbolHandle)||symbolHandle.Length>32768)throw new ArgumentException("Invalid symbol handle length.");
+        using var doc=JsonDocument.Parse(symbolHandle);
+        var handle=doc.RootElement;
+        if(handle.ValueKind!=JsonValueKind.Object||!handle.TryGetProperty("version",out var version)||!version.TryGetInt32(out var v)||v!=1||
+           !handle.TryGetProperty("symbolId",out var identity)||identity.ValueKind!=JsonValueKind.String||
+           !handle.TryGetProperty("file",out var file)||file.ValueKind!=JsonValueKind.String||
+           !handle.TryGetProperty("line",out var line)||!line.TryGetInt32(out var row)||
+           !handle.TryGetProperty("column",out var column)||!column.TryGetInt32(out var col))
+            throw new ArgumentException("Invalid version 1 symbol handle.");
+        return References(file.GetString()!,row,col,offset,limit,expectedRevision,referenceFiles,projectFileOffset,projectFileLimit,identity.GetString(),cancellationToken);
     }
 
     [McpServerTool(Name = "dm_hover"), Description("Get structured symbol type, signature and bounded documentation at one-based DM lexer coordinates (UTF-16 in LSP comparison mode).")]

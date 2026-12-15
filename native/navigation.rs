@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use super::{loc,preprocessor_index::PreprocessorIndex};
+use super::{loc,preprocessor_index::PreprocessorIndex,position_index::{type_id,proc_id,declaration_id}};
 use dreammaker as dm;
 use dm::objtree::{ObjectTree,TypeRef};
 use serde_json::{Value,json};
@@ -12,7 +12,7 @@ fn proc_kind(ty:TypeRef,name:&str)->u32{
 }
 fn stub(ctx:&dm::Context,ty:TypeRef)->Value{
     json!({"name":ty.name(),"path":if ty.is_root(){"/"}else{ty.path.as_str()},"kind":5,
-        "location":location(ctx,ty.location),"vars":[],"procs":[],"children":[],
+        "location":location(ctx,ty.location),"symbolId":type_id(&ty.path),"vars":[],"procs":[],"children":[],
         "n_vars":ty.vars.len(),"n_procs":ty.procs.len(),"n_children":ty.len_children()})
 }
 struct Page{
@@ -54,7 +54,8 @@ pub(super) fn type_view(ctx:&dm::Context,tree:&ObjectTree,q:&Value,limit:usize)-
     for name in var_names{
         let v=ty.vars.get(name.as_str()).ok_or("Variable disappeared")?;
         vars.add(||json!({"name":name.to_string(),"kind":if v.declaration.as_ref().is_some_and(|d|d.var_type.flags.is_const()){14}else{8},
-            "location":location(ctx,v.value.location),"is_declaration":v.declaration.is_some()}));
+            "location":location(ctx,v.value.location),"is_declaration":v.declaration.is_some(),
+            "symbolId":ty.get_var_declaration(name.as_str()).and_then(|d|declaration_id("var",name.as_str(),&location(ctx,d.location)))}));
     }
     let mut proc_names:Vec<_>=ty.procs.keys().collect();proc_names.sort_by(|a,b|a.as_str().cmp(b.as_str()));
     for name in proc_names{
@@ -62,7 +63,7 @@ pub(super) fn type_view(ctx:&dm::Context,tree:&ObjectTree,q:&Value,limit:usize)-
         for (index,value) in p.value.iter().enumerate(){
             procs.add(||json!({"name":name.to_string(),"kind":proc_kind(ty,name.as_str()),"location":location(ctx,value.location),
                 "is_verb":if index==0{p.declaration.as_ref().map(|d|d.kind.is_verb())}else{None},
-                "definitionIndex":index}));
+                "definitionIndex":index,"symbolId":proc_id(&ty.path,name.as_str(),index)}));
         }
     }
     let mut result=stub(ctx,ty);
@@ -85,7 +86,7 @@ pub(super) fn search(ctx:&dm::Context,tree:&ObjectTree,pp:&PreprocessorIndex,q:&
         let matches=|v:&str|simplify(v).starts_with(&needle);
         if matches!(mode,"all"|"macro"){
             pp.visit_macro_symbols(|name,l|{
-                if matches(name){page.add(||json!({"name":name,"kind":14,"location":location(ctx,l),"symbolType":"macro"}));}
+                if matches(name){page.add(||json!({"name":name,"kind":14,"location":location(ctx,l),"symbolType":"macro","symbolId":declaration_id("macro",name,&location(ctx,l))}));}
             });
         }
         if mode!="macro"{
@@ -94,14 +95,14 @@ pub(super) fn search(ctx:&dm::Context,tree:&ObjectTree,pp:&PreprocessorIndex,q:&
             for ty in types{
                 if !ty.is_root()&&((mode=="all"&&matches(ty.name()))||(mode=="type"&&ty.path.to_lowercase().contains(&path_query))){
                     page.add(||json!({"name":ty.name(),"kind":5,"path":ty.path,"containerName":ty.parent_path_str(),
-                        "location":location(ctx,ty.location),"symbolType":"type"}));
+                        "location":location(ctx,ty.location),"symbolType":"type","symbolId":type_id(&ty.path)}));
                 }
                 if matches!(mode,"all"|"var"){
                     let mut names:Vec<_>=ty.vars.keys().collect();names.sort_by(|a,b|a.as_str().cmp(b.as_str()));
                     for name in names{
                         if let Some(decl)=ty.vars.get(name.as_str()).and_then(|v|v.declaration.as_ref()){
                             if matches(name.as_str()){page.add(||json!({"name":name.to_string(),"kind":8,"containerName":ty.path,
-                                "location":location(ctx,decl.location),"symbolType":"var"}));}
+                                "location":location(ctx,decl.location),"symbolType":"var","symbolId":declaration_id("var",name.as_str(),&location(ctx,decl.location))}));}
                         }
                     }
                 }
@@ -110,7 +111,7 @@ pub(super) fn search(ctx:&dm::Context,tree:&ObjectTree,pp:&PreprocessorIndex,q:&
                     for name in names{
                         if let Some(decl)=ty.procs.get(name.as_str()).and_then(|v|v.declaration.as_ref()){
                             if matches(name.as_str()){page.add(||json!({"name":name.to_string(),"kind":proc_kind(ty,name.as_str()),
-                                "containerName":ty.path,"location":location(ctx,decl.location),"symbolType":"proc"}));}
+                                "containerName":ty.path,"location":location(ctx,decl.location),"symbolType":"proc","definitionIndex":0,"symbolId":proc_id(&ty.path,name.as_str(),0)}));}
                         }
                     }
                 }
