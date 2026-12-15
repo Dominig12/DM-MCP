@@ -316,7 +316,7 @@ public sealed class Workspace : IDisposable
                 // with hit counters are not cached at the host layer.
                 string? cacheKey=method is "context" or "proc" or "subtypes" or "overrides" or "var_context" or "var_list" or
                     "pp_info" or "pp_search" or "pp_macro" or "pp_uses" or "pp_includes" or "pp_dependencies" or "pp_membership" or
-                    "runtime_procs" or "procedure_inventory" or "resource_types" or "native_symbols" or "native_type"
+                    "runtime_procs" or "procedure_inventory" or "resource_types" or "native_symbols" or "native_type" or "native_document" or "native_definition"
                     ? JsonSerializer.Serialize(parameters):null;
                 if(cacheKey is not null&&graphCache.TryGetValue(cacheKey,out var cached)&&current==CurrentRevision)
                 {
@@ -328,7 +328,7 @@ public sealed class Workspace : IDisposable
                 if (current != Interlocked.Read(ref revision)) continue;
                 if (answer.TryGetProperty("error", out var error))
                     return JsonSerializer.Serialize(new { error = error.GetString(), revision = current });
-                if (method is "diagnostics" or "var_context" or "var_list" or "resource_refs" or "resource_types" or "resource_names" or "pp_dependencies" or "pp_membership" or "runtime_procs" or "procedure_inventory" or "profile_coverage" or "native_symbols" or "native_type")
+                if (method is "diagnostics" or "var_context" or "var_list" or "resource_refs" or "resource_types" or "resource_names" or "pp_dependencies" or "pp_membership" or "runtime_procs" or "procedure_inventory" or "profile_coverage" or "native_symbols" or "native_type" or "native_document" or "native_definition")
                 {
                     var data = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(answer.GetProperty("result").GetRawText())!;
                     data["revision"] = JsonSerializer.SerializeToElement(current);

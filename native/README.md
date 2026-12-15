@@ -13,3 +13,5 @@ The separate resource helper is native/dm_mcp_resources.rs, built as a dmm-tools
 Resource reference index source: native/resource_index.rs.
 
 Native navigation source: native/navigation.rs (GPL-3.0-or-later).
+
+Position annotation source: native/position_index.rs (GPL-3.0-or-later).

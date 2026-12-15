@@ -6,6 +6,7 @@ mod diagnostics;
 mod constant_values;
 mod resource_index;
 mod navigation;
+mod position_index;
 use dreammaker as dm;
 use dm::objtree::{ObjectTree, TypeRef};
 use serde_json::{Value, json};
@@ -56,7 +57,7 @@ fn member(ctx: &dm::Context, ty: TypeRef<'_>, name: &str, proc_kind: bool) -> Op
             "location":loc(ctx,v.value.location)}))
     }
 }
-fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse: &mut call_analysis::ReverseIndex, pp: &preprocessor_index::PreprocessorIndex, diagnostics: &mut diagnostics::Diagnostics, fatal: bool, resources: &mut resource_index::ResourceIndex) -> Result<Value,String> {
+fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse: &mut call_analysis::ReverseIndex, pp: &preprocessor_index::PreprocessorIndex, diagnostics: &mut diagnostics::Diagnostics, fatal: bool, resources: &mut resource_index::ResourceIndex, history: Option<&dm::preprocessor::DefineHistory>, positions: &mut position_index::PositionIndex) -> Result<Value,String> {
     let method=q["method"].as_str().ok_or("Missing method")?;
     if method=="diagnostics" {
         let offset=q["offset"].as_u64().unwrap_or(0).min(u32::MAX as u64) as usize;
@@ -67,6 +68,16 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse
         return constant_values::evaluate(q["name"].as_str().unwrap_or(""));
     }
     if fatal {return Err("Fatal parse: inspect dm_get_diagnostics before semantic queries".into());}
+    if matches!(method,"native_document"|"native_definition"){
+        let offset=q["offset"].as_u64().unwrap_or(0).min(u32::MAX as u64) as usize;
+        let limit=q["limit"].as_u64().unwrap_or(30).clamp(1,100) as usize;
+        let mut result=positions.query(ctx,tree,history.ok_or("No preprocessor history")?,q,offset,limit)?;
+        result["backend"]=json!("native");
+        result["locationFormat"]=json!("dm-one-based-point");
+        result["parseErrors"]=json!(errors);
+        result["partial"]=json!(errors>0||result["annotationDiagnostics"].as_u64().unwrap_or(0)>0);
+        return Ok(result);
+    }
     if matches!(method,"native_symbols"|"native_type"){
         let offset=q["offset"].as_u64().unwrap_or(0).min(u32::MAX as u64) as usize;
         let limit=q["limit"].as_u64().unwrap_or(30).clamp(1,100) as usize;
@@ -321,7 +332,7 @@ fn main() -> Result<(),Box<dyn std::error::Error>> {
     let arg=std::env::args().nth(1).ok_or("DME required")?;
     let mut ctx=dm::Context::default();
     let dme=ctx.configure_from_dme(Path::new(&arg));
-    let (fatal,tree,preprocessor)=match dm::Preprocessor::new(&ctx,dme) {
+    let (fatal,tree,preprocessor,history)=match dm::Preprocessor::new(&ctx,dme) {
         Ok(mut pp)=>{
             pp.enable_annotations();
             let (fatal,tree)={
@@ -329,16 +340,16 @@ fn main() -> Result<(),Box<dyn std::error::Error>> {
                 parser.enable_procs();
                 parser.parse_object_tree_2()
             };
-            let index=if fatal{preprocessor_index::PreprocessorIndex::default()}else{
+            let (index,history)=if fatal{(preprocessor_index::PreprocessorIndex::default(),None)}else{
                 let annotations=pp.take_annotations().unwrap_or_default();
                 let history=pp.finalize();
-                preprocessor_index::PreprocessorIndex::build(&ctx,history,annotations)
+                (preprocessor_index::PreprocessorIndex::build(&ctx,&history,annotations),Some(history))
             };
-            (fatal,tree,index)
+            (fatal,tree,index,history)
         }
         Err(e)=>{
             ctx.errors_mut().push(e);
-            (true,ObjectTree::default(),preprocessor_index::PreprocessorIndex::default())
+            (true,ObjectTree::default(),preprocessor_index::PreprocessorIndex::default(),None)
         }
     };
     let errors=ctx.errors().iter().filter(|e|e.severity()==dm::Severity::Error).count();
@@ -349,10 +360,11 @@ fn main() -> Result<(),Box<dyn std::error::Error>> {
     out.flush()?;
     let mut reverse = call_analysis::ReverseIndex::default();
     let mut resources = resource_index::ResourceIndex::default();
+    let mut positions = position_index::PositionIndex::default();
     for line in io::stdin().lock().lines() {
         let line=line?;
         let answer=match serde_json::from_str::<Value>(&line) {
-            Ok(q)=>match query(&ctx,&tree,&q,errors,&mut reverse,&preprocessor,&mut diagnostics,fatal,&mut resources) {Ok(v)=>json!({"result":v}),Err(e)=>json!({"error":e})},
+            Ok(q)=>match query(&ctx,&tree,&q,errors,&mut reverse,&preprocessor,&mut diagnostics,fatal,&mut resources,history.as_ref(),&mut positions) {Ok(v)=>json!({"result":v}),Err(e)=>json!({"error":e})},
             Err(e)=>json!({"error":e.to_string()}),
         };
         writeln!(out,"{answer}")?;

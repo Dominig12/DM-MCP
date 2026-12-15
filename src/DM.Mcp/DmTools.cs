@@ -159,10 +159,12 @@ public sealed class DmTools(Workspace workspace)
         => workspace.Graph("overrides", path, name, false, offset, limit, cancellationToken);
 
     [McpServerTool(Name = "dm_document_symbols"), Description("List semantic symbols for a .dm source file relative to the project root.")]
-    public Task<string> Symbols(string file, int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
+    public Task<string> Symbols(string file, int offset = 0, int limit = 30, long? expectedRevision = null, CancellationToken cancellationToken = default)
     {
         var full = workspace.FileInRoot(file, ".dm");
-        return workspace.Semantic("textDocument/documentSymbol", new { textDocument = new { uri = new Uri(full).AbsoluteUri } }, full, offset, limit, cancellationToken);
+        if(workspace.Options.NavigationBackend=="native")
+            return workspace.Graph("native_document",full,null,false,offset,limit,cancellationToken,expectedRevision:expectedRevision);
+        return workspace.Semantic("textDocument/documentSymbol", new { textDocument = new { uri = new Uri(full).AbsoluteUri } }, full, offset, limit, cancellationToken,expectedRevision:expectedRevision);
     }
 
     private Task<string> Position(string method, string file, int line, int column, int offset, int limit, CancellationToken token)
@@ -172,9 +174,14 @@ public sealed class DmTools(Workspace workspace)
         return workspace.Semantic(method, new { textDocument = new { uri = new Uri(full).AbsoluteUri }, position = new { line = line - 1, character = column - 1 }, context = new { includeDeclaration = true } }, full, offset, limit, token);
     }
 
-    [McpServerTool(Name = "dm_get_definition"), Description("Find a symbol definition at a source position. Line and UTF-16 column are one-based.")]
+    [McpServerTool(Name = "dm_get_definition"), Description("Find static definition candidates at a source position. Native mode uses one-based DM lexer coordinates; LSP mode uses one-based UTF-16 coordinates. Dynamic and unsupported constructs may be unresolved.")]
     public Task<string> Definition(string file, int line, int column, CancellationToken cancellationToken = default)
-        => Position("textDocument/definition", file, line, column, 0, 30, cancellationToken);
+    {
+        if(workspace.Options.NavigationBackend!="native")
+            return Position("textDocument/definition",file,line,column,0,30,cancellationToken);
+        if(line<1||column<1||column>ushort.MaxValue)throw new ArgumentException("Expected one-based DM source coordinates.");
+        return workspace.Graph("native_definition",workspace.FileInRoot(file,".dm"),JsonSerializer.Serialize(new {line,column}),false,0,30,cancellationToken);
+    }
 
     [McpServerTool(Name = "dm_prepare_rename"), Description("Read-only reference-based rename preview at a source identifier. Shows exact-token candidate replacements, approximate locations for manual review, file SHA-256, revision and global name collision hints. Never applies edits or claims complete/safe rename. ASCII identifiers and source lines only.")]
     public Task<string> PrepareRename(string file, int line, int column, string newName, int offset = 0, int limit = 30, long? expectedRevision = null, CancellationToken cancellationToken = default)

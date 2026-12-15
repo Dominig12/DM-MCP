@@ -53,7 +53,7 @@ where I:IntoIterator, F:FnMut(I::Item)->Value {
         "oversizedItem":end==start && start<total,"items":items})
 }
 impl PreprocessorIndex {
-    pub(super) fn build(ctx:&dm::Context,history:DefineHistory,annotations:AnnotationTree)->Self{
+    pub(super) fn build(ctx:&dm::Context,history:&DefineHistory,annotations:AnnotationTree)->Self{
         let mut result=Self::default();
         for (span,(name,define)) in history.iter(){
             let full=define.display_with_name(name).to_string();

@@ -53,8 +53,18 @@ with tempfile.TemporaryDirectory() as temp:
         assert status["graphStarts"]==1 and status["workerStarts"]==0 and status["graphCacheHits"]>=1,status
         perf=call("dm_get_performance")
         assert perf["processes"]["languageServer"] is None and perf["processes"]["semanticWorker"] is not None,perf
-        doc=call("dm_document_symbols",file="probe.dm")
-        assert doc["total"]>0,doc
+        doc=call("dm_document_symbols",file="probe.dm",limit=100)
+        assert doc["backend"]=="native" and any(v["name"]=="probe_run" for v in doc["items"]),doc
+        assert any(v["name"]=="probe_value" for v in doc["items"]),doc
+        definition=call("dm_get_definition",file="probe.dm",line=5,column=17)
+        assert definition["items"][0]["name"]=="probe_value",definition
+        assert definition["items"][0]["location"]["line"]==3,definition
+        macro=call("dm_get_definition",file="probe.dm",line=3,column=24)
+        assert macro["items"][0]["kind"]=="macro" and macro["items"][0]["location"]["line"]==1,macro
+        native_status=call("dm_index_status")
+        assert native_status["graphStarts"]==1 and native_status["workerStarts"]==0,native_status
+        # A remaining LSP-only request still exercises residency switching.
+        call("dm_hover",file="probe.dm",line=5,column=17)
         switched=call("dm_get_performance")
         assert switched["processes"]["semanticWorker"] is None and switched["processes"]["languageServer"] is not None,switched
         context=call("dm_get_type_context",path="/datum/probe")
