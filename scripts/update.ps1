@@ -41,7 +41,15 @@ try {
     Expand-Archive -LiteralPath $zip -DestinationPath $stage
     $candidate = Join-Path $stage $exe
     if (-not (Test-Path -LiteralPath $candidate) -or (Get-Content -LiteralPath (Join-Path $stage 'version.txt') -Raw).Trim() -ne $tag) { throw 'Invalid package.' }
-    if ($IsLinux) { & chmod +x $candidate; if ($LASTEXITCODE) { throw 'chmod failed.' } }
+    if ($IsLinux) {
+        & chmod +x $candidate
+        if ($LASTEXITCODE) { throw 'chmod failed.' }
+        $treeWorker = Join-Path $stage 'tools/dm-mcp-tree'
+        if (Test-Path -LiteralPath $treeWorker) {
+            & chmod +x $treeWorker
+            if ($LASTEXITCODE) { throw 'chmod failed for semantic tree worker.' }
+        }
+    }
     & $candidate --version
     if ($LASTEXITCODE) { throw 'New executable failed its smoke check.' }
     if (-not $SkipDependencies) { & (Join-Path $stage 'install-deps.ps1') -Destination (Join-Path $InstallDir 'tools') }

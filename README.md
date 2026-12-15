@@ -93,7 +93,7 @@ python tests/smoke.py ./dist/app/dm-mcp.exe
 # python tests/smoke.py ./dist/app/dm-mcp
 ```
 
-CI builds and integration-tests on Windows and Linux against real upstream SpacemanDMM. A successful main build publishes version v0.1.RUN_NUMBER with ZIP archives and SHA-256 files; PRs only produce CI artifacts. No secrets required beyond the standard GitHub Actions token with repository contents write permission.
+CI builds and integration-tests on Windows and Linux against real upstream SpacemanDMM. A successful build of the current main HEAD publishes version v0.1.RUN_NUMBER; superseded commits retain their CI artifacts but do not publish a release with ZIP archives and SHA-256 files; PRs only produce CI artifacts. No secrets required beyond the standard GitHub Actions token with repository contents write permission. This avoids GitHub's restriction on creating release tags for older commits with differing workflow files.
 
 ## Scope / limitations
 

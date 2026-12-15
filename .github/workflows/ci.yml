@@ -84,8 +84,22 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          head_sha() { gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha; }
+          current="$(head_sha)"
+          if [[ "$current" != "$SHA" ]]; then
+            echo "::notice::Skipping superseded commit $SHA (main is $current); tested artifacts remain available."
+            exit 0
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG already exists; leaving immutable assets unchanged."
           else
-            gh release create "$TAG" release/* --target "$SHA" --title "DM-MCP $TAG" --generate-notes --latest
+            if ! gh release create "$TAG" release/* --target "$SHA" --title "DM-MCP $TAG" --generate-notes --latest; then
+              current="$(head_sha)"
+              if [[ "$current" != "$SHA" ]]; then
+                echo "::notice::Main advanced while publishing; leaving the tested artifacts on this run."
+                exit 0
+              fi
+              echo "::error::Release failed for current main commit; inspect GitHub permissions or service errors."
+              exit 1
+            fi
           fi
