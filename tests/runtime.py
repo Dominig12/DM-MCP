@@ -8,7 +8,7 @@ with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)
     artifact = root / "probe.dmb"
     if real:
-        (root / "probe.dm").write_text('/world/New()\n    ..()\n    world.log << "DM_MCP_RUNTIME_READY"\n    spawn(1)\n        var/datum/missing = null\n        missing:runtime_probe()\n', encoding="utf-8")
+        (root / "probe.dm").write_text('/datum/proc/runtime_probe()\n    return 1\n\n/world/New()\n    ..()\n    world.log << "DM_MCP_RUNTIME_READY"\n    spawn(1)\n        var/datum/missing = null\n        missing.runtime_probe()\n', encoding="utf-8")
         (root / "probe.dme").write_text('#include "probe.dm"\n', encoding="utf-8")
         subprocess.run(["DreamMaker", "probe.dme"], cwd=root, check=True, timeout=60)
         assert artifact.is_file()
