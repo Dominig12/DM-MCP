@@ -264,9 +264,9 @@ public sealed class DmTools(Workspace workspace)
         =>workspace.ShardStore.PlanInvalidation(expectedBundleId,expectedSourceFingerprint,offset,limit,
             dependencyFile,dependencySymbolId,dependencyDirection,dependencyOffset,cancellationToken);
 
-    [McpServerTool(Name = "dm_reference_cache_validate"), Description("Validate a bundle against a fresh DME parse. By default, compare freshly rebuilt rows. Pass restore=true to restore bounded rows from an operator-controlled version 3 cache when reference inputs and restore coverage checks match. Requires the exact bundle ID.")]
-    public Task<string> ReferenceCacheValidate(string expectedBundleId,bool restore=false,CancellationToken cancellationToken=default)
-        =>workspace.ShardStore.ValidateAndWarm(expectedBundleId,restore,cancellationToken);
+    [McpServerTool(Name = "dm_reference_cache_validate"), Description("Validate a bundle against a fresh DME parse. By default, compare freshly rebuilt rows. Pass restore=true for an operator-controlled version 3 cache. Add selective=true to reuse independently verified shards after DM edits or adopt a clean worker for rebuilding. Requires the exact bundle ID.")]
+    public Task<string> ReferenceCacheValidate(string expectedBundleId,bool restore=false,bool selective=false,CancellationToken cancellationToken=default)
+        =>workspace.ShardStore.ValidateAndWarm(expectedBundleId,restore,selective,cancellationToken);
 
     [McpServerTool(Name = "dm_reference_cache_capture"), Description("Explicitly capture up to eight active DM files from the same fresh semantic parse used for a source/dependency fingerprint, and atomically save a bounded bundle. Supply expectedBundleId to replace an existing bundle. Requires external DM_MCP_REFERENCE_CACHE_DIR. Never restores semantic data.")]
     public Task<string> ReferenceCacheCapture(string[] files,string? expectedBundleId=null,CancellationToken cancellationToken=default)

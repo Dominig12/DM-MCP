@@ -9,6 +9,7 @@ mod resource_index;
 mod navigation;
 mod position_index;
 mod semantic_dependencies;
+mod edit_fingerprints;
 use dreammaker as dm;
 use dm::objtree::{ObjectTree, TypeRef};
 use serde_json::{Value, json};
@@ -72,6 +73,10 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse
     if fatal {return Err("Fatal parse: inspect dm_get_diagnostics before semantic queries".into());}
     if method=="semantic_dependencies" {
         return semantic_dependencies::project(ctx,tree,q["files"].as_array().ok_or("Missing dependency files")?);
+    }
+    if method=="semantic_edit_fingerprints" {
+        if errors>0{return Err("Fingerprint observation requires a parse without errors".into());}
+        return Ok(edit_fingerprints::observe(ctx,tree,history.ok_or("Missing preprocessor history")?,q));
     }
     if method=="native_restore_reference_shards" {
         if errors>0{return Err("Restore requires a parse without errors".into());}

@@ -52,3 +52,24 @@ Use the revision pinned in [the BlueMoon workflow](.github/workflows/bluemoon.ym
 Use `--reference-cache` to add explicit capture and restoration on the subsystem source file. Run this variant on a clean source checkout so build output, package directories and links do not consume the workspace scan budget or make reference input coverage incomplete.
 
 On the pinned BlueMoon revision `5114c946b581d1d3e13f455f44e52dd680d65fc8`, the Windows reference-cache runs captured 265 uses and 151 candidate-count rows for `code/controllers/subsystem.dm`. Native navigation used one worker with a peak RSS of 936 MiB. The bundle was 11,234,016 bytes. Capture took 24.4–27.0 s and restoration took 22.8–28.2 s end to end. Within restoration, startup and parse took 11.5–16.2 s, and the restore request took 4.2–5.0 ms with zero shard builds. The restoration worker peaked at 963 MiB. A shard export after restoration hit the live cache and found the original count. The original verbose edge transport reached its existing 8 MiB limit on this project. The compact preprocessor path table allowed capture under the same limit.
+
+## Selective DM edit results
+
+```powershell
+python tests/benchmark_incremental.py dist/app/dm-mcp.exe --runs 3 --output dist/benchmark-dm-edit.json
+```
+
+Three paired runs on the same Windows fixture and SDK versions compare `restore=true, selective=true` against a new host with an empty index at the edited revision. The benchmark drains all reference pages and compares the symbol, every reference row, totals and access counts. The clean query includes native startup and a full reference rebuild. The selective column includes validation and the first reference query. For each column the median is computed from its end-to-end times.
+
+| Edit | Result | Selective workflow | Clean rebuild | Shards rebuilt, selective / clean |
+| --- | --- | ---: | ---: | ---: |
+| Procedure body | One shard restored | 214.5 ms | 203.0 ms | 1 / 2 |
+| Field declaration | Fresh reference index | 212.0 ms | 203.1 ms | 2 / 2 |
+| Procedure signature | Fresh reference index | 206.6 ms | 172.9 ms | 2 / 2 |
+| Macro | Fresh reference index | 206.5 ms | 164.2 ms | 2 / 2 |
+| Inheritance | Fresh reference index | 193.3 ms | 150.5 ms | 2 / 2 |
+| Bulk source changes | Fresh reference index | 252.7 ms | 151.1 ms | 2 / 2 |
+
+All reference pages matched the clean rebuild in all 18 comparisons. After the procedure-body edit, the first query following validation took a median of 24.5 ms and built one shard. The complete validation-plus-query workflow took longer than a clean rebuild on this fixture. Validation includes a full DME parse and source hash scans.
+
+On the pinned BlueMoon checkout, project-wide declaration, preprocessor and implementation fingerprint capture streamed 872,429,854 bytes into digests in 4.13 s. The 12,416,679-byte bundle restored one shard with zero shard builds. That run verified fingerprint capture and exact restoration on the unchanged checkout. The edit comparison used the isolated fixture above.

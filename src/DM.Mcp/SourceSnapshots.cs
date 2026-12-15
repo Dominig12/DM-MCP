@@ -221,7 +221,8 @@ internal sealed class SourceSnapshots(Workspace workspace)
     // A conservative, read-only environment observation. Fresh parse
     // between two byte-hash scans; never authorizes semantic cache reuse.
     internal async Task<string> SemanticFingerprint(string? expectedFingerprint,int offset,int limit,CancellationToken token,
-        string[]? shardFiles=null,JsonElement? expectedShards=null,JsonElement? restoreShards=null,string? expectedReferenceFingerprint=null)
+        string[]? shardFiles=null,JsonElement? expectedShards=null,JsonElement? restoreShards=null,
+        string? expectedReferenceFingerprint=null,SemanticEditFingerprints.Baseline? editBaseline=null)
     {
         await control.WaitAsync(token);
         try
@@ -232,13 +233,29 @@ internal sealed class SourceSnapshots(Workspace workspace)
             var dme=Relative(workspace.Dme());
             var analyzerHash=await HashFile(analyzer,token);
             var before=await ScanFiles(token);
+            var beforeFingerprint=Fingerprint(before.files);
+            bool capture=shardFiles is not null&&!expectedShards.HasValue&&!restoreShards.HasValue;
+            static bool IsDm(Entry file)=>Path.GetExtension(file.file).Equals(".dm",StringComparison.OrdinalIgnoreCase);
+            bool compareEdit=editBaseline is not null&&!editBaseline.sources.Where(IsDm).SequenceEqual(before.files.Where(IsDm));
+            string[]? editBodyFiles=null;
+            if(compareEdit&&editBaseline is not null&&before.files.Length==editBaseline.sources.Length&&
+                before.files.Zip(editBaseline.sources).All(pair=>Paths.Equals(pair.First.file,pair.Second.file)&&
+                    (IsDm(pair.First)||pair.First==pair.Second)))
+            {
+                var changed=before.files.Zip(editBaseline.sources)
+                    .Where(pair=>pair.First!=pair.Second).Select(pair=>pair.First.file).Take(65).ToArray();
+                if(changed.Length<=64)
+                    editBodyFiles=shardFiles!.Concat(changed.Select(file=>Path.Combine(workspace.Root,file))).Distinct(Paths).ToArray();
+            }
+            SemanticEditFingerprints.Selection? selection=null;
+            bool rebuildAfterEdit=false;
             // Finish is also used by verified warm-up, inside the workspace
             // gate and before the fresh worker can be installed as resident.
             async Task<string> Finish(JsonElement graph,CancellationToken checkToken)
             {
             var after=await ScanFiles(checkToken);
             var sourceFingerprint=Fingerprint(after.files);
-            if(Fingerprint(before.files)!=sourceFingerprint||before.skippedLinks!=after.skippedLinks||
+            if(beforeFingerprint!=sourceFingerprint||before.skippedLinks!=after.skippedLinks||
                 before.skippedVcs!=after.skippedVcs||workspace.CurrentRevision!=revision||
                 analyzerHash!=await HashFile(analyzer,checkToken)||!Paths.Equals(dme,Relative(workspace.Dme())))
                 throw new InvalidOperationException("Sources or analyzer changed during semantic fingerprint; retry.");
@@ -288,6 +305,13 @@ internal sealed class SourceSnapshots(Workspace workspace)
             bool allObservedHashed=external==0&&untracked==0&&unresolved==0;
             bool closedInputs=allObservedHashed&&after.skippedLinks==0&&externalEdges==0;
             string? referenceEnvironmentFingerprint=null;
+            string? editEnvironmentFingerprint=null;
+            SemanticEditFingerprints.Observation? edit=null;
+            object? editSummary=null;
+            string? editObservationStatus=null;
+            if(capture||compareEdit)
+                editObservationStatus=graph.TryGetProperty("editFingerprints",out var projectionStatus)?
+                    projectionStatus.GetProperty("status").GetString():compareEdit&&editBodyFiles is null?"source_set_or_config_changed":"worker_unsupported";
             var dmeDirectory=Path.TrimEndingDirectorySeparator(Path.GetDirectoryName(workspace.Dme())!);
             // Pinned configure_from_dme may register its parent during DME
             // discovery. The selected DME always overrides that discovery.
@@ -295,6 +319,7 @@ internal sealed class SourceSnapshots(Workspace workspace)
                 directoryEntries<=1&&directories.EnumerateArray().All(
                     dir=>Paths.Equals(dir.GetString()?.Replace('/',Path.DirectorySeparatorChar),dmeDirectory)))
             {
+                var activeDm=observedPaths.Where(file=>Path.GetExtension(file).Equals(".dm",StringComparison.OrdinalIgnoreCase)).ToHashSet(Paths);
                 foreach(var edge in includes.Concat(macros))
                 {
                     observedPaths.Add(edge.from);
@@ -309,16 +334,36 @@ internal sealed class SourceSnapshots(Workspace workspace)
                 referenceEnvironmentFingerprint=Hash(JsonSerializer.SerializeToUtf8Bytes(new {
                     schema=1,root=Path.TrimEndingDirectorySeparator(workspace.Root),dme,analyzerHash,platform,architecture,
                     sources=Fingerprint(referenceFiles),dependencyFingerprint,directories,after.skippedVcs}));
+                if(graph.TryGetProperty("editFingerprints",out var editProjection))
+                {
+                    edit=SemanticEditFingerprints.Normalize(editProjection,workspace.Root,inventory,checkToken);
+                    if(edit is null&&editObservationStatus=="observed")editObservationStatus="projection_incomplete";
+                    if(edit is not null)
+                        editSummary=new {edit.version,edit.declarations,edit.implementations,edit.implementationScope,edit.preprocessor,edit.hashedBytes};
+                    else if(editProjection.TryGetProperty("declarations",out var freshDeclarations))
+                        editSummary=new {version=1,declarations=freshDeclarations.GetString(),
+                            preprocessor=editProjection.GetProperty("preprocessor").GetString()};
+                    var settings=SemanticDependencyIndex.Fingerprint(new {
+                        root=Path.TrimEndingDirectorySeparator(workspace.Root),dme,analyzerHash,platform,architecture,directories,after.skippedVcs});
+                    editEnvironmentFingerprint=SemanticEditFingerprints.Environment(settings,edit,referenceFiles,activeDm,includes);
+                }
             }
+            else if(editObservationStatus=="observed")editObservationStatus="coverage_limit";
             bool restorable=restoreShards.HasValue&&referenceEnvironmentFingerprint is not null&&
                 referenceEnvironmentFingerprint==expectedReferenceFingerprint;
             bool fingerprintMismatch=expectedFingerprint is not null&&expectedFingerprint!=fingerprint;
-            if(fingerprintMismatch&&!restorable)
-                return JsonSerializer.Serialize(new {error="Semantic fingerprint changed; restart pagination.",fingerprint,revision});
+            if(fingerprintMismatch&&!restorable&&restoreShards.HasValue&&shardFiles is not null)
+                selection=SemanticEditFingerprints.Compare(editBaseline,editEnvironmentFingerprint,edit,inventory,includes,shardFiles,workspace.Root,checkToken);
+            rebuildAfterEdit=fingerprintMismatch&&!restorable&&selection is null&&compareEdit;
+            if(fingerprintMismatch&&!restorable&&selection is null&&!rebuildAfterEdit)
+                return JsonSerializer.Serialize(new {error="Semantic fingerprint changed; restart pagination.",fingerprint,revision,
+                    editObservationStatus,
+                    editObservation=editSummary});
             if(workspace.CurrentRevision!=revision)throw new InvalidOperationException("Workspace changed during fingerprint.");
             bool? rowsMatch=expectedShards.HasValue?JsonElement.DeepEquals(expectedShards.Value,graph.GetProperty("capturedShards")):null;
             int retained=shardFiles is null?0:graph.GetProperty("retainedShards").GetInt32();
-            bool canAdopt=restoreShards.HasValue?restorable:closedInputs&&rowsMatch==true&&retained==shardFiles!.Length;
+            bool canAdopt=restoreShards.HasValue?restorable||selection is not null||rebuildAfterEdit:
+                closedInputs&&rowsMatch==true&&retained==shardFiles!.Length;
             var semantic=graph.TryGetProperty("semanticDependencyParts",out var parts)?
                 SemanticDependencyIndex.Capture(parts,workspace.Root,inventory,checkToken):null;
             var semanticDependencyFingerprint=semantic is null?null:SemanticDependencyIndex.Fingerprint(semantic);
@@ -329,26 +374,31 @@ internal sealed class SourceSnapshots(Workspace workspace)
                 includeEdges=includes.Length,macroEdges=macros.Length,after.skippedLinks,after.skippedVcs,
                 allObservedFilesHashed=allObservedHashed,
                 referenceEnvironmentFingerprint,referenceInputsMatch=restorable,wholeWorkspaceFingerprintMatches=!fingerprintMismatch,
+                selectiveInvalidation=selection,rebuildAfterEdit,editObservationStatus,
+                editObservation=editSummary,
                 bundleRowsMatch=rowsMatch,retainedShards=retained,canAdoptVerifiedWorker=canAdopt,
                 observedDirectoryEntries=directoryEntries,
                 capturedShards=shardFiles is null?(JsonElement?)null:graph.GetProperty("capturedShards"),
                 captureMetrics=shardFiles is null?(JsonElement?)null:graph.GetProperty("captureMetrics"),
                 captureManifest=shardFiles is null?null:new {files=after.files,includes,macroUses=macros,
                     externalEdges,unknownMacroLocations=unknownMacros,after.skippedLinks,after.skippedVcs,
-                    semantic,semanticDependencyFingerprint},
+                    semantic,semanticDependencyFingerprint,edit=capture?edit:null,editEnvironmentFingerprint,
+                    includeFreeShards=capture?graph.GetProperty("includeFreeShards"):(JsonElement?)null},
                 semanticReuseAllowed=false,elapsedMs=Stopwatch.GetElapsedTime(started).TotalMilliseconds,
                 coverage="Fresh parse between two bounded workspace source/config SHA-256 scans. Observed file inventory and include/macro edges participate in the fingerprint. External/untracked files are not hashed; parser observations may omit other inputs. This is not a transactional snapshot or permission to reuse resolved semantic shards. Each page performs a fresh observation."});
             }
             string? verifiedObservation=null;
-            async Task<bool> Accept(JsonElement graph,CancellationToken checkToken)
+            async Task<(bool accepted,int[]? restoreIndices)> Accept(JsonElement graph,CancellationToken checkToken)
             {
                 verifiedObservation=await Finish(graph,checkToken);
                 using var doc=JsonDocument.Parse(verifiedObservation);
-                return doc.RootElement.TryGetProperty("canAdoptVerifiedWorker",out var allowed)&&allowed.GetBoolean();
+                bool accepted=doc.RootElement.TryGetProperty("canAdoptVerifiedWorker",out var allowed)&&allowed.GetBoolean();
+                return (accepted,selection?.restore??(rebuildAfterEdit?Array.Empty<int>():null));
             }
             var graph=await workspace.ExportSnapshotDependencies(analyzer,revision,token,environment:true,shardFiles:shardFiles,
-                collectSemanticDependencies:shardFiles is not null&&!expectedShards.HasValue&&!restoreShards.HasValue,
-                restoreShards:restoreShards,acceptWorker:expectedShards.HasValue||restoreShards.HasValue?Accept:null);
+                collectSemanticDependencies:capture,restoreShards:restoreShards,collectEditFingerprints:capture||editBodyFiles is not null,
+                expectedEdits:editBaseline?.edit,editBodyFiles:editBodyFiles,
+                acceptWorker:expectedShards.HasValue||restoreShards.HasValue?Accept:null);
             if(restoreShards.HasValue&&verifiedObservation is not null)
             {
                 var result=JsonSerializer.Deserialize<Dictionary<string,JsonElement>>(verifiedObservation)!;

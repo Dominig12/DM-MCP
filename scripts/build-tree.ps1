@@ -16,6 +16,30 @@ try {
     $actual = git -C $checkout rev-parse HEAD
     Assert-Native
     if ($actual -ne $revision) { throw 'Unexpected SpacemanDMM source revision' }
+    # Reuse the SHA-256 crate already pinned by the upstream lockfile.
+    $crateManifest = Join-Path $checkout 'crates/dreamchecker/Cargo.toml'
+    $manifestText = [IO.File]::ReadAllText($crateManifest).Replace("`r`n", "`n")
+    $lockfile = Join-Path $checkout 'Cargo.lock'
+    $lockText = [IO.File]::ReadAllText($lockfile).Replace("`r`n", "`n")
+    $manifestAnchor = 'serde_json = "1.0"'
+    $lockAnchor = @'
+name = "dreamchecker"
+version = "1.12.0"
+dependencies = [
+ "bitflags 2.13.1",
+ "chrono",
+ "dreammaker",
+ "foldhash",
+ "git2",
+ "serde_json",
+]
+'@
+    $lockAnchor = $lockAnchor.Replace("`r`n", "`n").TrimEnd()
+    if (-not $manifestText.Contains($manifestAnchor) -or -not $lockText.Contains($lockAnchor)) {
+        throw 'SHA-256 dependency anchors changed'
+    }
+    [IO.File]::WriteAllText($crateManifest, $manifestText.Replace($manifestAnchor, $manifestAnchor + "`n" + 'sha2 = "=0.10.9"'))
+    [IO.File]::WriteAllText($lockfile, $lockText.Replace($lockAnchor, $lockAnchor.Substring(0,$lockAnchor.Length-1) + ' "sha2",' + "`n]"))
     $examples = Join-Path $checkout 'crates/dreamchecker/examples'
     New-Item -ItemType Directory -Force $examples | Out-Null
     Copy-Item (Join-Path $PSScriptRoot '../native/dm_mcp_tree.rs') (Join-Path $examples 'dm_mcp_tree.rs')
@@ -52,6 +76,7 @@ try {
     Copy-Item (Join-Path $PSScriptRoot '../native/navigation.rs') (Join-Path $examples 'navigation.rs')
     Copy-Item (Join-Path $PSScriptRoot '../native/position_index.rs') (Join-Path $examples 'position_index.rs')
     Copy-Item (Join-Path $PSScriptRoot '../native/semantic_dependencies.rs') (Join-Path $examples 'semantic_dependencies.rs')
+    Copy-Item (Join-Path $PSScriptRoot '../native/edit_fingerprints.rs') (Join-Path $examples 'edit_fingerprints.rs')
     Push-Location $checkout
     try {
         rustup toolchain install 1.95.0 --profile minimal

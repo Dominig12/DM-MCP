@@ -96,6 +96,8 @@ internal sealed class ReferenceShardStore(Workspace workspace)
         hasDependencyManifest=stored.payload.TryGetProperty("manifest",out _),
         semanticDependencyFingerprint=stored.payload.TryGetProperty("manifest",out var manifest)&&
             manifest.TryGetProperty("semanticDependencyFingerprint",out var semanticFingerprint)?semanticFingerprint.GetString():null,
+        hasEditFingerprints=manifest.ValueKind==JsonValueKind.Object&&manifest.TryGetProperty("edit",out var edit)&&
+            edit.ValueKind==JsonValueKind.Object,
         referenceEnvironmentFingerprint=stored.payload.TryGetProperty("referenceEnvironmentFingerprint",out var referenceFingerprint)?
             referenceFingerprint.GetString():null,
         shards=stored.payload.GetProperty("shards").EnumerateArray().Select(s=>new {
@@ -114,14 +116,15 @@ internal sealed class ReferenceShardStore(Workspace workspace)
         }
         finally{control.Release();}
     }
-    private string[] SelectFiles(string[] files)
+    private string[] SelectFiles(string[] files,bool allowMissing=false)
     {
         if(files is null||files.Length==0||files.Length>MaxFiles)throw new ArgumentException("Select one to eight DM files.");
         if(workspace.Options.NavigationBackend!="native")throw new ArgumentException("Reference cache requires native navigation.");
-        var selected=files.Select(f=>workspace.FileInRoot(f,".dm")).Distinct(Paths).OrderBy(f=>f,StringComparer.Ordinal).ToArray();
+        var selected=files.Select(f=>workspace.FileInRoot(f,".dm",requireExisting:!allowMissing)).Distinct(Paths).OrderBy(f=>f,StringComparer.Ordinal).ToArray();
         foreach(var file in selected)
             for(FileSystemInfo? item=new FileInfo(file);item is not null;item=item is FileInfo fi?fi.Directory:((DirectoryInfo)item).Parent)
-                if((item.Attributes&FileAttributes.ReparsePoint)!=0)throw new ArgumentException("Linked capture inputs are unsupported.");
+                if(item.LinkTarget is not null||item.Exists&&(item.Attributes&FileAttributes.ReparsePoint)!=0)
+                    throw new ArgumentException("Linked capture inputs are unsupported.");
         return selected;
     }
     internal async Task<string> PlanInvalidation(string expectedBundleId,string? expectedSourceFingerprint,int offset,int limit,
@@ -237,25 +240,27 @@ internal sealed class ReferenceShardStore(Workspace workspace)
         return new {total=edges.Count,offset=start,returned=page.Count,items=page,
             nextOffset=end>start&&end<edges.Count?(int?)end:null,oversizedItem=end==start&&start<edges.Count};
     }
-    internal async Task<string> ValidateAndWarm(string expectedBundleId,bool restore,CancellationToken token)
+    internal async Task<string> ValidateAndWarm(string expectedBundleId,bool restore,bool selective,CancellationToken token)
     {
         if(string.IsNullOrWhiteSpace(expectedBundleId))throw new ArgumentException("Supply the saved bundle ID.");
+        if(selective&&!restore)throw new ArgumentException("Selective restoration requires restore=true.");
         await control.WaitAsync(token);
         try
         {
             var (path,dme)=Location();
             var stored=await Load(path,dme,token)??throw new InvalidOperationException("No saved reference bundle.");
             if(stored.id!=expectedBundleId)throw new InvalidOperationException("Bundle differs; inspect its current ID.");
+            if(restore&&stored.payload.GetProperty("schema").GetInt32()!=Schema)
+                return JsonSerializer.Serialize(new {status="recapture_required",bundleId=stored.id,workerAdopted=false,
+                    persistedRowsImported=false,semanticReuseAllowed=false});
             var expected=stored.payload.GetProperty("shards");
-            var selected=SelectFiles(expected.EnumerateArray().Select(s=>s.GetProperty("file").GetString()!).ToArray());
+            SemanticEditFingerprints.Baseline? editBaseline=null;
+            var selected=SelectFiles(expected.EnumerateArray().Select(s=>s.GetProperty("file").GetString()!).ToArray(),allowMissing:selective);
             if(selected.Length!=expected.GetArrayLength())throw new InvalidOperationException("Duplicate saved shard paths.");
             if(!stored.payload.GetProperty("allObservedFilesHashed").GetBoolean())
                 return JsonSerializer.Serialize(new {status="incomplete_saved_inputs",bundleId=stored.id,workerAdopted=false,semanticReuseAllowed=false});
             if(restore)
             {
-                if(stored.payload.GetProperty("schema").GetInt32()!=Schema)
-                    return JsonSerializer.Serialize(new {status="recapture_required",bundleId=stored.id,workerAdopted=false,
-                        persistedRowsImported=false,semanticReuseAllowed=false});
                 var fingerprints=stored.payload.GetProperty("resolutionFingerprints");
                 if(fingerprints.GetArrayLength()!=selected.Length)
                     throw new InvalidOperationException("Missing reference shard resolution fingerprints.");
@@ -267,25 +272,50 @@ internal sealed class ReferenceShardStore(Workspace workspace)
                         SemanticDependencyIndex.Fingerprint(expected[i])!=fingerprints[i].GetString())
                         throw new InvalidOperationException("Reference shard path or resolution fingerprint mismatch.");
                 }
+                var manifest=stored.payload.GetProperty("manifest");
+                if(selective&&manifest.TryGetProperty("edit",out var edit)&&edit.ValueKind==JsonValueKind.Object&&
+                    manifest.GetProperty("editEnvironmentFingerprint").GetString() is { } environment)
+                {
+                    if(manifest.GetProperty("files").GetArrayLength()>50_000||edit.GetProperty("files").GetArrayLength()>50_000||
+                        edit.GetProperty("procedures").GetArrayLength()>16_384||manifest.GetProperty("includeFreeShards").GetArrayLength()>MaxFiles)
+                        throw new InvalidOperationException("Semantic edit baseline exceeds limits.");
+                    var sources=manifest.GetProperty("files").Deserialize<SourceSnapshots.Entry[]>()!;
+                    if(SemanticDependencyIndex.Fingerprint(sources)!=stored.payload.GetProperty("sourceFingerprint").GetString())
+                        throw new InvalidOperationException("Semantic edit source manifest mismatch.");
+                    var editObservation=edit.Deserialize<SemanticEditFingerprints.Observation>()!;
+                    if(editObservation.version==1&&editObservation.implementationScope=="project")
+                        editBaseline=new(environment,sources,editObservation,manifest.GetProperty("includeFreeShards").Deserialize<string[]>()!);
+                }
             }
             using var observation=JsonDocument.Parse(await workspace.Snapshots.SemanticFingerprint(
                 stored.payload.GetProperty("fingerprint").GetString(),0,1,token,selected,
                 expectedShards:restore?null:expected,restoreShards:restore?expected:null,
-                expectedReferenceFingerprint:restore?stored.payload.GetProperty("referenceEnvironmentFingerprint").GetString():null));
+                expectedReferenceFingerprint:restore?stored.payload.GetProperty("referenceEnvironmentFingerprint").GetString():null,
+                editBaseline:editBaseline));
             var observed=observation.RootElement;
             if(observed.TryGetProperty("error",out var error))
                 return JsonSerializer.Serialize(new {status="fingerprint_mismatch",bundleId=stored.id,
                     fingerprint=observed.GetProperty("fingerprint").GetString(),revision=observed.GetProperty("revision").GetInt64(),
-                    workerAdopted=false,persistedRowsImported=false,semanticReuseAllowed=false,error=error.GetString()});
+                    workerAdopted=false,persistedRowsImported=false,semanticReuseAllowed=false,error=error.GetString(),
+                    editObservationStatus=observed.GetProperty("editObservationStatus").GetString(),
+                    editObservation=observed.TryGetProperty("editObservation",out var rejectedEdit)?rejectedEdit:(JsonElement?)null});
             var adopted=observed.GetProperty("canAdoptVerifiedWorker").GetBoolean();
             if(restore)
-                return JsonSerializer.Serialize(new {status=adopted?"restored":"coverage_limit",bundleId=stored.id,
+            {
+                var invalidation=observed.GetProperty("selectiveInvalidation");
+                var retained=observed.GetProperty("retainedShards").GetInt32();
+                var status=!adopted?"coverage_limit":observed.GetProperty("rebuildAfterEdit").GetBoolean()?"rebuild_required":
+                    invalidation.ValueKind==JsonValueKind.Object?"selective":"restored";
+                return JsonSerializer.Serialize(new {status,bundleId=stored.id,
                     fingerprint=observed.GetProperty("fingerprint").GetString(),revision=observed.GetProperty("revision").GetInt64(),
-                    retainedShards=observed.GetProperty("retainedShards").GetInt32(),workerAdopted=adopted,
-                    metrics=observed.GetProperty("captureMetrics"),persistedRowsImported=adopted,semanticReuseAllowed=adopted,
+                    retainedShards=retained,workerAdopted=adopted,
+                    metrics=observed.GetProperty("captureMetrics"),persistedRowsImported=adopted&&retained>0,semanticReuseAllowed=adopted&&retained>0,
+                    selectiveInvalidation=invalidation,editObservation=observed.GetProperty("editObservation"),
+                    editObservationStatus=observed.GetProperty("editObservationStatus").GetString(),
                     wholeWorkspaceFingerprintMatches=observed.GetProperty("wholeWorkspaceFingerprintMatches").GetBoolean(),
                     referenceEnvironmentFingerprint=observed.GetProperty("referenceEnvironmentFingerprint").GetString(),
-                    coverage="Restores reference rows from the operator-controlled cache after a fresh DME parse and matching reference inputs. Existing unobserved DMM bytes are outside the reference fingerprint."});
+                    coverage="Fresh DME parse and bounded reference reuse. After DM body changes, invalidated shards are built on demand."});
+            }
             var rowsMatch=observed.GetProperty("bundleRowsMatch").GetBoolean();
             return JsonSerializer.Serialize(new {status=adopted?"verified_and_warmed":!rowsMatch?"shard_mismatch":"coverage_or_residency_limit",
                 bundleId=stored.id,fingerprint=observed.GetProperty("fingerprint").GetString(),
@@ -353,7 +383,8 @@ internal sealed class ReferenceShardStore(Workspace workspace)
             }
             finally{if(File.Exists(temp))File.Delete(temp);}
             return JsonSerializer.Serialize(new {bundle=Identity(new(id,payload,bytes.Length)),revision,
-                metrics=observed.GetProperty("captureMetrics"),semanticReuseAllowed=false});
+                metrics=observed.GetProperty("captureMetrics"),editObservation=observed.GetProperty("editObservation"),
+                editObservationStatus=observed.GetProperty("editObservationStatus").GetString(),semanticReuseAllowed=false});
         }
         finally{control.Release();}
     }

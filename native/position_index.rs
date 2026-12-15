@@ -16,6 +16,7 @@ struct FileAnnotations {
     annotations:AnnotationTree,
     key:PathBuf,
     errors:usize,
+    branch_includes:bool,
     source:Vec<u8>,
     line_starts:Vec<usize>,
 }
@@ -468,6 +469,7 @@ struct ReferenceShard{
     source_file:String,
     annotation_errors:usize,
     access_truncated:bool,
+    branch_includes:bool,
     by_id:BTreeMap<String,Vec<IndexedUse>>,
     counts:BTreeMap<(String,u8),CandidateCounts>,
     candidates:usize,
@@ -499,7 +501,7 @@ impl ReferenceShard{
         let count_rows = saved["counts"].as_array().filter(|rows| rows.len() <= candidates * 2).ok_or(invalid)?;
         let lines: Vec<_> = source.split(|&byte| byte == b'\n').map(<[u8]>::len).take(1_000_001).collect();
         if lines.len() > 1_000_000 { return Err("Restored shard exceeds source line limit".into()); }
-        let mut shard = Self { source_file: source_file.into(), annotation_errors: 0, access_truncated: false,
+        let mut shard = Self { source_file: source_file.into(), annotation_errors: 0, access_truncated: false, branch_includes: true,
             by_id: BTreeMap::new(), counts: BTreeMap::new(), candidates, string_bytes: source_file.len() };
         let mut examined = 0;
         for row in count_rows {
@@ -599,7 +601,7 @@ impl ReferenceShard{
         }else{(&empty,false)};
         let source_file=f.context.file_path(f.file).to_string_lossy().into_owned();
         let string_bytes=source_file.len();
-        let mut shard=Self{source_file,annotation_errors:f.errors,access_truncated,
+        let mut shard=Self{source_file,annotation_errors:f.errors,access_truncated,branch_includes:f.branch_includes,
             by_id:BTreeMap::new(),counts:BTreeMap::new(),candidates:candidates.len(),string_bytes};
         for ((name,start,end),selectors) in candidates{
             let (resolved,_)=resolve_point(f,tree,start,false);
@@ -789,11 +791,13 @@ impl PositionIndex{
         pp.enable_annotations();
         let mut annotations=AnnotationTree::default();
         dm::Parser::new(&branch_ctx,&mut pp).parse_annotations_only(&mut annotations);
-        annotations.merge(pp.take_annotations().unwrap_or_default());
+        let preprocessing=pp.take_annotations().unwrap_or_default();
+        let branch_includes=preprocessing.iter().any(|(_,annotation)|matches!(annotation,Annotation::Include(_)));
+        annotations.merge(preprocessing);
         drop(pp);
         let errors=branch_ctx.errors().len().saturating_sub(before);
         self.annotation_loads+=1;
-        self.cached=Some(FileAnnotations{file:id,context:branch_ctx,annotations,key:requested,errors,source:bytes,line_starts});
+        self.cached=Some(FileAnnotations{file:id,context:branch_ctx,annotations,key:requested,errors,branch_includes,source:bytes,line_starts});
         Ok(self.cached.as_ref().unwrap())
     }
     pub(super) fn export_shard(&mut self,ctx:&dm::Context,tree:&ObjectTree,history:&DefineHistory,q:&Value,
@@ -813,6 +817,9 @@ impl PositionIndex{
         let mut result=match self.semantic_references.files.back().and_then(|(_,s)|s.as_ref()){
             Some(shard)=>{
                 let mut result=shard.export(offset,counts_offset,limit);
+                if q["includeEditMetadata"].as_bool()==Some(true)&&offset==0&&counts_offset==0{
+                    result["branchIncludes"]=json!(shard.branch_includes);
+                }
                 if q["includeDependencies"].as_bool()==Some(true)&&offset==0&&counts_offset==0{
                     result["dependencies"]=super::semantic_dependencies::references(ctx,tree,&key,shard.by_id.keys());
                 }

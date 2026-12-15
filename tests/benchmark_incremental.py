@@ -68,9 +68,20 @@ class Mcp:
             raise RuntimeError(f"{tool}: {result}")
         return json.loads(result["content"][0]["text"]), (time.perf_counter() - started) * 1000
 
-    def references(self):
+    def references(self, **page):
         return self.call("dm_find_references", file="leaf.dm", line=4, column=16,
-                         referenceFiles=["bulk.dm"], limit=100)
+                         referenceFiles=["bulk.dm"], limit=100, **page)
+
+    def all_references(self, first):
+        rows = list(first["items"])
+        offset = first["nextOffset"]
+        while offset is not None:
+            page, _ = self.references(offset=offset, expectedRevision=first["revision"])
+            assert page["total"] == first["total"] and page["offset"] == len(rows), page
+            rows.extend(page["items"])
+            offset = page["nextOffset"]
+        assert len(rows) == first["total"] and not first["oversizedItem"], first
+        return {**semantics(first), "items": rows}
 
     def usage(self):
         performance, _ = self.call("dm_get_performance")
@@ -93,6 +104,7 @@ BASE = {
 EDITS = {
     "procedure_body": {"leaf.dm": BASE["leaf.dm"].replace("marker +", "marker -")},
     "declaration": {"base.dm": BASE["base.dm"].replace("var/marker = 1", "var/const/marker = 1")},
+    "procedure_signature": {"base.dm": BASE["base.dm"].replace("proc/value()", "proc/value(input)")},
     "macro": {"macros.dm": "#define EDIT_DELTA 2\n"},
     "inheritance": {"leaf.dm": BASE["leaf.dm"].replace("= /datum/bench_base", "= /datum/bench_parent")},
     "bulk_sources": {
@@ -153,12 +165,30 @@ def run(exe, repeats, restore):
                 # Exclude filesystem notification settling from RPC timings.
                 time.sleep(0.35)
                 plan, plan_ms = host.call("dm_reference_cache_plan", expectedBundleId=bundle["id"])
+                validation, validation_ms = (None, None)
+                if restore:
+                    validation, validation_ms = host.call("dm_reference_cache_validate",
+                                                          expectedBundleId=bundle["id"], restore=True, selective=True)
                 result, latency = host.references()
                 changes[scenario] = {"plan_ms": plan_ms, "plan": plan["summary"], "changed_files": plan["changedFiles"]["total"],
+                                     "validation_ms": validation_ms, "validation": validation,
                                      **query_stats(result, latency), **host.usage()}
+                actual_rows = host.all_references(result)
             with Mcp(exe, root, cache) as clean:
-                clean_result, _ = clean.references()
-                assert semantics(result) == semantics(clean_result), scenario
+                clean_result, clean_ms = clean.references()
+                assert actual_rows == clean.all_references(clean_result), scenario
+                changes[scenario]["clean"] = query_stats(clean_result, clean_ms)
+            if restore and captured.get("editObservation") is not None:
+                if scenario == "procedure_body":
+                    assert validation["status"] == "selective" and validation["retainedShards"] == 1, validation
+                    assert validation["selectiveInvalidation"]["invalidatedShards"] == ["leaf.dm"], validation
+                    assert changes[scenario]["reference_builds"] == 1 and changes[scenario]["clean"]["reference_builds"] == 2
+                else:
+                    assert validation["status"] == "rebuild_required" and not validation["persistedRowsImported"], validation
+                    assert validation["workerAdopted"] and changes[scenario]["reference_builds"] == 2, validation
+                    reason = {"macro": "preprocessor_changed", "bulk_sources": "source_set_or_config_changed"}.get(
+                        scenario, "declaration_changed")
+                    assert validation["editObservationStatus"] == reason, validation
             write(root, {name: BASE[name] for name in edit if name in BASE})
             for name in edit.keys() - BASE.keys():
                 (root / name).unlink()

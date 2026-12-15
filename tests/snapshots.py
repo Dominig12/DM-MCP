@@ -175,7 +175,7 @@ with tempfile.TemporaryDirectory() as temp:
     # contribute resolved reference/call edges, including negative evidence.
     graph_cache=Path(temp)/"graph-cache";graph_cache.mkdir()
     env["DM_MCP_REFERENCE_CACHE_DIR"]=str(graph_cache)
-    graph_files=("base","middle","leaf","grandchild","global","unrelated")
+    graph_files=("base","middle","leaf","grandchild","global","unrelated","with_include")
     (root/"probe.dme").write_text("".join(f'#include "{name}.dm"\n' for name in graph_files)+
                                  '#include "included.dmm"\n',encoding="utf-8")
     (root/"included.dmm").write_bytes(b"initial included map")
@@ -192,8 +192,13 @@ with tempfile.TemporaryDirectory() as temp:
     (root/"global.dm").write_text("/proc/planner_global()\n    return 3\n",encoding="utf-8")
     (root/"grandchild.dm").write_text("/datum/planner_grandchild\n    parent_type = /datum/planner_leaf\n",encoding="utf-8")
     (root/"unrelated.dm").write_text("/datum/planner_unrelated\n",encoding="utf-8")
+    (root/"with_include.dm").write_text('#include "extra_include.dm"\n/datum/planner_includer\n',encoding="utf-8")
+    (root/"extra_include.dm").write_text("/datum/planner_extra\n",encoding="utf-8")
     with Host() as h:
-        graph_bundle=h.call("dm_reference_cache_capture",files=["leaf.dm","unrelated.dm","grandchild.dm"])["bundle"]
+        graph_capture=h.call("dm_reference_cache_capture",files=["leaf.dm","unrelated.dm","grandchild.dm","with_include.dm"])
+        graph_bundle=graph_capture["bundle"]
+        fingerprints=graph_capture["editObservation"]
+        assert fingerprints["version"]==1 and len(fingerprints["declarations"])==64,fingerprints
         args=dict(expectedBundleId=graph_bundle["id"])
         providers=h.call("dm_reference_cache_plan",**args,dependencyFile="leaf.dm",limit=100)
         assert providers["semanticDependencies"]["unresolvedCalls"]>=1,providers
@@ -217,7 +222,7 @@ with tempfile.TemporaryDirectory() as temp:
         (root/"unobserved.dmm").write_bytes(b"changed unobserved map")
         time.sleep(.3)
         map_restore=h.call("dm_reference_cache_validate",**args,restore=True)
-        assert map_restore["persistedRowsImported"] and map_restore["retainedShards"]==3,map_restore
+        assert map_restore["persistedRowsImported"] and map_restore["retainedShards"]==4,map_restore
         assert not map_restore["wholeWorkspaceFingerprintMatches"],map_restore
         (root/"included.dmm").write_bytes(b"changed included map")
         time.sleep(.3)
@@ -239,11 +244,52 @@ with tempfile.TemporaryDirectory() as temp:
         assert shard_by_file["grandchild.dm"]["historicalWitness"]["distance"]==2,edited
         assert shard_by_file["grandchild.dm"]["historicalWitness"]["changedProvider"]=="global.dm",edited
         assert unrelated["status"]=="revalidation_required" and edited["nextSemanticAction"]=="full_reparse",edited
+        assert h.call("dm_index_status")["graphStarts"]==started_workers,edited
+
+        provider_only=h.call("dm_reference_cache_validate",**args,restore=True,selective=True)
+        assert provider_only["status"]=="selective" and provider_only["retainedShards"]==3,provider_only
+        assert provider_only["selectiveInvalidation"]["invalidatedShards"]==["with_include.dm"],provider_only
+        assert provider_only["selectiveInvalidation"]["changedImplementationFiles"]==["global.dm"],provider_only
+        assert provider_only["editObservation"]["declarations"]==fingerprints["declarations"],provider_only
+        assert provider_only["editObservation"]["implementationScope"]=="selected_and_changed",provider_only
+
+        leaf_source=(root/"leaf.dm").read_bytes()
+        (root/"leaf.dm").write_bytes(leaf_source.replace(b"return marker +",b"return peer.marker +"))
+        time.sleep(.3)
+        selective=h.call("dm_reference_cache_validate",**args,restore=True,selective=True)
+        assert selective["status"]=="selective" and selective["retainedShards"]==2,selective
+        assert selective["metrics"]["shardBuilds"]==0 and selective["selectiveInvalidation"]["invalidatedShards"]==[
+            "leaf.dm","with_include.dm"],selective
+        assert [1,"proc","/datum/planner_leaf","read",0] in [
+            json.loads(identity) for identity in selective["selectiveInvalidation"]["changedProcedures"]
+        ],selective
+        retained=h.call("dm_export_reference_shard",file="grandchild.dm",limit=100,expectedRevision=selective["revision"])
+        rebuilt=h.call("dm_export_reference_shard",file="leaf.dm",limit=100,expectedRevision=selective["revision"])
+        assert retained["cacheHit"] and not rebuilt["cacheHit"],(retained,rebuilt)
+        assert rebuilt["semanticReferenceIndex"]["builds"]==1 and rebuilt["semanticReferenceIndex"]["restoredFiles"]==2,rebuilt
+        with Host() as clean:
+            for path, observed in (("leaf.dm",rebuilt),("grandchild.dm",retained)):
+                rebuilt_clean=clean.call("dm_export_reference_shard",file=path,limit=100)
+                assert observed["uses"]==rebuilt_clean["uses"] and observed["candidateCounts"]==rebuilt_clean["candidateCounts"],path
+
         (root/"middle.dm").write_text("/datum/planner_middle\n    parent_type = /datum\n    var/marker = 2\n",encoding="utf-8")
         time.sleep(.3)
+        started_workers=h.call("dm_index_status")["graphStarts"]
         edited=h.call("dm_reference_cache_plan",**args)
         leaf=next(shard for shard in edited["shards"] if shard["file"]=="leaf.dm")
         assert leaf["status"]=="rebuild_required" and h.call("dm_index_status")["graphStarts"]==started_workers,edited
+        incompatible=h.call("dm_reference_cache_validate",**args,restore=True,selective=True)
+        assert incompatible["status"]=="rebuild_required" and incompatible["workerAdopted"],incompatible
+        assert not incompatible["persistedRowsImported"] and h.call("dm_index_status")["graphStarts"]==started_workers+1,incompatible
+        assert incompatible["editObservation"]["declarations"]!=fingerprints["declarations"],incompatible
+
+        (root/"unrelated.dm").unlink()
+        dme=root/"probe.dme"
+        dme.write_bytes(dme.read_bytes().replace(b'#include "unrelated.dm"',b''))
+        time.sleep(.3)
+        removed=h.call("dm_reference_cache_validate",**args,restore=True,selective=True)
+        assert removed["status"]=="rebuild_required" and not removed["persistedRowsImported"],removed
+        assert removed["editObservationStatus"]=="source_set_or_config_changed",removed
 
         # Changing a schema-valid graph while recomputing the envelope
         # checksum must still fail the independent dependency fingerprint.
