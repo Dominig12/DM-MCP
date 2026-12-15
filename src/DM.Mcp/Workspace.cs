@@ -8,6 +8,10 @@ public sealed class Workspace : IDisposable
     private readonly SemaphoreSlim gate = new(1, 1);
     private readonly FileSystemWatcher watcher;
     private LspSession? worker;
+    private GraphSession? graph;
+    private long graphRevision = -1;
+    private DateTime graphStartedUtc;
+    private int graphStarts;
     private long revision;
     private long indexedRevision = -1;
     private int starts;
@@ -42,10 +46,11 @@ public sealed class Workspace : IDisposable
         await gate.WaitAsync(token);
         try
         {
-            if (refresh) { Invalidate(); DropWorker(); }
+            if (refresh) { Invalidate(); DropWorker(); DropGraph(); }
             return JsonSerializer.Serialize(new {
                 revision = Interlocked.Read(ref revision), indexedRevision, workerStarts = starts,
                 semanticRequests = requests, cacheHits, cacheEntries = cache.Count, cacheChars, workerPid = worker?.Pid, dirty = worker is null || !worker.IsAlive || indexedRevision != Interlocked.Read(ref revision) || DateTime.UtcNow - lastStartUtc >= MaxIndexAge,
+                graphStarts, graphRevision, graphDirty = graph is null || !graph.IsAlive || graphRevision != Interlocked.Read(ref revision) || DateTime.UtcNow - graphStartedUtc >= MaxIndexAge,
                 mode = "persistent-worker/full-reparse-on-invalidation"
             });
         }
@@ -63,6 +68,7 @@ public sealed class Workspace : IDisposable
     {
         watcher.Dispose();
         DropWorker();
+        DropGraph();
         gate.Dispose();
     }
     private async Task<LspSession> GetWorker(CancellationToken token)
@@ -84,6 +90,42 @@ public sealed class Workspace : IDisposable
             return lsp;
         }
         catch { lsp.Dispose(); throw; }
+    }
+    private void DropGraph()
+    {
+        graph?.Dispose();
+        graph = null;
+        graphRevision = -1;
+    }
+    public async Task<string> Graph(string method, string path, string? name, bool direct, int offset, int limit, CancellationToken token)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(300));
+        await gate.WaitAsync(timeout.Token);
+        try
+        {
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                var current = Interlocked.Read(ref revision);
+                if (graph is null || !graph.IsAlive || graphRevision != current || DateTime.UtcNow - graphStartedUtc >= MaxIndexAge)
+                {
+                    DropGraph();
+                    graph = new GraphSession(StartInfo(Tool("dm-mcp-tree", "DM_MCP_TREE"), [Dme()]));
+                    await graph.Initialize(timeout.Token);
+                    graphRevision = current;
+                    graphStartedUtc = DateTime.UtcNow;
+                    graphStarts++;
+                }
+                var answer = await graph.Query(new { method, path, name, direct, offset = Math.Max(0, offset), limit = Math.Clamp(limit, 1, 100) }, timeout.Token);
+                if (current != Interlocked.Read(ref revision)) continue;
+                if (answer.TryGetProperty("error", out var error))
+                    return JsonSerializer.Serialize(new { error = error.GetString(), revision = current });
+                return answer.GetProperty("result").GetRawText();
+            }
+            throw new InvalidOperationException("Workspace changed during graph analysis; retry after edits settle.");
+        }
+        catch { DropGraph(); throw; }
+        finally { gate.Release(); }
     }
     public string Dme()
     {

@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Built as an example inside the pinned SpacemanDMM workspace.
+use dreammaker as dm;
+use dm::objtree::{ObjectTree, TypeRef};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashSet};
+use std::io::{self, BufRead, Write};
+use std::path::Path;
+
+fn loc(ctx: &dm::Context, l: dm::Location) -> Value {
+    let file = if l.file == dm::FileId::UNKNOWN { "(unknown)".to_owned() }
+        else { ctx.file_path(l.file).to_string_lossy().into_owned() };
+    json!({"file":file,"line":l.line,"column":l.column})
+}
+fn chain(ty: TypeRef<'_>) -> Result<Vec<TypeRef<'_>>, String> {
+    let mut list = Vec::new();
+    let mut seen = HashSet::new();
+    let mut current = Some(ty);
+    while let Some(t) = current {
+        if t.is_root() { break; }
+        if !seen.insert(t.path.clone()) || list.len() >= 128 {
+            return Err("Inheritance cycle or depth limit".into());
+        }
+        list.push(t);
+        current = t.parent_type();
+    }
+    Ok(list)
+}
+fn page(mut items: Vec<Value>, offset: usize, limit: usize) -> Value {
+    let total = items.len();
+    let offset = offset.min(total);
+    let mut bytes = 0;
+    let items: Vec<_> = items.drain(offset..).take(limit).take_while(|v| {
+        bytes += v.to_string().len();
+        bytes <= 100_000
+    }).collect();
+    let next = offset + items.len();
+    json!({"total":total,"offset":offset,"nextOffset":if next<total && next>offset {Some(next)}else{None},
+           "oversizedItem":next==offset && offset<total,"items":items})
+}
+fn member(ctx: &dm::Context, ty: TypeRef<'_>, name: &str, proc_kind: bool) -> Option<Value> {
+    if proc_kind {
+        let p = ty.procs.get(name)?;
+        let value = p.value.last()?;
+        Some(json!({"name":name,"kind":"proc","owner":ty.path,"isDeclaration":p.declaration.is_some(),
+            "definitionsOnType":p.value.len(),"location":loc(ctx,value.location)}))
+    } else {
+        let v = ty.vars.get(name)?;
+        Some(json!({"name":name,"kind":"var","owner":ty.path,"isDeclaration":v.declaration.is_some(),
+            "location":loc(ctx,v.value.location)}))
+    }
+}
+fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize) -> Result<Value,String> {
+    let path=q["path"].as_str().ok_or("Missing path")?;
+    if path.is_empty() || !path.starts_with('/') { return Err("Expected absolute non-global DM type path".into()); }
+    let ty=tree.find(path).ok_or_else(||format!("Unknown type {path}"))?;
+    let method=q["method"].as_str().ok_or("Missing method")?;
+    let offset=q["offset"].as_u64().unwrap_or(0).min(u32::MAX as u64) as usize;
+    let limit=q["limit"].as_u64().unwrap_or(30).clamp(1,100) as usize;
+    let mut result = match method {
+        "context" => {
+            let ancestors=chain(ty)?;
+            let ancestry:Vec<_>=ancestors.iter().map(|t|json!({
+                "path":t.path,"parentType":t.parent_type_without_root().map(|p|p.path.clone()),
+                "parentPath":t.parent_path().filter(|p|!p.is_root()).map(|p|p.path.clone()),
+                "location":loc(ctx,t.location)})).collect();
+            let mut effective=BTreeMap::new();
+            for t in ancestors {
+                for name in t.vars.keys() {
+                    let key=("var",name.to_string());
+                    if !effective.contains_key(&key) { if let Some(v)=member(ctx,t,name.as_ref(),false) {effective.insert(key,v);} }
+                }
+                for name in t.procs.keys() {
+                    let key=("proc",name.to_string());
+                    if !effective.contains_key(&key) { if let Some(v)=member(ctx,t,name.as_ref(),true) {effective.insert(key,v);} }
+                }
+            }
+            json!({"path":path,"ancestry":ancestry,"members":page(effective.into_values().collect(),offset,limit)})
+        },
+        "subtypes" | "overrides" => {
+            let direct=q["direct"].as_bool().unwrap_or(false);
+            let name=q["name"].as_str().unwrap_or("");
+            if method=="overrides" && ty.get_proc(name).is_none() {
+                return Err(format!("No inherited or declared proc {name} on {path}"));
+            }
+            let mut matches=BTreeMap::new();
+            for t in tree.iter_types() {
+                if t.is_root() || t.path==path { continue; }
+                let inherits=if direct {
+                    t.parent_type().is_some_and(|p|p.path==path)
+                } else {
+                    chain(t)?.iter().skip(1).any(|p|p.path==path)
+                };
+                if !inherits {continue;}
+                let item=if method=="overrides" {
+                    let Some(v)=member(ctx,t,name,true) else {continue;}; v
+                } else {json!({"path":t.path,"parentType":t.parent_type_without_root().map(|p|p.path.clone()),"location":loc(ctx,t.location)})};
+                matches.insert(t.path.clone(),item);
+            }
+            json!({"path":path,"name":if method=="overrides"{Some(name)}else{None},"matches":page(matches.into_values().collect(),offset,limit)})
+        },
+        _=>return Err("Unknown graph method".into()),
+    };
+    result["parseErrors"]=json!(errors);
+    result["partial"]=json!(errors>0);
+    Ok(result)
+}
+fn main() -> Result<(),Box<dyn std::error::Error>> {
+    let arg=std::env::args().nth(1).ok_or("DME required")?;
+    let mut ctx=dm::Context::default();
+    let dme=ctx.configure_from_dme(Path::new(&arg));
+    let pp=dm::Preprocessor::new(&ctx,dme).map_err(|e|e.to_string())?;
+    let mut parser=dm::Parser::new(&ctx,pp);
+    parser.enable_procs();
+    let (fatal,tree)=parser.parse_object_tree_2();
+    let errors=ctx.errors().iter().filter(|e|e.severity()==dm::Severity::Error).count();
+    let stdout=io::stdout();
+    let mut out=stdout.lock();
+    writeln!(out,"{}",json!({"ready":!fatal,"parseErrors":errors}))?;
+    out.flush()?;
+    if fatal {return Ok(());}
+    for line in io::stdin().lock().lines() {
+        let line=line?;
+        let answer=match serde_json::from_str::<Value>(&line) {
+            Ok(q)=>match query(&ctx,&tree,&q,errors) {Ok(v)=>json!({"result":v}),Err(e)=>json!({"error":e})},
+            Err(e)=>json!({"error":e.to_string()}),
+        };
+        writeln!(out,"{answer}")?;
+        out.flush()?;
+    }
+    Ok(())
+}

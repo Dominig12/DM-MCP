@@ -40,6 +40,9 @@ jobs:
       - name: Install real analysis dependencies
         shell: pwsh
         run: ./scripts/install-deps.ps1 -Destination (Join-Path $PWD 'dist/tools')
+      - name: Build native semantic tree worker
+        shell: pwsh
+        run: ./scripts/build-tree.ps1 -Destination (Join-Path $PWD 'dist/app/tools')
       - name: MCP integration test
         shell: pwsh
         run: |

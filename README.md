@@ -53,6 +53,9 @@ If several .dme files exist, configure SpacemanDMM.toml's environment option for
 | dm_refresh_index | invalidate and rebuild lazily on next query |
 | dm_search_symbols | semantic symbol search, paginated |
 | dm_get_type | object tree: members, child paths, definitions |
+| dm_get_type_context | actual inheritance and effective member ownership (paginated) |
+| dm_find_subtypes | semantic descendants respecting parent_type |
+| dm_find_overrides | descendant procedure definitions |
 | dm_document_symbols | symbols in a DM file |
 | dm_get_definition | source position to definition |
 | dm_find_references | statically resolvable references |
@@ -73,12 +76,17 @@ Profiles: auto, direct, dm, low-memory, full, tgui, test-hermetic, test-full-map
 
 An independent BlueMoon compatibility workflow checks out a pinned revision, restores an exact-version BYOND cache, and runs semantic tools on Linux even if the official BYOND download fails. Native compilation runs only if the pinned compiler is installed. A blocked installation is explicitly reported as a failed compatibility check, not as a successful build. It does not publish releases or modify BlueMoon. Normal releases still depend on the cross-platform core CI.
 
+## Native semantic graph
+
+The release includes a separate GPL-3.0-or-later Rust worker dm-mcp-tree built from the pinned SpacemanDMM parser. It reads the selected DME, uses actual parent_type edges (not path prefixes), and keeps its object tree alive across graph queries. It reports source locations (one-based), nearest effective member owners, descendant overrides and partial results when parser errors exist; fatal parses fail. Global members are excluded from type ancestry. Graph and LSP workers have separate in-memory trees, so memory and initial parse cost increase when both are used. DM_MCP_TREE can override the native executable path. Source and reproducible build instructions: [native/README.md](native/README.md).
+
 ## Build and test
 
 ```powershell
 dotnet build src/DM.Mcp/DM.Mcp.csproj -c Release
 ./scripts/install-deps.ps1 -Destination "$PWD/dist/tools"
 dotnet publish src/DM.Mcp/DM.Mcp.csproj -c Release -o dist/app
+./scripts/build-tree.ps1 -Destination "$PWD/dist/app/tools"
 # Windows:
 python tests/smoke.py ./dist/app/dm-mcp.exe
 # Linux:
@@ -89,4 +97,4 @@ CI builds and integration-tests on Windows and Linux against real upstream Space
 
 ## Scope / limitations
 
-The semantic worker stays alive across requests. FileSystemWatcher invalidates the workspace on source/config changes, directory changes and watcher errors; the next semantic request restarts the worker and fully reparses the environment. A five-minute maximum index age and manual refresh provide fallback for missed events. The worker is discarded on query errors or timeouts. This is not incremental parsing, and external includes or unsaved IDE buffers are not monitored. Workspace symbol and type responses are cached per worker with bounded memory (128 entries / 2 million characters). Invalidation discards the cache; index status exposes hit counts and entry counts. Next: incremental indexing, diagnostics snapshots, semantic references, SS13 signal/component/subsystem analysis, DMM/DMI and TGUI tools, native compiler integration tests. Dynamic DM references are not guaranteed complete. BYOND compilation needs an installed compatible version; the core CI smoke test checks the permission gate and build planning; the separate BlueMoon workflow attempts a real native compilation. No DreamDaemon, arbitrary shell, or automatic code edits are exposed. Intended for trusted local source trees (not a filesystem sandbox; symlinks may resolve outside the root).
+The semantic worker stays alive across requests. FileSystemWatcher invalidates the workspace on source/config changes, directory changes and watcher errors; the next semantic request restarts the worker and fully reparses the environment. A five-minute maximum index age and manual refresh provide fallback for missed events. The worker is discarded on query errors or timeouts. This is not incremental parsing, and external includes or unsaved IDE buffers are not monitored. Workspace symbol and type responses are cached per worker with bounded memory (128 entries / 2 million characters). Invalidation discards the cache; index status exposes hit counts and entry counts. Next: incremental indexing, diagnostics snapshots, call graph and semantic references, SS13 signal/component/subsystem analysis, DMM/DMI and TGUI tools, native compiler integration tests. Dynamic DM references are not guaranteed complete. BYOND compilation needs an installed compatible version; the core CI smoke test checks the permission gate and build planning; the separate BlueMoon workflow attempts a real native compilation. No DreamDaemon, arbitrary shell, or automatic code edits are exposed. Intended for trusted local source trees (not a filesystem sandbox; symlinks may resolve outside the root).

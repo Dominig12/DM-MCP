@@ -33,6 +33,18 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> GetType(string path, CancellationToken cancellationToken = default)
         => workspace.Semantic("experimental/dreammaker/objectTree2", new { path }, null, 0, 100, cancellationToken);
 
+    [McpServerTool(Name = "dm_get_type_context"), Description("Get actual semantic parent_type ancestry and paginated effective vars/procs with declaring or overriding owner and source location. Uses native SpacemanDMM tree.")]
+    public Task<string> Context(string path, int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
+        => workspace.Graph("context", path, null, false, offset, limit, cancellationToken);
+
+    [McpServerTool(Name = "dm_find_subtypes"), Description("Find actual semantic descendants (including parent_type reparenting), not lexical path prefixes. Set direct=true for immediate children.")]
+    public Task<string> Subtypes(string path, bool direct = false, int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
+        => workspace.Graph("subtypes", path, null, direct, offset, limit, cancellationToken);
+
+    [McpServerTool(Name = "dm_find_overrides"), Description("Find descendant types that define the named inherited procedure. Reports locations and same-type definition counts; does not resolve runtime dispatch.")]
+    public Task<string> Overrides(string path, string name, int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
+        => workspace.Graph("overrides", path, name, false, offset, limit, cancellationToken);
+
     [McpServerTool(Name = "dm_document_symbols"), Description("List semantic symbols for a .dm source file relative to the project root.")]
     public Task<string> Symbols(string file, int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
     {

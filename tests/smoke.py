@@ -69,6 +69,20 @@ try:
     result = call(64, "dm_search_symbols", dict(query="dm_mcp_added"))
     assert result["total"] > 0, result
     assert call(65, "dm_index_status", {})["workerStarts"] == before + 1
+    context = call(80, "dm_get_type_context", dict(path="/datum/dm_mcp_reparented", limit=100))
+    assert context["ancestry"][1]["path"] == "/datum/dm_mcp_probe", context
+    assert context["ancestry"][0]["parentPath"] == "/datum", context
+    assert any(v["name"] == "value" and v["owner"] == "/datum/dm_mcp_probe" for v in context["members"]["items"]), context
+    assert any(v["name"] == "probe_action" and v["owner"] == "/datum/dm_mcp_reparented" for v in context["members"]["items"]), context
+    subtypes = call(81, "dm_find_subtypes", dict(path="/datum/dm_mcp_probe"))
+    assert [v["path"] for v in subtypes["matches"]["items"]] == ["/datum/dm_mcp_reparented"], subtypes
+    overrides = call(82, "dm_find_overrides", dict(path="/datum/dm_mcp_probe", name="probe_action"))
+    assert [v["owner"] for v in overrides["matches"]["items"]] == ["/datum/dm_mcp_reparented"], overrides
+    assert call(83, "dm_index_status", {})["graphStarts"] == 1
+    call(84, "dm_refresh_index", {})
+    assert call(85, "dm_index_status", {})["graphDirty"]
+    assert call(86, "dm_get_type_context", dict(path="/datum/dm_mcp_reparented"))["ancestry"][1]["path"] == "/datum/dm_mcp_probe"
+    assert call(87, "dm_index_status", {})["graphStarts"] == 2
     check = call(7, "dm_check_errors", dict(parseOnly=True))
     assert check["exitCode"] == 0, check
     denied = request(8, "tools/call", dict(name="dm_compile", arguments={}))

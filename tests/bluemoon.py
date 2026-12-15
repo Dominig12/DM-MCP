@@ -52,6 +52,9 @@ try:
         assert call(6, "dm_get_type", dict(path="/datum/controller/subsystem")) == tree
         status = call(7, "dm_index_status", {})
         assert status["workerStarts"] == 1 and status["cacheHits"] >= 1, status
+        context = call(8, "dm_get_type_context", dict(path="/datum/controller/subsystem", limit=20))
+        assert context["ancestry"][0]["path"] == "/datum/controller/subsystem", context
+        assert context["members"]["total"] > 0, context
         print("BlueMoon semantic queries passed:", status, flush=True)
 finally:
     p.stdin.close()

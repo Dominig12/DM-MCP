@@ -1,0 +1,37 @@
+using System.Diagnostics;
+using System.Text.Json;
+
+internal sealed class GraphSession : IDisposable
+{
+    private readonly Process process;
+    public bool IsAlive => !process.HasExited;
+    public GraphSession(ProcessStartInfo start)
+    {
+        process = Process.Start(start) ?? throw new InvalidOperationException("Could not start dm-mcp-tree.");
+        process.ErrorDataReceived += (_, e) => { if (e.Data is not null) Console.Error.WriteLine(e.Data); };
+        process.BeginErrorReadLine();
+    }
+    private async Task<JsonElement> Read(CancellationToken token)
+    {
+        var line = await process.StandardOutput.ReadLineAsync(token) ?? throw new EndOfStreamException("Semantic tree worker exited.");
+        using var doc = JsonDocument.Parse(line);
+        return doc.RootElement.Clone();
+    }
+    public async Task Initialize(CancellationToken token)
+    {
+        var ready = await Read(token);
+        if (!ready.GetProperty("ready").GetBoolean())
+            throw new InvalidOperationException("Semantic tree parse failed: " + ready.GetRawText());
+    }
+    public async Task<JsonElement> Query(object args, CancellationToken token)
+    {
+        await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(args).AsMemory(), token);
+        await process.StandardInput.FlushAsync(token);
+        return await Read(token);
+    }
+    public void Dispose()
+    {
+        Workspace.Kill(process);
+        process.Dispose();
+    }
+}
