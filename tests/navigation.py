@@ -13,6 +13,7 @@ with tempfile.TemporaryDirectory() as temp:
         fixture.write("/datum/chain_leaf\n    var/chain_value = 1\n    proc/chain_action()\n        return chain_value\n/datum/chain_middle\n    var/datum/chain_leaf/leaf\n/datum/chain_holder\n    var/datum/chain_middle/middle\n    proc/from_src()\n        return src.middle.leaf.chain_value\n    proc/from_parameter(datum/chain_middle/input)\n        return input.leaf.chain_value\n    proc/from_local()\n        var/datum/chain_middle/local_middle\n        return local_middle.leaf.chain_value\n    proc/from_call()\n        return src.middle.leaf.chain_action()\n    proc/from_safe_dot()\n        return src.middle?.leaf.chain_value\n    proc/dynamic_access()\n        return src.middle:leaf.chain_value\n    proc/untyped_shadow()\n        var/middle\n        return middle.leaf.chain_value\n")
     with (root/"other.dm").open("a",encoding="utf-8") as fixture:
         fixture.write("/proc/cfg_probe(amount)\n    var/value = 0\n    while(amount)\n        if(amount == 1)\n            break\n        amount--\n        if(amount == 2)\n            continue\n        value += amount\n    if(value)\n        return value\n    else\n        return amount\n    value = 99\n/proc/cfg_opaque()\n    spawn(1)\n        return\n    return 0\n")
+        fixture.write("/proc/rd_probe(amount)\n    var/value = 0\n    if(amount)\n        value = 1\n    else\n        value = 2\n    while(amount)\n        value += amount\n        amount--\n    return value\n/proc/rd_shadow(amount)\n    var/value = 0\n    if(amount)\n        var/value = 1\n        return value\n    return value\n")
         fixture.write("/datum/access_probe\n    var/access_value = 0\n    proc/test_access()\n        access_value = 1\n        access_value += 2\n        ++access_value\n        if(access_value > 0)\n            src.access_value = access_value + 1\n        return access_value * 2\n")
     (root/"inactive.dm").write_text('// deliberately not included\n',encoding="utf-8")
     env=dict(os.environ,DM_MCP_ROOT=str(root),DM_MCP_TOOL_GROUPS="all")
@@ -35,8 +36,8 @@ with tempfile.TemporaryDirectory() as temp:
             if result.get("id")==seq:
                 assert "error" not in result,result
                 return result["result"]
-    def call(name,**args):
-        result=request("tools/call",dict(name=name,arguments=args))
+    def call(tool,**args):
+        result=request("tools/call",dict(name=tool,arguments=args))
         assert not result.get("isError"),result
         return json.loads(result["content"][0]["text"])
     try:
@@ -218,6 +219,25 @@ with tempfile.TemporaryDirectory() as temp:
         opaque=call("dm_get_control_flow",path="/",name="cfg_opaque")
         assert not opaque["allStatementKindsModeled"] and "spawn" in opaque["unsupportedConstructs"],opaque
         assert any(e["target"]==opaque["unknown"] for n in opaque["nodes"]["items"] for e in n["successors"]),opaque
+        rd=call("dm_get_reaching_definitions",path="/",name="rd_probe",variable="value",limit=100)
+        assert rd["status"]=="analyzed" and rd["bindingKind"]=="local" and len(rd["definitions"])==4,rd
+        rd_nodes={v["id"]:v for v in rd["nodes"]["items"]}
+        ret=next(v for v in rd_nodes.values() if v["kind"]=="return")
+        assert ret["reads"] and len(ret["reachingDefinitions"])==3,rd
+        initial=next(v for v in rd_nodes.values() if v["kind"]=="declaration")
+        assert initial["id"] not in ret["reachingDefinitions"],rd
+        increment=next(v for v in rd_nodes.values() if v["reads"] and v["defines"])
+        assert increment["id"] in increment["reachingDefinitions"],rd
+        rd_cfg=call("dm_get_control_flow",path="/",name="rd_probe",limit=100)
+        assert {v["id"] for v in rd_cfg["nodes"]["items"]}==set(rd_nodes),rd_cfg
+        rd_page=call("dm_get_reaching_definitions",path="/",name="rd_probe",variable="value",offset=1,limit=1,expectedRevision=rd["revision"])
+        assert rd_page["nodes"]["items"]==rd["nodes"]["items"][1:2],rd_page
+        parameter=call("dm_get_reaching_definitions",path="/",name="rd_probe",variable="amount",limit=100)
+        assert parameter["status"]=="analyzed" and parameter["bindingKind"]=="parameter" and 0 in parameter["definitions"],parameter
+        shadow=call("dm_get_reaching_definitions",path="/",name="rd_shadow",variable="value")
+        assert shadow["status"]=="unsupported" and "ambiguous_or_unsupported_binding" in shadow["analysisIssues"],shadow
+        opaque_rd=call("dm_get_reaching_definitions",path="/",name="cfg_opaque",variable="value")
+        assert opaque_rd["status"]=="unsupported",opaque_rd
         # Native rename uses the same semantic worker and never writes files.
         before_rename=(root/"probe.dm").read_bytes(),(root/"other.dm").read_bytes()
         rename=call("dm_prepare_rename",file="probe.dm",line=5,column=17,newName="probe_value_new",referenceFiles=["other.dm"])
