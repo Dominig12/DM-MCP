@@ -72,6 +72,7 @@ If several .dme files exist, configure SpacemanDMM.toml's environment option for
 | dm_find_implementations | implementation navigation |
 | dm_hover | type and documentation at a position |
 | dm_read_source | bounded source lines |
+| dm_get_diagnostics | structured parser / DreamChecker diagnostics, cached per revision |
 | dm_check_errors | DreamChecker diagnostics / parse-only |
 | dm_build_info | inspect detected build backend, profiles and pinned versions without execution |
 | dm_compile | project-native or direct BYOND compilation, explicitly enabled |
@@ -89,6 +90,10 @@ An independent BlueMoon compatibility workflow checks out a pinned revision, res
 ## Preprocessor navigation
 
 The native parser captures SpacemanDMM preprocessor annotations and definition history during the same DME parse. The index includes resolved active include directives (DM/DMM/DMF/DMS), active macro-use sites linked to their actual definition locations, and historical definitions including undef/redefine. Inactive branches and nested macro expansions are not indexed; a resolved include is not proof of successful compilation. Macro replacement text is bounded to 8,000 characters and marked when truncated. Include and macro-use file filters compare normalized paths; all tools are read-only and use the selected environment. The index is discarded with the native worker on source invalidation. Coordinates are one-based as in the other native tools.
+
+## Structured diagnostics
+
+`dm_get_diagnostics` reads the parser snapshot or runs DreamChecker once on the same parsed AST (`mode: check`). It returns severity, optional diagnostic code, source stage, one-based location, message, related notes, total counts, and paginated matches. Filter by exact severity, code or normalized file path. Pass `expectedRevision` for consistent subsequent pages. Fatal parses keep diagnostics available while semantic queries are rejected; full checking is skipped after a fatal parse. The checker timeout can be set up to 1800 seconds; the MCP client timeout should exceed it. The standalone `dm_check_errors` retains raw CLI output. `dm_compile` additionally exposes best-effort structured matches from the bounded DreamMaker output, never a complete diagnostic guarantee. No runtime execution is needed for static diagnostics.
 
 ## Native semantic graph
 

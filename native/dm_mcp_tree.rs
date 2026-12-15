@@ -2,6 +2,7 @@
 // Built as an example inside the pinned SpacemanDMM workspace.
 mod call_analysis;
 mod preprocessor_index;
+mod diagnostics;
 use dreammaker as dm;
 use dm::objtree::{ObjectTree, TypeRef};
 use serde_json::{Value, json};
@@ -52,8 +53,14 @@ fn member(ctx: &dm::Context, ty: TypeRef<'_>, name: &str, proc_kind: bool) -> Op
             "location":loc(ctx,v.value.location)}))
     }
 }
-fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse: &mut call_analysis::ReverseIndex, pp: &preprocessor_index::PreprocessorIndex) -> Result<Value,String> {
+fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse: &mut call_analysis::ReverseIndex, pp: &preprocessor_index::PreprocessorIndex, diagnostics: &mut diagnostics::Diagnostics, fatal: bool) -> Result<Value,String> {
     let method=q["method"].as_str().ok_or("Missing method")?;
+    if method=="diagnostics" {
+        let offset=q["offset"].as_u64().unwrap_or(0).min(u32::MAX as u64) as usize;
+        let limit=q["limit"].as_u64().unwrap_or(30).clamp(1,100) as usize;
+        return diagnostics.query(ctx,tree,q,offset,limit);
+    }
+    if fatal {return Err("Fatal parse: inspect dm_get_diagnostics before semantic queries".into());}
     if method.starts_with("pp_") {
         let offset=q["offset"].as_u64().unwrap_or(0).min(u32::MAX as u64) as usize;
         let limit=q["limit"].as_u64().unwrap_or(30).clamp(1,100) as usize;
@@ -157,27 +164,37 @@ fn main() -> Result<(),Box<dyn std::error::Error>> {
     let arg=std::env::args().nth(1).ok_or("DME required")?;
     let mut ctx=dm::Context::default();
     let dme=ctx.configure_from_dme(Path::new(&arg));
-    let mut pp=dm::Preprocessor::new(&ctx,dme).map_err(|e|e.to_string())?;
-    pp.enable_annotations();
-    let (fatal,tree)={
-        let mut parser=dm::Parser::new(&ctx,&mut pp);
-        parser.enable_procs();
-        parser.parse_object_tree_2()
+    let (fatal,tree,preprocessor)=match dm::Preprocessor::new(&ctx,dme) {
+        Ok(mut pp)=>{
+            pp.enable_annotations();
+            let (fatal,tree)={
+                let mut parser=dm::Parser::new(&ctx,&mut pp);
+                parser.enable_procs();
+                parser.parse_object_tree_2()
+            };
+            let index=if fatal{preprocessor_index::PreprocessorIndex::default()}else{
+                let annotations=pp.take_annotations().unwrap_or_default();
+                let history=pp.finalize();
+                preprocessor_index::PreprocessorIndex::build(&ctx,history,annotations)
+            };
+            (fatal,tree,index)
+        }
+        Err(e)=>{
+            ctx.errors_mut().push(e);
+            (true,ObjectTree::default(),preprocessor_index::PreprocessorIndex::default())
+        }
     };
     let errors=ctx.errors().iter().filter(|e|e.severity()==dm::Severity::Error).count();
+    let mut diagnostics=diagnostics::Diagnostics::new(&ctx,fatal);
     let stdout=io::stdout();
     let mut out=stdout.lock();
-    writeln!(out,"{}",json!({"ready":!fatal,"parseErrors":errors}))?;
+    writeln!(out,"{}",json!({"ready":true,"fatalParse":fatal,"parseErrors":errors}))?;
     out.flush()?;
-    if fatal {return Ok(());}
-    let annotations=pp.take_annotations().unwrap_or_default();
-    let history=pp.finalize();
-    let preprocessor=preprocessor_index::PreprocessorIndex::build(&ctx,history,annotations);
     let mut reverse = call_analysis::ReverseIndex::default();
     for line in io::stdin().lock().lines() {
         let line=line?;
         let answer=match serde_json::from_str::<Value>(&line) {
-            Ok(q)=>match query(&ctx,&tree,&q,errors,&mut reverse,&preprocessor) {Ok(v)=>json!({"result":v}),Err(e)=>json!({"error":e})},
+            Ok(q)=>match query(&ctx,&tree,&q,errors,&mut reverse,&preprocessor,&mut diagnostics,fatal) {Ok(v)=>json!({"result":v}),Err(e)=>json!({"error":e})},
             Err(e)=>json!({"error":e.to_string()}),
         };
         writeln!(out,"{answer}")?;

@@ -97,10 +97,10 @@ public sealed class Workspace : IDisposable
         graph = null;
         graphRevision = -1;
     }
-    public async Task<string> Graph(string method, string path, string? name, bool direct, int offset, int limit, CancellationToken token, int? definitionIndex = null, int depth = 2)
+    public async Task<string> Graph(string method, string path, string? name, bool direct, int offset, int limit, CancellationToken token, int? definitionIndex = null, int depth = 2, string? severity = null, string? code = null, int timeoutSeconds = 300, long? expectedRevision = null)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-        timeout.CancelAfter(TimeSpan.FromSeconds(300));
+        timeout.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(timeoutSeconds, 1, 1800)));
         await gate.WaitAsync(timeout.Token);
         try
         {
@@ -116,10 +116,18 @@ public sealed class Workspace : IDisposable
                     graphStartedUtc = DateTime.UtcNow;
                     graphStarts++;
                 }
-                var answer = await graph.Query(new { method, path, name, direct, definitionIndex, depth = Math.Clamp(depth, 1, 5), offset = Math.Max(0, offset), limit = Math.Clamp(limit, 1, 100) }, timeout.Token);
+                if (expectedRevision.HasValue && expectedRevision.Value != current)
+                    return JsonSerializer.Serialize(new { error = "Index changed; restart diagnostics pagination.", revision = current });
+                var answer = await graph.Query(new { method, path, name, direct, definitionIndex, severity, code, depth = Math.Clamp(depth, 1, 5), offset = Math.Max(0, offset), limit = Math.Clamp(limit, 1, 100) }, timeout.Token);
                 if (current != Interlocked.Read(ref revision)) continue;
                 if (answer.TryGetProperty("error", out var error))
                     return JsonSerializer.Serialize(new { error = error.GetString(), revision = current });
+                if (method == "diagnostics")
+                {
+                    var data = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(answer.GetProperty("result").GetRawText())!;
+                    data["revision"] = JsonSerializer.SerializeToElement(current);
+                    return JsonSerializer.Serialize(data);
+                }
                 return answer.GetProperty("result").GetRawText();
             }
             throw new InvalidOperationException("Workspace changed during graph analysis; retry after edits settle.");

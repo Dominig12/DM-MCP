@@ -124,10 +124,14 @@ public sealed class DmTools(Workspace workspace)
         return JsonSerializer.Serialize(new { file, lines });
     }
 
+    [McpServerTool(Name = "dm_get_diagnostics"), Description("Structured parser or DreamChecker diagnostics from the active DME. Mode parse or check; filter severity, exact code and file; paginated. Includes notes, summary, revision and fatal-parse status. Full checker runs once per worker unless invalidated.")]
+    public Task<string> Diagnostics(string mode = "parse", string file = "", string severity = "all", string code = "", int offset = 0, int limit = 30, int timeoutSeconds = 300, long? expectedRevision = null, CancellationToken cancellationToken = default)
+        => workspace.Graph("diagnostics", file, mode, false, offset, limit, cancellationToken, severity: severity, code: code, timeoutSeconds: timeoutSeconds, expectedRevision: expectedRevision);
+
     [McpServerTool(Name = "dm_check_errors"), Description("Run DreamChecker on the configured DME. parseOnly skips most lints. Returns exit code and bounded output.")]
     public Task<string> Check(bool parseOnly = false, int timeoutSeconds = 300, CancellationToken cancellationToken = default)
     {
-        var args = new List<string> { "--env", workspace.Dme(), "--json" };
+        var args = new List<string> { "-e", workspace.Dme(), "--json" };
         if (parseOnly) args.Add("--parse-only");
         return workspace.Run(workspace.Tool("dreamchecker", "DM_MCP_DREAMCHECKER"), args, timeoutSeconds, cancellationToken);
     }
@@ -143,6 +147,6 @@ public sealed class DmTools(Workspace workspace)
         var plan = ProjectBuild.Plan(workspace, profile);
         var output = await workspace.Run(plan.executable, plan.arguments, timeoutSeconds, cancellationToken);
         using var result = JsonDocument.Parse(output);
-        return JsonSerializer.Serialize(new { plan.backend, plan.profile, result = result.RootElement, exitCode = result.RootElement.GetProperty("exitCode").GetInt32() });
+        return JsonSerializer.Serialize(new { plan.backend, plan.profile, result = result.RootElement, exitCode = result.RootElement.GetProperty("exitCode").GetInt32(), diagnostics = CompilerDiagnostics.Extract(result.RootElement) });
     }
 }

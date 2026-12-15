@@ -74,6 +74,13 @@ try:
         assert pp["definitions"] > 1000 and pp["includeSites"] > 1000 and pp["macroUseSites"] > 1000, pp
         includes = call(15, "dm_get_includes", dict(file="tgstation.dme", direction="outgoing", limit=5))
         assert includes["includes"]["total"] > 1000, includes
+        parsed = call(16, "dm_get_diagnostics", dict(mode="parse", limit=5))
+        assert "summary" in parsed and not parsed["fatalParse"], parsed
+        checked = call(17, "dm_get_diagnostics", dict(mode="check", limit=5, timeoutSeconds=900), timeout=960)
+        assert checked["checkerRan"] and checked["checkerRuns"] == 1, checked
+        again = call(18, "dm_get_diagnostics", dict(mode="check", severity="error", limit=5))
+        assert again["checkerRuns"] == 1, again
+        print("BlueMoon diagnostics:", checked["summary"], "checker ms:", checked["checkerElapsedMs"], flush=True)
         print("BlueMoon preprocessor:", pp, flush=True)
         print("BlueMoon reverse index:", stats, flush=True)
         print("BlueMoon semantic queries passed:", status, flush=True)

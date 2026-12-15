@@ -158,7 +158,8 @@ try:
     assert incoming["includes"]["total"] == 1 and incoming["includes"]["items"][0]["location"]["file"].endswith("macros.dm"), incoming
     assert call(227, "dm_get_includes", dict(file="inactive.dm"))["includes"]["total"] == 0
     check = call(7, "dm_check_errors", dict(parseOnly=True))
-    assert check["exitCode"] == 0, check
+    assert check["exitCode"] == 0 and "Found " in check["stdout"], check
+    assert "unknown argument" not in check["stderr"], check
     denied = request(8, "tools/call", dict(name="dm_compile", arguments={}))
     assert denied.get("isError"), denied
     # Reproduce the BlueMoon large-object failure using real SpacemanDMM.
@@ -184,6 +185,28 @@ try:
     assert len(set(names)) == len(names) == 250
     status = call(94, "dm_index_status", {})
     assert status["workerStarts"] == start_count and status["cacheHits"] > 1, status
+    # A parser snapshot must not include subsequent DreamChecker diagnostics.
+    clean = call(230, "dm_get_diagnostics", dict(mode="parse"))
+    assert not clean["fatalParse"] and not clean["checkerRan"], clean
+    with source_file.open("a", encoding="utf-8") as file:
+        file.write("\n/datum/dm_mcp_probe/proc/broken_check()\n    dm_mcp_missing_procedure_123()\n")
+    call(231, "dm_refresh_index", {})
+    parsed = call(232, "dm_get_diagnostics", dict(mode="parse"))
+    checked = call(233, "dm_get_diagnostics", dict(mode="check", file="probe.dm", limit=100))
+    assert checked["checkerRan"] and checked["checkerRuns"] == 1, checked
+    assert any("dm_mcp_missing_procedure_123" in v["message"] and v["stage"] == "dreamchecker" for v in checked["diagnostics"]["items"]), checked
+    again = call(234, "dm_get_diagnostics", dict(mode="check", file="probe.dm", limit=100, expectedRevision=checked["revision"]))
+    assert again["diagnostics"] == checked["diagnostics"] and again["checkerRuns"] == 1, again
+    parse_again = call(235, "dm_get_diagnostics", dict(mode="parse"))
+    assert parse_again["diagnostics"] == parsed["diagnostics"], parse_again
+    with (root / "probe.dme").open("a", encoding="utf-8") as file:
+        file.write('\n#include "dm_mcp_missing_file_123.dm"\n')
+    call(236, "dm_refresh_index", {})
+    errors = call(237, "dm_get_diagnostics", dict(mode="parse", severity="error", limit=100))
+    assert any("dm_mcp_missing_file_123" in v["message"] for v in errors["diagnostics"]["items"]), errors
+    assert errors["summary"]["error"] > 0, errors
+    stale = call(238, "dm_get_diagnostics", dict(expectedRevision=checked["revision"]))
+    assert "error" in stale, stale
     # Exercise project detection and allowlisted plans without executing fixture scripts.
     (root / "tgstation.dme").write_text("", encoding="utf-8")
     (root / "dependencies.sh").write_text("export BYOND_MAJOR=516\nexport BYOND_MINOR=1689\nexport SPACEMAN_DMM_VERSION=suite-1.12\n", encoding="utf-8")
