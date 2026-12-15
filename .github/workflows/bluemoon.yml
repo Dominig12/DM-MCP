@@ -6,6 +6,9 @@ on:
       - 'src/**'
       - 'tests/**'
       - 'scripts/install-deps.ps1'
+      - 'scripts/install-ci-byond.sh'
+      - 'scripts/build-tree.ps1'
+      - 'native/**'
       - '.github/workflows/bluemoon.yml'
   workflow_dispatch:
 permissions:
@@ -45,16 +48,18 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/BYOND
-          key: bluemoon-byond-${{ runner.os }}-${{ steps.versions.outputs.byond }}
-      - name: Install BYOND from BlueMoon's pinned setup
+          key: bluemoon-byond-verified-v1-${{ runner.os }}-${{ steps.versions.outputs.byond }}
+      - name: Install pinned BYOND with mirror fallback
         id: byond
         continue-on-error: true
         working-directory: station
         env:
           BYOND_ALLOW_STALE_CACHE: '0'
         run: |
-          bash tools/ci/install_byond.sh
+          bash ../toolkit/scripts/install-ci-byond.sh
+          set +u
           source "$HOME/BYOND/byond/bin/byondsetup"
+          set -u
           echo "BYOND_SYSTEM=$BYOND_SYSTEM" >> "$GITHUB_ENV"
           echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH" >> "$GITHUB_ENV"
           echo "$BYOND_SYSTEM/bin" >> "$GITHUB_PATH"
