@@ -211,7 +211,7 @@ public sealed class Workspace : IDisposable
         }
         return head.ToString() + (total > half * 2 ? "\n[output truncated; end follows]\n" : "") + tail.ToString();
     }
-    public async Task<string> Semantic(string method, object parameters, string? document, int offset, int limit, CancellationToken token)
+    public async Task<string> Semantic(string method, object parameters, string? document, int offset, int limit, CancellationToken token, int childrenOffset = 0, int varsOffset = 0, int procsOffset = 0, long? expectedRevision = null)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(300));
@@ -244,7 +244,7 @@ public sealed class Workspace : IDisposable
                     if (key is not null)
                     {
                         var size = value.GetRawText().Length + key.Length;
-                        if (size <= CacheBudget / 4)
+                        if (size <= CacheBudget / 2)
                         {
                             if (cache.Count >= CacheEntries || cacheChars + size > CacheBudget)
                             {
@@ -263,6 +263,12 @@ public sealed class Workspace : IDisposable
                 if (attempt == 1) throw new InvalidOperationException("Workspace changed during analysis; retry after edits settle.");
             }
             requests++;
+            if (method == "experimental/dreammaker/objectTree2")
+            {
+                if (expectedRevision.HasValue && expectedRevision.Value != indexedRevision)
+                    throw new InvalidOperationException("Index changed; restart pagination using the new revision.");
+                return TypePage.Render(value, childrenOffset, varsOffset, procsOffset, Math.Clamp(limit, 1, 100), indexedRevision);
+            }
             if (value.ValueKind == JsonValueKind.Null && (method is "workspace/symbol" or "textDocument/references" or "textDocument/documentSymbol" or "textDocument/implementation"))
                 value = JsonSerializer.SerializeToElement(Array.Empty<object>());
             offset = Math.Max(0, offset);

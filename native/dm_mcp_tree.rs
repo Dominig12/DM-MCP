@@ -77,6 +77,42 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize) -> Resu
             }
             json!({"path":path,"ancestry":ancestry,"members":page(effective.into_values().collect(),offset,limit)})
         },
+        "proc" => {
+            let name=q["name"].as_str().ok_or("Missing procedure name")?;
+            let effective=ty.get_proc(name).ok_or_else(||format!("Unknown procedure {name} on {path}"))?;
+            let declaration=effective.get_declaration().map(|d|json!({
+                "kind":d.kind.name(),"location":loc(ctx,d.location),"flags":format!("{:?}",d.flags),
+                "returnType":format!("{:?}",d.return_type)
+            }));
+            let mut implementations=Vec::new();
+            let mut current=Some(effective);
+            let mut seen=HashSet::new();
+            while let Some(p)=current {
+                let owner=p.ty();
+                if !seen.insert((owner.path.clone(),p.index())) || implementations.len()>=1024 {
+                    return Err("Procedure override cycle or depth limit".into());
+                }
+                let v=p.get();
+                let parent=p.parent_proc();
+                let parameters:Vec<_>=v.parameters.iter().map(|param|json!({
+                    "name":param.name.to_string(),"signature":param.to_string(),
+                    "typePath":param.var_type.type_path.iter().map(|part|part.to_string()).collect::<Vec<_>>(),
+                    "hasDefault":param.default.is_some(),"hasInList":param.in_list.is_some(),
+                    "location":loc(ctx,param.location)
+                })).collect();
+                implementations.push(json!({
+                    "owner":owner.path,"definitionIndex":p.index(),
+                    "location":loc(ctx,v.location),
+                    "bodyRange":v.body_range.as_ref().map(|r|json!({"start":loc(ctx,r.start),"end":loc(ctx,r.end)})),
+                    "parameters":parameters,"isBuiltin":p.is_builtin(),"isVarargs":p.is_varargs(),
+                    "externallyVisible":p.is_externally_visible(),
+                    "parentTarget":parent.map(|parent|json!({"owner":parent.ty().path,"definitionIndex":parent.index(),"location":loc(ctx,parent.get().location)}))
+                }));
+                current=parent;
+            }
+            json!({"path":path,"name":name,"effectiveOwner":effective.ty().path,
+                "declaration":declaration,"implementations":page(implementations,offset,limit)})
+        },
         "subtypes" | "overrides" => {
             let direct=q["direct"].as_bool().unwrap_or(false);
             let name=q["name"].as_str().unwrap_or("");

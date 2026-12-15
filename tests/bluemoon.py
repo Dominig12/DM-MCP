@@ -48,13 +48,19 @@ try:
         found = call(4, "dm_search_symbols", dict(query="/datum/controller/subsystem", limit=10))
         assert found["total"] > 0, found
         tree = call(5, "dm_get_type", dict(path="/datum/controller/subsystem"))
-        assert tree.get("name") and "procs" in tree, tree
+        assert tree.get("name") and "procs" in tree and "pages" in tree, tree
+        assert tree["pages"]["children"]["total"] > 0, tree["pages"]
+        if tree["pages"]["children"]["nextOffset"] is not None:
+            next_page = call(9, "dm_get_type", dict(path="/datum/controller/subsystem", childrenOffset=tree["pages"]["children"]["nextOffset"], expectedRevision=tree["revision"]))
+            assert next_page["children"][0]["name"] != tree["children"][0]["name"], next_page["pages"]
         assert call(6, "dm_get_type", dict(path="/datum/controller/subsystem")) == tree
         status = call(7, "dm_index_status", {})
         assert status["workerStarts"] == 1 and status["cacheHits"] >= 1, status
         context = call(8, "dm_get_type_context", dict(path="/datum/controller/subsystem", limit=20))
         assert context["ancestry"][0]["path"] == "/datum/controller/subsystem", context
         assert context["members"]["total"] > 0, context
+        proc = call(10, "dm_get_proc_context", dict(path="/datum/controller/subsystem", name="fire", limit=5))
+        assert proc["implementations"]["total"] > 0, proc
         print("BlueMoon semantic queries passed:", status, flush=True)
 finally:
     p.stdin.close()

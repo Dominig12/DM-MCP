@@ -83,10 +83,41 @@ try:
     assert call(85, "dm_index_status", {})["graphDirty"]
     assert call(86, "dm_get_type_context", dict(path="/datum/dm_mcp_reparented"))["ancestry"][1]["path"] == "/datum/dm_mcp_probe"
     assert call(87, "dm_index_status", {})["graphStarts"] == 2
+    proc = call(88, "dm_get_proc_context", dict(path="/datum/dm_mcp_reparented", name="probe_action"))
+    chain = proc["implementations"]["items"]
+    assert proc["effectiveOwner"] == "/datum/dm_mcp_reparented", proc
+    assert [v["owner"] for v in chain] == ["/datum/dm_mcp_reparented", "/datum/dm_mcp_reparented", "/datum/dm_mcp_probe"], proc
+    assert chain[0]["parameters"][0]["name"] == "amount" and chain[0]["parameters"][0]["hasDefault"], proc
+    assert chain[0]["parentTarget"]["definitionIndex"] == chain[1]["definitionIndex"], proc
+    assert chain[1]["parentTarget"]["owner"] == "/datum/dm_mcp_probe", proc
+    assert call(89, "dm_get_proc_context", dict(path="/datum/dm_mcp_reparented", name="probe_action", offset=1, limit=1))["implementations"]["items"] == [chain[1]]
     check = call(7, "dm_check_errors", dict(parseOnly=True))
     assert check["exitCode"] == 0, check
     denied = request(8, "tools/call", dict(name="dm_compile", arguments={}))
     assert denied.get("isError"), denied
+    # Reproduce the BlueMoon large-object failure using real SpacemanDMM.
+    with source_file.open("a", encoding="utf-8") as file:
+        file.write("\n/datum/dm_mcp_large\n")
+        for i in range(250):
+            file.write(f"    var/member_{i:03d} = {i}\n")
+        for i in range(250):
+            file.write(f"\n/datum/dm_mcp_large/child_{i:03d}\n")
+        for i in range(50):
+            file.write(f"\n/datum/dm_mcp_large/proc/action_{i:03d}()\n    return {i}\n")
+    call(90, "dm_refresh_index", {})
+    large = call(91, "dm_get_type", dict(path="/datum/dm_mcp_large", limit=20))
+    assert large["name"] == "dm_mcp_large" and large["truncated"], large
+    assert large["pages"]["children"]["total"] == 250 and large["pages"]["vars"]["total"] == 250 and large["pages"]["procs"]["total"] == 50, large["pages"]
+    start_count = call(92, "dm_index_status", {})["workerStarts"]
+    offset = 0
+    names = []
+    while offset is not None:
+        part = call(93, "dm_get_type", dict(path="/datum/dm_mcp_large", childrenOffset=250, varsOffset=offset, procsOffset=50, limit=40, expectedRevision=large["revision"]))
+        names.extend(v["name"] for v in part["vars"])
+        offset = part["pages"]["vars"]["nextOffset"]
+    assert len(set(names)) == len(names) == 250
+    status = call(94, "dm_index_status", {})
+    assert status["workerStarts"] == start_count and status["cacheHits"] > 1, status
     # Exercise project detection and allowlisted plans without executing fixture scripts.
     (root / "tgstation.dme").write_text("", encoding="utf-8")
     (root / "dependencies.sh").write_text("export BYOND_MAJOR=516\nexport BYOND_MINOR=1689\nexport SPACEMAN_DMM_VERSION=suite-1.12\n", encoding="utf-8")

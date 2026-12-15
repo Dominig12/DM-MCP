@@ -29,13 +29,17 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> Search(string query, int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
         => workspace.Semantic("workspace/symbol", new { query }, null, offset, limit, cancellationToken);
 
-    [McpServerTool(Name = "dm_get_type"), Description("Inspect a DM type path through SpacemanDMM's object tree (declared procs, vars, children and locations).")]
-    public Task<string> GetType(string path, CancellationToken cancellationToken = default)
-        => workspace.Semantic("experimental/dreammaker/objectTree2", new { path }, null, 0, 100, cancellationToken);
+    [McpServerTool(Name = "dm_get_type"), Description("Inspect direct members and lexical children of a DM type. Separate childrenOffset, varsOffset, procsOffset cursors, each zero-based. Use pages.*.nextOffset and expectedRevision for subsequent pages.")]
+    public Task<string> GetType(string path, int childrenOffset = 0, int varsOffset = 0, int procsOffset = 0, int limit = 30, long? expectedRevision = null, CancellationToken cancellationToken = default)
+        => workspace.Semantic("experimental/dreammaker/objectTree2", new { path }, null, 0, limit, cancellationToken, childrenOffset, varsOffset, procsOffset, expectedRevision);
 
     [McpServerTool(Name = "dm_get_type_context"), Description("Get actual semantic parent_type ancestry and paginated effective vars/procs with declaring or overriding owner and source location. Uses native SpacemanDMM tree.")]
     public Task<string> Context(string path, int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
         => workspace.Graph("context", path, null, false, offset, limit, cancellationToken);
+
+    [McpServerTool(Name = "dm_get_proc_context"), Description("Get effective proc or verb by type path and name, parameters, declaration, implementation chain including same-type overrides and immediate parent proc target. Does not assert that a body actually calls parent.")]
+    public Task<string> ProcContext(string path, string name, int offset = 0, int limit = 20, CancellationToken cancellationToken = default)
+        => workspace.Graph("proc", path, name, false, offset, limit, cancellationToken);
 
     [McpServerTool(Name = "dm_find_subtypes"), Description("Find actual semantic descendants (including parent_type reparenting), not lexical path prefixes. Set direct=true for immediate children.")]
     public Task<string> Subtypes(string path, bool direct = false, int offset = 0, int limit = 30, CancellationToken cancellationToken = default)

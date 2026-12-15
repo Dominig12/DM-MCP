@@ -52,8 +52,9 @@ If several .dme files exist, configure SpacemanDMM.toml's environment option for
 | dm_index_status | worker status and source/index revisions |
 | dm_refresh_index | invalidate and rebuild lazily on next query |
 | dm_search_symbols | semantic symbol search, paginated |
-| dm_get_type | object tree: members, child paths, definitions |
+| dm_get_type | object tree: independently paginated members and lexical children |
 | dm_get_type_context | actual inheritance and effective member ownership (paginated) |
+| dm_get_proc_context | effective signature, body locations and parent override chain |
 | dm_find_subtypes | semantic descendants respecting parent_type |
 | dm_find_overrides | descendant procedure definitions |
 | dm_document_symbols | symbols in a DM file |
@@ -66,7 +67,7 @@ If several .dme files exist, configure SpacemanDMM.toml's environment option for
 | dm_build_info | inspect detected build backend, profiles and pinned versions without execution |
 | dm_compile | project-native or direct BYOND compilation, explicitly enabled |
 
-Source positions are one-based, columns count UTF-16 code units. LSP responses use standard zero-based coordinates and file URIs. Symbol search supports /type, proc/name, var/name and #macro queries. Results may be truncated; use offset and limit for arrays. The type object reports direct members, not a fully flattened inheritance graph.
+Source positions are one-based, columns count UTF-16 code units. LSP responses use standard zero-based coordinates and file URIs. Symbol search supports /type, proc/name, var/name and #macro queries. Results may be truncated; use offset and limit for arrays. The type object reports direct members, not a fully flattened inheritance graph. dm_get_type retains name, children, vars and procs, with pages.children/vars/procs containing total, offset, returned, nextOffset and oversizedItem. Pass childrenOffset, varsOffset or procsOffset and expectedRevision from the first response to advance each collection. Each collection is bounded independently; no raw preview is returned for large type objects. dm_get_proc_context reports the effective procedure and each parent_proc target (including previous definitions on the same type), parameter names and types, default-value presence and source body ranges. Parent target does not prove a call occurs in the body.
 
 ## SS13 / BlueMoon builds
 
