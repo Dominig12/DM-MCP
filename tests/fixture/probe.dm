@@ -85,3 +85,30 @@ var/const/dm_mcp_global_mask = (1 << 4) | 3
 
 /datum/dm_mcp_values/child
     amount = 8
+
+
+/datum/dm_mcp_dispatch_base/proc/dispatch_ping()
+    return 1
+
+/datum/dm_mcp_dispatch_base/child/dispatch_ping()
+    return ..() + 1
+
+/datum/dm_mcp_dispatch_base/child/leaf
+
+/datum/dm_mcp_dispatch_reparented
+    parent_type = /datum/dm_mcp_dispatch_base
+
+/datum/dm_mcp_dispatch_reparented/dispatch_ping()
+    return 3
+
+/datum/dm_mcp_dispatch_base/lexical_only
+    parent_type = /datum
+
+/datum/dm_mcp_dispatch_base/lexical_only/proc/dispatch_ping()
+    return 4
+
+/proc/dm_mcp_dispatch_call(datum/dm_mcp_dispatch_base/receiver)
+    return receiver.dispatch_ping()
+
+/proc/dm_mcp_dispatch_top(datum/dm_mcp_dispatch_base/receiver)
+    return dm_mcp_dispatch_call(receiver)

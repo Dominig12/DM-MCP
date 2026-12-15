@@ -73,21 +73,29 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> ProcContext(string path, string name, int offset = 0, int limit = 20, CancellationToken cancellationToken = default)
         => workspace.Graph("proc", path, name, false, offset, limit, cancellationToken);
 
+    [McpServerTool(Name = "dm_get_dispatch_targets"), Description("Class hierarchy analysis of possible procedure implementations for a declared receiver type, grouped by effective definition. Includes actual parent_type reparenting, not runtime allocation or flow analysis.")]
+    public Task<string> DispatchTargets(string path, string name, int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
+        => workspace.Graph("dispatch_targets", path, name, false, offset, limit, cancellationToken);
+
+    [McpServerTool(Name = "dm_get_virtual_callers"), Description("Additional potential incoming calls to an effective override, through a statically typed ancestor receiver. Separate from direct callers. Includes staticTarget and virtual_candidate resolution. Bounded scan.")]
+    public Task<string> VirtualCallers(string path, string name, int? definitionIndex = null, int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
+        => workspace.Graph("virtual_callers", path, name, false, offset, limit, cancellationToken, definitionIndex);
+
     [McpServerTool(Name = "dm_get_callees"), Description("List AST call sites in the effective procedure or a specific same-type definitionIndex. Exact parent/global/self targets, declared receiver type static candidates and unresolved calls are explicitly distinguished. Use / for global procs.")]
     public Task<string> Callees(string path, string name, int? definitionIndex = null, int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
         => workspace.Graph("callees", path, name, false, offset, limit, cancellationToken, definitionIndex);
 
-    [McpServerTool(Name = "dm_get_callers"), Description("Find AST call sites targeting a specific effective procedure/definition, including statically typed receivers. Optional unresolved same-name candidates are not confirmed callers. Uses a lazy per-revision reverse call index; paginated.")]
-    public Task<string> Callers(string path, string name, int? definitionIndex = null, bool includeUnresolved = false, int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
-        => workspace.Graph("callers", path, name, includeUnresolved, offset, limit, cancellationToken, definitionIndex);
+    [McpServerTool(Name = "dm_get_callers"), Description("Find AST call sites targeting a specific effective procedure/definition, including statically typed receivers. Optional unresolved same-name candidates are not confirmed callers. Uses a lazy per-revision reverse call index; paginated. Optional includeVirtual adds a separate virtualCalls page.")]
+    public Task<string> Callers(string path, string name, int? definitionIndex = null, bool includeUnresolved = false, int offset = 0, int limit = 30, bool includeVirtual = false, CancellationToken cancellationToken = default)
+        => workspace.Graph("callers", path, name, includeUnresolved, offset, limit, cancellationToken, definitionIndex, includeVirtual: includeVirtual);
 
     [McpServerTool(Name = "dm_get_call_graph"), Description("Bounded outgoing AST graph. Follows exact and static candidate edges, leaves dynamic targets unresolved, handles recursion. Depth 1-5, maxNodes 1-50, at most 200 call sites.")]
     public Task<string> CallGraph(string path, string name, int? definitionIndex = null, int depth = 2, int maxNodes = 30, CancellationToken cancellationToken = default)
         => workspace.Graph("callgraph", path, name, false, 0, maxNodes, cancellationToken, definitionIndex, depth);
 
-    [McpServerTool(Name = "dm_get_change_impact"), Description("Reverse breadth-first traversal of potential callers of a procedure definition, including transitive dependents. Exact and static-candidate witnesses are distinguished; unresolved name matches are counted but not followed. Depth 1-5, maxAffected 1-50.")]
-    public Task<string> ChangeImpact(string path, string name, int? definitionIndex = null, int depth = 2, int maxAffected = 30, bool includeStaticCandidates = true, CancellationToken cancellationToken = default)
-        => workspace.Graph("impact", path, name, includeStaticCandidates, 0, maxAffected, cancellationToken, definitionIndex, depth);
+    [McpServerTool(Name = "dm_get_change_impact"), Description("Reverse breadth-first traversal of potential callers of a procedure definition, including transitive dependents. Exact, static-candidate and optional virtual-candidate witnesses are distinguished; unresolved name matches are counted but not followed. Depth 1-5, maxAffected 1-50.")]
+    public Task<string> ChangeImpact(string path, string name, int? definitionIndex = null, int depth = 2, int maxAffected = 30, bool includeStaticCandidates = true, bool includeVirtual = false, CancellationToken cancellationToken = default)
+        => workspace.Graph("impact", path, name, includeStaticCandidates, 0, maxAffected, cancellationToken, definitionIndex, depth, includeVirtual: includeVirtual);
 
     [McpServerTool(Name = "dm_find_subtypes"), Description("Find actual semantic descendants (including parent_type reparenting), not lexical path prefixes. Set direct=true for immediate children.")]
     public Task<string> Subtypes(string path, bool direct = false, int offset = 0, int limit = 30, CancellationToken cancellationToken = default)

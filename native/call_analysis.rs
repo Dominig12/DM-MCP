@@ -119,7 +119,7 @@ impl<'a> Visitor<'a> {
                     Term::Call(name,args)=>{
                         let target=self.proc.ty().get_proc(name).or_else(||self.tree.root().get_proc(name));
                         let resolution=if target.is_some_and(|p|p.ty().is_root()){"exact"}else{"static_candidate"};
-                        self.add(at,name,"unqualified",resolution,target);self.args(args);
+                        self.add_typed(at,name,"unqualified",resolution,target,if resolution=="static_candidate"{Some(self.proc.ty())}else{None});self.args(args);
                         receiver=self.return_type(target);
                     }
                     Term::GlobalCall(name,args)=>{
@@ -290,69 +290,173 @@ impl ReverseIndex {
         json!({"total":total,"offset":start,"nextOffset":if end<total && end>start{Some(end)}else{None},
             "oversizedItem":end==start && start<total,"items":items})
     }
-    fn impact(&self,ctx:&dm::Context,key:&Key,depth:usize,max_nodes:usize,include_static:bool)->Value {
-        // BFS on reversed edges. Each node describes one shortest witness,
-        // not every possible runtime dependency path.
-        let mut queue=VecDeque::from([(key.clone(),0usize,true)]);
+    // Do not materialize all virtual edges in the reverse index: a common
+    // base proc can have thousands of overrides. Resolve them on demand.
+    fn virtual_groups<'a>(&'a self,tree:&ObjectTree,key:&Key)->Vec<(&'a Key,&'a [Incoming])>{
+        let Some(ty)=tree.find(&key.owner)else{return Vec::new();};
+        if ty.is_root()||ty.get_proc(&key.name).is_none_or(|p|Key::of(p)!=*key){return Vec::new();}
+        let mut ancestors=BTreeSet::new();
+        let mut current=ty.parent_type();
+        let mut targets=BTreeSet::new();
+        while let Some(t)=current{
+            if t.is_root()||!ancestors.insert(t.path.clone())||ancestors.len()>128{break;}
+            if let Some(p)=t.get_proc(&key.name){
+                let k=Key::of(p);
+                if k!=*key&&!k.owner.is_empty(){targets.insert(k);}
+            }
+            current=t.parent_type();
+        }
+        targets.into_iter().filter_map(|k|self.resolved.get_key_value(&k).map(|(key,sites)|(key,sites.as_slice()))).collect()
+    }
+    fn can_dispatch(&self,tree:&ObjectTree,site:&Incoming,target:&Key)->bool{
+        if site.resolution!="static_candidate"||!matches!(site.kind,"unqualified"|"src"|"member"){return false;}
+        let Some(receiver)=site.receiver.and_then(|id|tree.find(&self.receiver_types[id]))else{return false;};
+        let Some(mut t)=tree.find(&target.owner)else{return false;};
+        // Actual semantic parents, not lexical paths. Only strict ancestors
+        // can contribute additional virtual targets.
+        for _ in 0..128{
+            let Some(parent)=t.parent_type()else{return false;};
+            if parent.is_root(){return false;}
+            if parent.path==receiver.path{return true;}
+            t=parent;
+        }
+        false
+    }
+    fn virtual_value(&self,ctx:&dm::Context,site:&Incoming,static_key:&Key,target:&Key)->Value{
+        let mut v=self.incoming_value(ctx,site,&target.name,Some(target));
+        v["resolution"]=json!("virtual_candidate");
+        v["staticTarget"]=static_key.value();
+        v
+    }
+    fn virtual_callers(&self,ctx:&dm::Context,tree:&ObjectTree,key:&Key,offset:usize,limit:usize)->Value{
+        let groups=self.virtual_groups(tree,key);
+        let mut total=0usize;
+        let mut items=Vec::new();
+        let mut examined=0usize;
+        let mut bytes=0usize;
+        let mut capped=false;
+        let mut output_capped=false;
+        'groups: for (static_key,sites) in groups{
+            for site in sites{
+                if examined>=200_000{capped=true;break 'groups;}
+                examined+=1;
+                if !self.can_dispatch(tree,site,key){continue;}
+                let i=total;total+=1;
+                if i<offset||items.len()>=limit||output_capped{continue;}
+                let v=self.virtual_value(ctx,site,static_key,key);
+                bytes+=v.to_string().len();
+                if bytes>100_000{output_capped=true;continue;}
+                items.push(v);
+            }
+        }
+        let start=offset.min(total);
+        let end=start+items.len();
+        json!({"total":total,"totalIsLowerBound":capped,"offset":start,
+            "nextOffset":if end<total&&end>start{Some(end)}else{None},
+            "oversizedItem":end==start&&start<total,"items":items,"examinedSites":examined,"scanTruncated":capped})
+    }
+    fn impact(&self,ctx:&dm::Context,tree:&ObjectTree,key:&Key,depth:usize,max_nodes:usize,include_static:bool,include_virtual:bool)->Value {
+        let include_virtual=include_virtual&&include_static;
+        let mut queue=VecDeque::from([(key.clone(),0usize,"exact")]);
         let mut seen=BTreeSet::from([key.clone()]);
         let mut affected=Vec::new();
         let mut truncated=false;
         let mut examined=0usize;
         let mut depth_boundary=false;
-        'walk: while let Some((target,d,exact_path))=queue.pop_front(){
-            if d>=depth {
-                if self.resolved(&target).iter().any(|s|(include_static||s.resolution=="exact")&&!seen.contains(&self.sources[s.source])) {depth_boundary=true;}
-                continue;
-            }
-            for site in self.resolved(&target) {
+        'walk: while let Some((target,d,path_resolution))=queue.pop_front(){
+            let groups=if include_virtual{self.virtual_groups(tree,&target)}else{Vec::new()};
+            let direct=self.resolved(&target).iter().map(|s|(s,None));
+            let virtual_sites=groups.iter().flat_map(|(k,sites)|sites.iter().map(move |s|(s,Some(*k))));
+            for (site,static_key) in direct.chain(virtual_sites){
+                if examined>=100_000{truncated=true;break 'walk;}
                 examined+=1;
-                if examined>100_000 {truncated=true;break 'walk;}
-                if !include_static && site.resolution!="exact"{continue;}
+                if !include_static&&site.resolution!="exact"{continue;}
+                if static_key.is_some()&&!self.can_dispatch(tree,site,&target){continue;}
                 let source=&self.sources[site.source];
                 if seen.contains(source){continue;}
+                if d>=depth{depth_boundary=true;continue;}
                 if affected.len()>=max_nodes{truncated=true;break 'walk;}
                 seen.insert(source.clone());
-                let exact=exact_path && site.resolution=="exact";
-                affected.push(json!({"procedure":source.value(),"distance":d+1,
-                    "witnessResolution":if exact{"exact"}else{"static_candidate"},
-                    "via":self.incoming_value(ctx,site,&target.name,Some(&target))}));
-                queue.push_back((source.clone(),d+1,exact));
+                let resolution=if static_key.is_some()||path_resolution=="virtual_candidate"{"virtual_candidate"}
+                    else if site.resolution=="exact"&&path_resolution=="exact"{"exact"}else{"static_candidate"};
+                let via=if let Some(k)=static_key{self.virtual_value(ctx,site,k,&target)}
+                    else{self.incoming_value(ctx,site,&target.name,Some(&target))};
+                affected.push(json!({"procedure":source.value(),"distance":d+1,"witnessResolution":resolution,"via":via}));
+                queue.push_back((source.clone(),d+1,resolution));
             }
         }
         let direct=self.resolved(key);
         json!({"affected":affected,"directExactSites":direct.iter().filter(|s|s.resolution=="exact").count(),
             "directStaticCandidateSites":direct.iter().filter(|s|s.resolution=="static_candidate").count(),
             "unresolvedSameNameSites":self.unresolved(&key.name).len(),
-            "depth":depth,"maxAffected":max_nodes,"includesStaticCandidates":include_static,
-            "examinedEdges":examined.min(100_000),"truncated":truncated,"depthBoundary":depth_boundary,
-            "interpretation":"Potential source-level dependents; one shortest witness per definition. Unresolved name matches are counted, never traversed."})
+            "depth":depth,"maxAffected":max_nodes,"includesStaticCandidates":include_static,"includesVirtualCandidates":include_virtual,
+            "examinedEdges":examined,"truncated":truncated,"depthBoundary":depth_boundary,
+            "interpretation":"Potential source-level dependents; one shortest witness per definition. Unresolved name matches are counted, never traversed. Virtual candidates are possible dispatch edges, not observed runtime calls."})
     }
+
+}
+
+fn dispatch_targets(ctx:&dm::Context,tree:&ObjectTree,ty:TypeRef<'_>,name:&str,offset:usize,limit:usize)->Value{
+    let mut groups=BTreeMap::<Key,(usize,dm::Location)>::new();
+    let mut types=0usize;
+    for t in tree.iter_types(){
+        if ty.is_root()&&!t.is_root(){continue;}
+        let mut current=Some(t);
+        let mut belongs=false;
+        for _ in 0..128{
+            let Some(a)=current else{break;};
+            if a.path==ty.path{belongs=true;break;}
+            current=a.parent_type();
+        }
+        if !belongs{continue;}
+        types+=1;
+        if let Some(p)=t.get_proc(name){
+            groups.entry(Key::of(p)).and_modify(|g|g.0+=1).or_insert((1,p.get().location));
+        }
+    }
+    let static_key=ty.get_proc(name).map(Key::of);
+    let items=groups.into_iter().map(|(key,(count,location))|json!({
+        "target":key.value(),"location":loc(ctx,location),"receiverTypeCount":count,
+        "resolution":if Some(&key)==static_key.as_ref(){"static_candidate"}else{"virtual_candidate"}
+    })).collect();
+    json!({"receiverType":if ty.is_root(){"/"}else{ty.path.as_str()},"name":name,
+        "staticTarget":static_key.as_ref().map(Key::value),"receiverTypesExamined":types,
+        "targets":page(items,offset,limit),
+        "coverage":"Class hierarchy analysis of parsed types, including uninstantiated types. No allocation/flow sensitivity or runtime execution."})
 }
 
 pub(super) fn query(ctx:&dm::Context,tree:&ObjectTree,q:&Value,offset:usize,limit:usize,reverse:&mut ReverseIndex)->Result<Value,String>{
     let path=q["path"].as_str().ok_or("Missing path")?;
     let name=q["name"].as_str().ok_or("Missing procedure name")?;
     let ty=tree.find(if path=="/"{""}else{path}).ok_or("Unknown type")?;
+    if q["method"].as_str()==Some("dispatch_targets"){return Ok(dispatch_targets(ctx,tree,ty,name,offset,limit));}
     let proc=if let Some(index)=q["definitionIndex"].as_u64(){
         ty.iter_self_procs().find(|p|p.name()==name && p.index() as u64==index)
     }else{ty.get_proc(name)}.ok_or("Unknown procedure or definition index")?;
     let key=Key::of(proc);
-    let coverage="AST calls and parameter expressions; declared receiver types, field chains and explicit return type paths are static candidates. No flow-sensitive inference, list element inference, dynamic colon resolution, runtime dispatch expansion, implicit operator calls or callback registration";
+    let coverage="AST calls and parameter expressions; declared receiver types, field chains and explicit return type paths are static candidates. No flow-sensitive inference, list element inference, dynamic colon resolution, runtime observation, implicit operator calls or callback registration";
     let result=match q["method"].as_str().unwrap_or("") {
         "callees"=>json!({"procedure":key.value(),"coverage":coverage,"calls":page(sites(tree,proc).iter().map(|s|s.value(ctx,&key)).collect(),offset,limit)}),
         "callers"=>{
             reverse.ensure(tree)?;
             let include_unresolved=q["direct"].as_bool().unwrap_or(false);
-            json!({"procedure":key.value(),"coverage":coverage,"scannedProcedures":reverse.scanned,
+            let mut result=json!({"procedure":key.value(),"coverage":coverage,"scannedProcedures":reverse.scanned,
                 "includesUnresolvedNameMatches":include_unresolved,"index":reverse.stats(),
-                "calls":reverse.callers(ctx,&key,include_unresolved,offset,limit)})
+                "calls":reverse.callers(ctx,&key,include_unresolved,offset,limit)});
+            if q["includeVirtual"].as_bool().unwrap_or(false){result["virtualCalls"]=reverse.virtual_callers(ctx,tree,&key,offset,limit);}
+            result
+        }
+        "virtual_callers"=>{
+            reverse.ensure(tree)?;
+            json!({"procedure":key.value(),"index":reverse.stats(),"virtualCalls":reverse.virtual_callers(ctx,tree,&key,offset,limit),
+                "coverage":"Additional possible callers via declared receiver types and actual inheritance. Excludes direct static targets, explicit parent calls, constructors and unresolved dynamic calls."})
         }
         "impact"=>{
             reverse.ensure(tree)?;
             let depth=q["depth"].as_u64().unwrap_or(2).clamp(1,5) as usize;
             let include_static=q["direct"].as_bool().unwrap_or(false);
             json!({"procedure":key.value(),"coverage":coverage,"index":reverse.stats(),
-                "impact":reverse.impact(ctx,&key,depth,limit.min(50),include_static)})
+                "impact":reverse.impact(ctx,tree,&key,depth,limit.min(50),include_static,q["includeVirtual"].as_bool().unwrap_or(false))})
         }
         "callgraph"=>{
             let depth=q["depth"].as_u64().unwrap_or(2).clamp(1,5) as usize;

@@ -84,6 +84,9 @@ try:
         assert variables["variables"]["total"] > 0, variables
         wait = call(20, "dm_get_var_context", dict(path="/datum/controller/subsystem", name="wait"))
         assert wait["declaration"] and wait["effective"]["state"] == "available", wait
+        dispatch = call(21, "dm_get_dispatch_targets", dict(path="/datum/controller/subsystem", name="fire", limit=5))
+        assert dispatch["targets"]["total"] > 1, dispatch
+        print("BlueMoon dispatch targets:", dispatch["targets"]["total"], "receiver types:", dispatch["receiverTypesExamined"], flush=True)
         print("BlueMoon variable context:", wait["effective"], flush=True)
         print("BlueMoon diagnostics:", checked["summary"], "checker ms:", checked["checkerElapsedMs"], flush=True)
         print("BlueMoon preprocessor:", pp, flush=True)

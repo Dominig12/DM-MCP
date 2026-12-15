@@ -182,6 +182,27 @@ try:
     assert not invalid_calc["evaluated"], invalid_calc
     oversized = call(248, "dm_evaluate_constant", dict(expression='"' + 'x'*2100 + '"'))
     assert oversized["value"]["truncated"], oversized
+    dispatch = call(250, "dm_get_dispatch_targets", dict(path="/datum/dm_mcp_dispatch_base", name="dispatch_ping"))
+    dispatch_owners = {v["target"]["owner"]: v for v in dispatch["targets"]["items"]}
+    assert set(dispatch_owners) == {"/datum/dm_mcp_dispatch_base", "/datum/dm_mcp_dispatch_base/child", "/datum/dm_mcp_dispatch_reparented"}, dispatch
+    assert dispatch_owners["/datum/dm_mcp_dispatch_base/child"]["receiverTypeCount"] == 2, dispatch
+    assert dispatch["receiverTypesExamined"] == 4, dispatch
+    child_path = "/datum/dm_mcp_dispatch_base/child"
+    virtual = call(251, "dm_get_virtual_callers", dict(path=child_path, name="dispatch_ping"))
+    assert virtual["virtualCalls"]["total"] == 1, virtual
+    site = virtual["virtualCalls"]["items"][0]
+    assert site["resolution"] == "virtual_candidate" and site["source"]["name"] == "dm_mcp_dispatch_call", site
+    assert site["staticTarget"]["owner"] == "/datum/dm_mcp_dispatch_base" and site["target"]["owner"] == child_path, site
+    direct = call(252, "dm_get_callers", dict(path=child_path, name="dispatch_ping", includeVirtual=True))
+    assert direct["calls"]["total"] == 0 and direct["virtualCalls"]["items"] == [site], direct
+    base_direct = call(253, "dm_get_callers", dict(path="/datum/dm_mcp_dispatch_base", name="dispatch_ping"))
+    assert any(v["kind"] == "parent" and v["resolution"] == "exact" for v in base_direct["calls"]["items"]), base_direct
+    virtual_impact = call(254, "dm_get_change_impact", dict(path=child_path, name="dispatch_ping", includeVirtual=True))
+    deps = {v["procedure"]["name"]: v for v in virtual_impact["impact"]["affected"]}
+    assert deps["dm_mcp_dispatch_call"]["witnessResolution"] == "virtual_candidate", virtual_impact
+    assert deps["dm_mcp_dispatch_top"]["distance"] == 2 and deps["dm_mcp_dispatch_top"]["witnessResolution"] == "virtual_candidate", virtual_impact
+    no_virtual = call(255, "dm_get_change_impact", dict(path=child_path, name="dispatch_ping"))
+    assert not no_virtual["impact"]["affected"], no_virtual
     check = call(7, "dm_check_errors", dict(parseOnly=True))
     assert check["exitCode"] == 0 and "Found " in check["stdout"], check
     assert "unknown argument" not in check["stderr"], check

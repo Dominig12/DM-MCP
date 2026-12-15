@@ -97,7 +97,7 @@ public sealed class Workspace : IDisposable
         graph = null;
         graphRevision = -1;
     }
-    public async Task<string> Graph(string method, string path, string? name, bool direct, int offset, int limit, CancellationToken token, int? definitionIndex = null, int depth = 2, string? severity = null, string? code = null, int timeoutSeconds = 300, long? expectedRevision = null)
+    public async Task<string> Graph(string method, string path, string? name, bool direct, int offset, int limit, CancellationToken token, int? definitionIndex = null, int depth = 2, string? severity = null, string? code = null, int timeoutSeconds = 300, long? expectedRevision = null, bool includeVirtual = false)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(timeoutSeconds, 1, 1800)));
@@ -118,7 +118,7 @@ public sealed class Workspace : IDisposable
                 }
                 if (expectedRevision.HasValue && expectedRevision.Value != current)
                     return JsonSerializer.Serialize(new { error = "Index changed; restart pagination.", revision = current });
-                var answer = await graph.Query(new { method, path, name, direct, definitionIndex, severity, code, depth = Math.Clamp(depth, 1, 5), offset = Math.Max(0, offset), limit = Math.Clamp(limit, 1, 100) }, timeout.Token);
+                var answer = await graph.Query(new { method, path, name, direct, definitionIndex, severity, code, includeVirtual, depth = Math.Clamp(depth, 1, 5), offset = Math.Max(0, offset), limit = Math.Clamp(limit, 1, 100) }, timeout.Token);
                 if (current != Interlocked.Read(ref revision)) continue;
                 if (answer.TryGetProperty("error", out var error))
                     return JsonSerializer.Serialize(new { error = error.GetString(), revision = current });
