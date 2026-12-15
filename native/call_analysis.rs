@@ -93,12 +93,98 @@ impl VariableAccessIndex{
             "maxNameBytesPerFile":MAX_ACCESS_FILE_NAME_BYTES})
     }
 }
+// Syntactic intraprocedural dependencies, not reaching definitions.
+const MAX_FLOW_EVENTS:usize=2000;
+struct FlowSite{
+    location:dm::Location,
+    kind:&'static str,
+    destination:Option<String>,
+    operator:String,
+    inputs:BTreeSet<String>,
+    opaque:bool,
+    truncated:bool,
+}
+fn flow_slot(e:&Expression)->Option<(String,dm::Location)>{
+    let Expression::Base{term,follow}=e else{return None;};
+    let (mut name,location)=match &term.elem{
+        Term::Ident(n)=>(n.to_string(),term.location),
+        Term::GlobalIdent(n)=>(format!("global.{}",n),term.location),
+        _=>return None,
+    };
+    for f in follow.iter(){
+        match &f.elem{
+            Follow::Field(PropertyAccessKind::Dot,n)=>{name.push('.');name.push_str(n.as_str());},
+            _=>return None,
+        }
+        if name.len()>512{return None;}
+    }
+    if name.len()>512{return None;}
+    Some((name,location))
+}
+impl FlowSite{
+    fn add(&mut self,label:String){
+        if label.len()>512||(self.inputs.len()>=64&&!self.inputs.contains(&label)){self.truncated=true;return;}
+        self.inputs.insert(label);
+    }
+    fn collect(&mut self,e:&Expression,depth:usize,budget:&mut usize){
+        if depth>=64||*budget==0{self.truncated=true;return;}
+        *budget-=1;
+        if let Some((name,_))=flow_slot(e){self.add(name);return;}
+        match e{
+            Expression::BinaryOp{lhs,rhs,..}=>{self.collect(lhs,depth+1,budget);self.collect(rhs,depth+1,budget);}
+            Expression::AssignOp{rhs,..}=>{self.opaque=true;self.collect(rhs,depth+1,budget);}
+            Expression::TernaryOp{cond,if_,else_}=>{
+                self.opaque=true;self.collect(cond,depth+1,budget);self.collect(if_,depth+1,budget);self.collect(else_,depth+1,budget);
+            }
+            Expression::Base{term,follow}=>{
+                match &term.elem{
+                    Term::Ident(n)=>self.add(n.to_string()),
+                    Term::GlobalIdent(n)=>self.add(format!("global.{}",n)),
+                    Term::Expr(inner)=>self.collect(inner,depth+1,budget),
+                    Term::Null|Term::Int(_)|Term::Float(_)|Term::String(_)|Term::Resource(_)=>{},
+                    Term::Call(_,args)|Term::GlobalCall(_,args)|Term::SelfCall(args)|Term::ParentCall(args)|Term::List(args)=>{
+                        self.opaque=true;
+                        for arg in args.iter(){if *budget==0{self.truncated=true;break;}self.collect(arg,depth+1,budget);}
+                    }
+                    _=>{self.opaque=true;}
+                }
+                for f in follow.iter(){
+                    if *budget==0{self.truncated=true;break;}
+                    match &f.elem{
+                        Follow::Index(_,index)=>{self.opaque=true;self.collect(index,depth+1,budget);}
+                        Follow::Call(_,_,args)=>{self.opaque=true;for arg in args.iter(){if *budget==0{self.truncated=true;break;}self.collect(arg,depth+1,budget);}}
+                        Follow::Unary(UnaryOp::Neg|UnaryOp::Not|UnaryOp::BitNot)=>{},
+                        _=>{self.opaque=true;}
+                    }
+                }
+            }
+        }
+    }
+    fn value(&self,ctx:&dm::Context)->Value{
+        json!({"location":loc(ctx,self.location),"kind":self.kind,"destination":self.destination,
+            "operator":self.operator,"inputs":self.inputs,"opaque":self.opaque,"inputsTruncated":self.truncated})
+    }
+}
+#[derive(Default)]
+struct FlowCollector{sites:Vec<FlowSite>,truncated:bool}
+impl FlowCollector{
+    fn record(&mut self,location:dm::Location,kind:&'static str,destination:Option<String>,operator:String,rhs:&Expression,reads_destination:bool){
+        if self.sites.len()>=MAX_FLOW_EVENTS{self.truncated=true;return;}
+        let mut site=FlowSite{location,kind,destination,operator,inputs:BTreeSet::new(),opaque:false,truncated:false};
+        if reads_destination{if let Some(name)=site.destination.clone(){site.add(name);}else{site.opaque=true;}}
+        if kind=="assignment"&&site.destination.is_none(){site.opaque=true;}
+        let mut budget=512;
+        site.collect(rhs,0,&mut budget);
+        self.sites.push(site);
+    }
+}
 struct Visitor<'a> {
     tree: &'a ObjectTree,
     proc: ProcRef<'a>,
     sites: Vec<Site>,
     resource_literals: Option<Vec<(String,dm::Location)>>,
     accesses:Option<AccessCollector>,
+    flow:Option<FlowCollector>,
     scopes: Vec<BTreeMap<String, Option<TypeRef<'a>>>>,
 }
 impl<'a> Visitor<'a> {
@@ -142,7 +228,7 @@ impl<'a> Visitor<'a> {
         self.add_typed(location,name,kind,resolution,target,None);
     }
     fn add_typed(&mut self,location:dm::Location,name:&str,kind:&'static str,resolution:&'static str,target:Option<ProcRef<'a>>,receiver:Option<TypeRef<'a>>) {
-        if self.resource_literals.is_some()||self.accesses.is_some(){return;}
+        if self.resource_literals.is_some()||self.accesses.is_some()||self.flow.is_some(){return;}
         self.sites.push(Site {location,name:name.to_owned(),kind,
             resolution:if target.is_some(){resolution}else{"unresolved"},
             target:target.map(Key::of),receiver_type:receiver.map(|ty|ty.path.clone())});
@@ -150,7 +236,7 @@ impl<'a> Visitor<'a> {
     fn args(&mut self,args:&[Expression]) {for e in args {
         // Named arguments and associative list entries share assignment AST
         // syntax; never treat their key/name as a variable-slot write.
-        if self.accesses.is_some(){
+        if self.accesses.is_some()||self.flow.is_some(){
             if let Expression::AssignOp{op:AssignOp::Assign,lhs,rhs}=e{
                 self.expr_mode(lhs,"unknown");self.expr(rhs);continue;
             }
@@ -158,7 +244,21 @@ impl<'a> Visitor<'a> {
         self.expr(e);
     }}
     fn opt(&mut self,e:Option<&Expression>) {if let Some(e)=e {self.expr(e);}}
-    fn block(&mut self,b:&Block) {self.enter();for s in b.iter(){self.statement(&s.elem);}self.leave();}
+    fn block(&mut self,b:&Block) {
+        self.enter();
+        for s in b.iter(){
+            if let Some(flow)=&mut self.flow{
+                match &s.elem{
+                    Statement::Var(v)=>{if let Some(e)=&v.value{flow.record(s.location,"initializer",Some(v.name.to_string()),"=".into(),e,false);}}
+                    Statement::Vars(vars)=>{for v in vars{if let Some(e)=&v.value{flow.record(s.location,"initializer",Some(v.name.to_string()),"=".into(),e,false);}}}
+                    Statement::Return(Some(e))=>flow.record(s.location,"return",None,"return".into(),e,false),
+                    _=>{}
+                }
+            }
+            self.statement(&s.elem);
+        }
+        self.leave();
+    }
     fn statement(&mut self,s:&Statement) {
         match s {
             Statement::Expr(e)|Statement::Throw(e)|Statement::Del(e)=>{self.expr(e);},
@@ -184,6 +284,11 @@ impl<'a> Visitor<'a> {
         match e {
             Expression::BinaryOp{lhs,rhs,..}=>{self.expr(lhs);self.expr(rhs);None}
             Expression::AssignOp{op,lhs,rhs}=>{
+                if let Some(flow)=&mut self.flow{
+                    let slot=flow_slot(lhs);
+                    let location=slot.as_ref().map(|(_,at)|*at).unwrap_or(self.proc.get().location);
+                    flow.record(location,"assignment",slot.map(|(name,_)|name),op.to_string(),rhs,*op!=AssignOp::Assign);
+                }
                 let access=match op{AssignOp::Assign=>"write",AssignOp::AssignInto=>"unknown",_=>"read_write"};
                 self.expr_mode(lhs,access);self.expr(rhs);None
             }
@@ -277,7 +382,7 @@ impl<'a> Visitor<'a> {
     }
 }
 fn sites<'a>(tree:&'a ObjectTree,p:ProcRef<'a>)->Vec<Site>{
-    let mut v=Visitor{tree,proc:p,sites:Vec::new(),resource_literals:None,accesses:None,scopes:vec![BTreeMap::new()]};
+    let mut v=Visitor{tree,proc:p,sites:Vec::new(),resource_literals:None,accesses:None,flow:None,scopes:vec![BTreeMap::new()]};
     for param in p.get().parameters.iter(){
         v.opt(param.default.as_ref());v.opt(param.in_list.as_ref());
         v.bind(&param.name,Some(&param.var_type));
@@ -286,7 +391,7 @@ fn sites<'a>(tree:&'a ObjectTree,p:ProcRef<'a>)->Vec<Site>{
     v.sites
 }
 pub(super) fn resource_literals<'a>(tree:&'a ObjectTree,p:ProcRef<'a>)->Vec<(String,dm::Location)>{
-    let mut v=Visitor{tree,proc:p,sites:Vec::new(),resource_literals:Some(Vec::new()),accesses:None,scopes:vec![BTreeMap::new()]};
+    let mut v=Visitor{tree,proc:p,sites:Vec::new(),resource_literals:Some(Vec::new()),accesses:None,flow:None,scopes:vec![BTreeMap::new()]};
     for param in p.get().parameters.iter(){
         v.opt(param.default.as_ref());v.opt(param.in_list.as_ref());
         v.bind(&param.name,Some(&param.var_type));
@@ -299,7 +404,7 @@ fn build_file_accesses(tree:&ObjectTree,file:dm::FileId)->AccessCollector{
     'types: for ty in tree.iter_types(){for p in ty.iter_self_procs(){
         if p.get().location.file!=file{continue;}
         let mut v=Visitor{tree,proc:p,sites:Vec::new(),resource_literals:None,
-            accesses:Some(result),scopes:vec![BTreeMap::new()]};
+            accesses:Some(result),flow:None,scopes:vec![BTreeMap::new()]};
         for param in p.get().parameters.iter(){
             v.opt(param.default.as_ref());v.opt(param.in_list.as_ref());v.bind(&param.name,Some(&param.var_type));
         }
@@ -308,6 +413,16 @@ fn build_file_accesses(tree:&ObjectTree,file:dm::FileId)->AccessCollector{
         if result.truncated{break 'types;}
     }}
     result
+}
+fn data_flow(ctx:&dm::Context,tree:&ObjectTree,p:ProcRef,offset:usize,limit:usize)->Value{
+    let mut v=Visitor{tree,proc:p,sites:Vec::new(),resource_literals:None,accesses:None,
+        flow:Some(FlowCollector::default()),scopes:vec![BTreeMap::new()]};
+    if let Some(code)=&p.get().code{v.block(code);}
+    let flow=v.flow.take().expect("flow collector");
+    let incomplete=flow.truncated||flow.sites.iter().any(|s|s.opaque||s.truncated);
+    json!({"procedure":Key::of(p).value(),"hasBody":p.get().code.is_some(),"events":page(flow.sites.iter().map(|s|s.value(ctx)).collect(),offset,limit),
+        "truncated":flow.truncated,"containsOpaqueOrTruncatedInputs":incomplete,"complete":false,
+        "maxEvents":MAX_FLOW_EVENTS,"coverage":"Syntactic RHS dependencies, local initializers, explicit assignments and returns in a single parsed procedure. Compound assignments include destination as an input. Names are not resolved binding identities. No CFG, reaching definitions, alias analysis, implicit writes, parameter defaults, loop initializer inventory or interprocedural propagation. Complex destinations and opaque expressions require review."})
 }
 fn find<'a>(tree:&'a ObjectTree,key:&Key)->Option<ProcRef<'a>>{
     tree.find(&key.owner)?.iter_self_procs().find(|p|p.name()==key.name && p.index()==key.index)
@@ -558,6 +673,7 @@ pub(super) fn query(ctx:&dm::Context,tree:&ObjectTree,q:&Value,offset:usize,limi
     let key=Key::of(proc);
     let coverage="AST calls and parameter expressions; declared receiver types, field chains and explicit return type paths are static candidates. No flow-sensitive inference, list element inference, dynamic colon resolution, runtime observation, implicit operator calls or callback registration";
     let result=match q["method"].as_str().unwrap_or("") {
+        "data_flow"=>data_flow(ctx,tree,proc,offset,limit),
         "callees"=>json!({"procedure":key.value(),"coverage":coverage,"calls":page(sites(tree,proc).iter().map(|s|s.value(ctx,&key)).collect(),offset,limit)}),
         "callers"=>{
             reverse.ensure(tree)?;

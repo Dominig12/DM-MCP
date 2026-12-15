@@ -21,7 +21,7 @@ Later, close the MCP client and execute:
 & (Join-Path $HOME 'DM-MCP/update.ps1')
 ```
 
-The updater downloads the latest successful release and verifies its SHA-256 checksum. It stages the new executable, saves the previous app directory, and preserves the external tools and project configuration. If needed, with the MCP client closed, move app aside and rename app.previous to app. Checksums provide integrity, not a separate cryptographic signature. SpacemanDMM binaries are retrieved separately from the upstream project (pinned suite-1.12); see its GPL-3.0-or-later license. Use -SkipDependencies if you already manage those binaries.
+The updater downloads the latest successful release and verifies its SHA-256 checksum. It stages the new executable, saves the previous app directory, and preserves the external tools and project configuration. If needed, with the MCP client closed, move app aside and rename app.previous to app. Checksums provide integrity, not a separate cryptographic signature. SpacemanDMM binaries are retrieved separately from the upstream project (pinned suite-1.12); see its GPL-3.0-or-later license. Use -SkipDependencies if you already manage those binaries. For a manual native-only/headless dependency install, run install-deps.ps1 -SkipLangserver; native semantic navigation and rename do not require it. The optional LSP comparison backend and DAP debug adapter still require dm-langserver. The updater continues installing the complete dependency set by default.
 
 ## Codex
 
@@ -77,6 +77,7 @@ If several .dme files exist, configure SpacemanDMM.toml's environment option for
 | dm_get_callees | outgoing AST call sites, explicit resolution confidence |
 | dm_get_callers | incoming AST call sites to a definition, optional unresolved name matches |
 | dm_get_call_graph | bounded outgoing call graph with cycle handling |
+| dm_get_data_flow | bounded procedure-local AST expression dependencies (syntactic, not CFG analysis) |
 | dm_get_change_impact | bounded reverse graph of potential transitive dependents |
 | dm_find_subtypes | semantic descendants respecting parent_type |
 | dm_find_overrides | descendant procedure definitions |
@@ -177,6 +178,10 @@ dm_get_performance reports per-process working set, private bytes, peak working 
 Runtime execution is separately disabled by default. Set DM_MCP_ALLOW_RUNTIME=1 explicitly and, if necessary, DM_MCP_DREAMDAEMON to the local executable. dm_runtime_start accepts an existing workspace DMB (default: corresponding to selected DME), port 0 or 1024–65535, and security safe (default), ultrasafe or trusted. Trusted additionally requires DM_MCP_ALLOW_TRUSTED_RUNTIME=1. The fixed argument list requests loopback IP, invisible hosting and close-on-world-exit; no arbitrary commands, shell, or existing process attachment. This is not an OS sandbox or a verified firewall policy; run trusted local projects only. Process status does not establish world readiness or the actual bound port. The working directory is the DMB directory. Stop and restart forcibly terminate only the managed process tree, not a graceful world shutdown; persisted world data can be lost. A clean MCP shutdown attempts to stop the managed runtime; a forced host crash can leave child processes.
 
 Logs retain at most 4000 lines and 512000 characters, truncating individual lines at 2048 characters. Use nextAfter and expectedSession for pagination; droppedBeforeCursor signals lost history. Restart creates a new session and buffer. Captured streams may interleave and project file logs are not collected. dm_runtime_errors recognizes runtime error headers only, not complete stack traces or all errors. No automatic external server discovery, debugger or production service management.
+
+## Procedure-local data flow
+
+dm_get_data_flow accepts path, name, optional definitionIndex, offset, limit and expectedRevision. It returns paginated events for explicit assignments, local initializers and value returns, with syntactic destination and RHS input labels, operator, opaque/inputsTruncated flags and source point locations. Compound assignments include the destination as an input. This is a dependency inventory, not a reaching-definitions or control-flow graph; identical names may refer to different bindings. Complex lvalues, calls, conditional expressions and indirect operations can be opaque; increments, implicit writes and some loop initializers are not emitted. Events cap at 2,000 per procedure, inputs at 64 labels per event, and nested input traversal at 512 expression nodes and depth 64. Use the existing references and call tools for semantic identity and interprocedural inspection.
 
 ## Attach-only debug adapter
 

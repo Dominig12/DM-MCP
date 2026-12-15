@@ -134,6 +134,10 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> VirtualCallers(string path, string name, int? definitionIndex = null, int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
         => workspace.Graph("virtual_callers", path, name, false, offset, limit, cancellationToken, definitionIndex);
 
+    [McpServerTool(Name = "dm_get_data_flow"), Description("List bounded intraprocedural AST assignment, initializer and return dependencies. Input labels are syntactic, not resolved symbol identities. No control-flow or interprocedural guarantees. Pass expectedRevision for subsequent pages.")]
+    public Task<string> DataFlow(string path,string name,int? definitionIndex=null,int offset=0,int limit=30,long? expectedRevision=null,CancellationToken cancellationToken=default)
+        => workspace.Graph("data_flow",path,name,false,offset,limit,cancellationToken,definitionIndex,expectedRevision:expectedRevision);
+
     [McpServerTool(Name = "dm_get_callees"), Description("List AST call sites in the effective procedure or a specific same-type definitionIndex. Exact parent/global/self targets, declared receiver type static candidates and unresolved calls are explicitly distinguished. Use / for global procs.")]
     public Task<string> Callees(string path, string name, int? definitionIndex = null, int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
         => workspace.Graph("callees", path, name, false, offset, limit, cancellationToken, definitionIndex);

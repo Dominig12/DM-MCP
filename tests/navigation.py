@@ -193,6 +193,14 @@ with tempfile.TemporaryDirectory() as temp:
         reused=chain_at("return src.middle.leaf.chain_value","chain_value","dm_find_references",limit=4)
         assert reused["accessIndex"]["builds"]==eof_result["accessIndex"]["builds"],reused
         assert reused["accessIndex"]["hits"]>eof_result["accessIndex"]["hits"],reused
+        flow=call("dm_get_data_flow",path="/datum/probe",name="scope_probe")
+        assert flow["hasBody"] and flow["events"]["total"]==3 and not flow["complete"],flow
+        init,assignment,ret=flow["events"]["items"]
+        assert init["kind"]=="initializer" and init["destination"]=="local_value" and init["inputs"]==["amount"],init
+        assert assignment["kind"]=="assignment" and assignment["operator"]=="+=" and assignment["inputs"]==["amount","local_value"],assignment
+        assert ret["kind"]=="return" and ret["inputs"]==["local_value"],ret
+        flow_next=call("dm_get_data_flow",path="/datum/probe",name="scope_probe",offset=1,limit=1,expectedRevision=flow["revision"])
+        assert flow_next["events"]["items"]==[assignment],flow_next
         # Native rename uses the same semantic worker and never writes files.
         before_rename=(root/"probe.dm").read_bytes(),(root/"other.dm").read_bytes()
         rename=call("dm_prepare_rename",file="probe.dm",line=5,column=17,newName="probe_value_new",referenceFiles=["other.dm"])

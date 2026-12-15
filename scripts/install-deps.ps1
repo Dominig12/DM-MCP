@@ -1,6 +1,7 @@
 param(
     [string]$Destination = (Join-Path $PSScriptRoot '..\tools'),
-    [string]$Tag = 'suite-1.12'
+    [string]$Tag = 'suite-1.12',
+    [switch]$SkipLangserver
 )
 $ErrorActionPreference = 'Stop'
 if ($PSVersionTable.PSVersion.Major -lt 7) { throw 'PowerShell 7 is required.' }
@@ -23,7 +24,9 @@ $base = "https://github.com/SpaceManiac/SpacemanDMM/releases/download/$Tag"
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
 New-Item -ItemType Directory -Path $tmp | Out-Null
 try {
-    foreach ($tool in @('dm-langserver','dreamchecker','dmm-tools','dmdoc')) {
+    $selectedTools = @('dreamchecker','dmm-tools','dmdoc')
+    if (-not $SkipLangserver) { $selectedTools = @('dm-langserver') + $selectedTools }
+    foreach ($tool in $selectedTools) {
         $name = if ($IsWindows) { "$tool.exe" } else { $tool }
         $expected = $hashes[$name]
         if (-not $expected) { throw "Missing pinned checksum: $name" }
