@@ -12,6 +12,7 @@ with tempfile.TemporaryDirectory() as temp:
     with (root/"other.dm").open("a",encoding="utf-8") as fixture:
         fixture.write("/datum/chain_leaf\n    var/chain_value = 1\n    proc/chain_action()\n        return chain_value\n/datum/chain_middle\n    var/datum/chain_leaf/leaf\n/datum/chain_holder\n    var/datum/chain_middle/middle\n    proc/from_src()\n        return src.middle.leaf.chain_value\n    proc/from_parameter(datum/chain_middle/input)\n        return input.leaf.chain_value\n    proc/from_local()\n        var/datum/chain_middle/local_middle\n        return local_middle.leaf.chain_value\n    proc/from_call()\n        return src.middle.leaf.chain_action()\n    proc/from_safe_dot()\n        return src.middle?.leaf.chain_value\n    proc/dynamic_access()\n        return src.middle:leaf.chain_value\n    proc/untyped_shadow()\n        var/middle\n        return middle.leaf.chain_value\n")
     with (root/"other.dm").open("a",encoding="utf-8") as fixture:
+        fixture.write("/proc/cfg_probe(amount)\n    var/value = 0\n    while(amount)\n        if(amount == 1)\n            break\n        amount--\n        if(amount == 2)\n            continue\n        value += amount\n    if(value)\n        return value\n    else\n        return amount\n    value = 99\n/proc/cfg_opaque()\n    spawn(1)\n        return\n    return 0\n")
         fixture.write("/datum/access_probe\n    var/access_value = 0\n    proc/test_access()\n        access_value = 1\n        access_value += 2\n        ++access_value\n        if(access_value > 0)\n            src.access_value = access_value + 1\n        return access_value * 2\n")
     (root/"inactive.dm").write_text('// deliberately not included\n',encoding="utf-8")
     env=dict(os.environ,DM_MCP_ROOT=str(root),DM_MCP_TOOL_GROUPS="all")
@@ -201,6 +202,22 @@ with tempfile.TemporaryDirectory() as temp:
         assert ret["kind"]=="return" and ret["inputs"]==["local_value"],ret
         flow_next=call("dm_get_data_flow",path="/datum/probe",name="scope_probe",offset=1,limit=1,expectedRevision=flow["revision"])
         assert flow_next["events"]["items"]==[assignment],flow_next
+        cfg=call("dm_get_control_flow",path="/",name="cfg_probe",limit=100)
+        assert cfg["hasBody"] and cfg["allStatementKindsModeled"] and not cfg["complete"],cfg
+        nodes={v["id"]:v for v in cfg["nodes"]["items"]}
+        assert len(nodes)==cfg["nodes"]["total"],cfg
+        assert all(e["target"] in nodes for n in nodes.values() for e in n["successors"]),cfg
+        loop=next(n for n in nodes.values() if n["kind"]=="loop_condition")
+        assert {e["kind"] for e in loop["successors"]}=={"true","false"},loop
+        assert next(n for n in nodes.values() if n["kind"]=="continue")["successors"]==[{"target":loop["id"],"kind":"continue"}],cfg
+        assert next(n for n in nodes.values() if n["kind"]=="break")["successors"]==[{"target":next(e["target"] for e in loop["successors"] if e["kind"]=="false"),"kind":"break"}],cfg
+        assert all(n["successors"]==[{"target":cfg["exit"],"kind":"return"}] for n in nodes.values() if n["kind"]=="return"),cfg
+        assert any(n["kind"]=="expression" and not n["reachableInGraph"] for n in nodes.values()),cfg
+        cfg_page=call("dm_get_control_flow",path="/",name="cfg_probe",offset=1,limit=1,expectedRevision=cfg["revision"])
+        assert cfg_page["nodes"]["items"]==cfg["nodes"]["items"][1:2],cfg_page
+        opaque=call("dm_get_control_flow",path="/",name="cfg_opaque")
+        assert not opaque["allStatementKindsModeled"] and "spawn" in opaque["unsupportedConstructs"],opaque
+        assert any(e["target"]==opaque["unknown"] for n in opaque["nodes"]["items"] for e in n["successors"]),opaque
         # Native rename uses the same semantic worker and never writes files.
         before_rename=(root/"probe.dm").read_bytes(),(root/"other.dm").read_bytes()
         rename=call("dm_prepare_rename",file="probe.dm",line=5,column=17,newName="probe_value_new",referenceFiles=["other.dm"])

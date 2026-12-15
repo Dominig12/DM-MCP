@@ -19,6 +19,7 @@ try {
     New-Item -ItemType Directory -Force $examples | Out-Null
     Copy-Item (Join-Path $PSScriptRoot '../native/dm_mcp_tree.rs') (Join-Path $examples 'dm_mcp_tree.rs')
     Copy-Item (Join-Path $PSScriptRoot '../native/call_analysis.rs') (Join-Path $examples 'call_analysis.rs')
+    Copy-Item (Join-Path $PSScriptRoot '../native/control_flow.rs') (Join-Path $examples 'control_flow.rs')
     Copy-Item (Join-Path $PSScriptRoot '../native/preprocessor_index.rs') (Join-Path $examples 'preprocessor_index.rs')
     Copy-Item (Join-Path $PSScriptRoot '../native/diagnostics.rs') (Join-Path $examples 'diagnostics.rs')
     Copy-Item (Join-Path $PSScriptRoot '../native/constant_values.rs') (Join-Path $examples 'constant_values.rs')

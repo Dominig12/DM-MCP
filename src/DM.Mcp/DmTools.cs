@@ -134,6 +134,10 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> VirtualCallers(string path, string name, int? definitionIndex = null, int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
         => workspace.Graph("virtual_callers", path, name, false, offset, limit, cancellationToken, definitionIndex);
 
+    [McpServerTool(Name = "dm_get_control_flow"), Description("Get a bounded statement-level control-flow graph for a procedure definition, with stable node IDs and outgoing edges, branches, loops, exits and opaque constructs. Reachability is structural, not proof of dead code. Pass expectedRevision for subsequent pages.")]
+    public Task<string> ControlFlow(string path,string name,int? definitionIndex=null,int offset=0,int limit=30,long? expectedRevision=null,CancellationToken cancellationToken=default)
+        => workspace.Graph("control_flow",path,name,false,offset,limit,cancellationToken,definitionIndex,expectedRevision:expectedRevision);
+
     [McpServerTool(Name = "dm_get_data_flow"), Description("List bounded intraprocedural AST assignment, initializer and return dependencies. Input labels are syntactic, not resolved symbol identities. No control-flow or interprocedural guarantees. Pass expectedRevision for subsequent pages.")]
     public Task<string> DataFlow(string path,string name,int? definitionIndex=null,int offset=0,int limit=30,long? expectedRevision=null,CancellationToken cancellationToken=default)
         => workspace.Graph("data_flow",path,name,false,offset,limit,cancellationToken,definitionIndex,expectedRevision:expectedRevision);
