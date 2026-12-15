@@ -56,6 +56,8 @@ jobs:
           if ($LASTEXITCODE) { throw 'Tool groups smoke test failed' }
           python tests/snapshots.py (Join-Path $PWD 'dist/app/${{ matrix.exe }}')
           if ($LASTEXITCODE) { throw 'Snapshot smoke test failed' }
+          python tests/navigation.py (Join-Path $PWD 'dist/app/${{ matrix.exe }}')
+          if ($LASTEXITCODE) { throw 'Native navigation smoke test failed' }
       - name: Package
         shell: pwsh
         run: |

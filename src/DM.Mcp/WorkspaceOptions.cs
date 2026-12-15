@@ -12,6 +12,8 @@ internal sealed class WorkspaceOptions
         public int? MaxIndexAgeSeconds { get; set; }
         public int? EditSettleMilliseconds { get; set; }
         public string? DefaultBuildProfile { get; set; }
+        public string? NavigationBackend { get; set; }
+        public string? SemanticResidency { get; set; }
     }
     public string Root { get; }
     public string? Dme { get; }
@@ -19,6 +21,8 @@ internal sealed class WorkspaceOptions
     public int EditSettleMilliseconds { get; }
     public string? DefaultBuildProfile { get; }
     public string? ConfigFile { get; }
+    public string NavigationBackend { get; private init; } = "lsp";
+    public string SemanticResidency { get; private init; } = "dual";
     private WorkspaceOptions(string root, string? dme, int age, int settle, string? profile, string? file)
     {
         Root=root; Dme=dme; MaxIndexAgeSeconds=age; EditSettleMilliseconds=settle;
@@ -63,6 +67,10 @@ internal sealed class WorkspaceOptions
         var age=IntOption("DM_MCP_INDEX_MAX_AGE_SECONDS",settings.MaxIndexAgeSeconds,300,30,3600);
         var settle=IntOption("DM_MCP_EDIT_SETTLE_MS",settings.EditSettleMilliseconds,120,0,1000);
         var profile=Env("DM_MCP_BUILD_PROFILE")??settings.DefaultBuildProfile;
-        return new(root,dme,age,settle,profile,file);
+        var navigation=(Env("DM_MCP_NAVIGATION_BACKEND")??settings.NavigationBackend??"lsp").ToLowerInvariant();
+        var residency=(Env("DM_MCP_SEMANTIC_RESIDENCY")??settings.SemanticResidency??"dual").ToLowerInvariant();
+        if(navigation is not ("lsp" or "native"))throw new ArgumentException("Navigation backend must be lsp or native.");
+        if(residency is not ("dual" or "single"))throw new ArgumentException("Semantic residency must be dual or single.");
+        return new(root,dme,age,settle,profile,file){NavigationBackend=navigation,SemanticResidency=residency};
     }
 }

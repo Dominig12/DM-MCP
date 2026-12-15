@@ -73,6 +73,8 @@ jobs:
         run: ./toolkit/scripts/build-tree.ps1 -Destination (Join-Path $PWD 'toolkit/dist/app/tools')
       - name: Semantic smoke test through MCP
         run: python3 toolkit/tests/bluemoon.py "$PWD/station" "$PWD/toolkit/dist/app/dm-mcp" --semantic-only
+      - name: Native navigation single-worker benchmark
+        run: python3 toolkit/tests/bluemoon.py "$PWD/station" "$PWD/toolkit/dist/app/dm-mcp" --native-navigation
       - name: Native compile through MCP
         if: steps.byond.outcome == 'success'
         run: python3 toolkit/tests/bluemoon.py "$PWD/station" "$PWD/toolkit/dist/app/dm-mcp" --compile-only

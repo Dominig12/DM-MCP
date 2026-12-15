@@ -30,6 +30,8 @@ public sealed class DmTools(Workspace workspace)
         defaultBuildProfile = workspace.Options.DefaultBuildProfile ?? "auto",
         buildEnabled = Environment.GetEnvironmentVariable("DM_MCP_ALLOW_BUILD") == "1",
         toolGroups = ToolGroups.Info(),
+        navigationBackend = workspace.Options.NavigationBackend,
+        semanticResidency = workspace.Options.SemanticResidency,
         lspEnvironment = "selected independently by SpacemanDMM.toml / root discovery; configure it to match DME"
     });
 
@@ -72,9 +74,11 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> SnapshotCompare(string? expectedSnapshot=null,string? expectedFingerprint=null,int offset=0,int limit=30,CancellationToken cancellationToken=default)
         =>workspace.Snapshots.Compare(expectedSnapshot,expectedFingerprint,offset,limit,cancellationToken);
 
-    [McpServerTool(Name = "dm_search_symbols"), Description("Semantic workspace symbol search. Use /type, proc/name, var/name or #macro prefixes. Offset is zero-based.")]
-    public Task<string> Search(string query, int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
-        => workspace.Semantic("workspace/symbol", new { query }, null, offset, limit, cancellationToken);
+    [McpServerTool(Name = "dm_search_symbols"), Description("Semantic workspace symbol search. Use /type, proc/name, var/name or #macro prefixes. Offset is zero-based. Native navigation mode returns DM one-based point locations instead of LSP locations.")]
+    public Task<string> Search(string query, int offset = 0, int limit = 30, long? expectedRevision = null, CancellationToken cancellationToken = default)
+        => workspace.Options.NavigationBackend=="native"
+            ? workspace.Graph("native_symbols","",query,false,offset,limit,cancellationToken,expectedRevision:expectedRevision)
+            : workspace.Semantic("workspace/symbol", new { query }, null, offset, limit, cancellationToken, expectedRevision:expectedRevision);
 
     [McpServerTool(Name = "dm_preprocessor_info"), Description("Get macro and resolved include counts for the active DME preprocessing environment.")]
     public Task<string> PreprocessorInfo(CancellationToken cancellationToken = default)
@@ -96,9 +100,11 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> GetIncludes(string file = "", string direction = "both", int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
         => workspace.Graph("pp_includes", file, direction, false, offset, limit, cancellationToken);
 
-    [McpServerTool(Name = "dm_get_type"), Description("Inspect direct members and lexical children of a DM type. Separate childrenOffset, varsOffset, procsOffset cursors, each zero-based. Use pages.*.nextOffset and expectedRevision for subsequent pages.")]
+    [McpServerTool(Name = "dm_get_type"), Description("Inspect direct members and lexical children of a DM type. Separate childrenOffset, varsOffset, procsOffset cursors, each zero-based. Use pages.*.nextOffset and expectedRevision for subsequent pages. Native navigation mode returns DM one-based point locations instead of LSP locations.")]
     public Task<string> GetType(string path, int childrenOffset = 0, int varsOffset = 0, int procsOffset = 0, int limit = 30, long? expectedRevision = null, CancellationToken cancellationToken = default)
-        => workspace.Semantic("experimental/dreammaker/objectTree2", new { path }, null, 0, limit, cancellationToken, childrenOffset, varsOffset, procsOffset, expectedRevision);
+        => workspace.Options.NavigationBackend=="native"
+            ? workspace.Graph("native_type",path,JsonSerializer.Serialize(new {childrenOffset=Math.Max(0,childrenOffset),varsOffset=Math.Max(0,varsOffset),procsOffset=Math.Max(0,procsOffset)}),false,0,limit,cancellationToken,expectedRevision:expectedRevision)
+            : workspace.Semantic("experimental/dreammaker/objectTree2", new { path }, null, 0, limit, cancellationToken, childrenOffset, varsOffset, procsOffset, expectedRevision);
 
     [McpServerTool(Name = "dm_get_var_context"), Description("Get a type variable's declaration, inherited/overridden initial values, owner and locations. Values come from the static object tree, not the live runtime. Use / for globals. Paginated definitions.")]
     public Task<string> VarContext(string path, string name, int offset = 0, int limit = 10, long? expectedRevision = null, CancellationToken cancellationToken = default)

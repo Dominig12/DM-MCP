@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use super::{loc,preprocessor_index::PreprocessorIndex};
+use dreammaker as dm;
+use dm::objtree::{ObjectTree,TypeRef};
+use serde_json::{Value,json};
+
+fn location(ctx:&dm::Context,l:dm::Location)->Value{
+    if l.is_builtins()||l.file==dm::FileId::UNKNOWN{Value::Null}else{loc(ctx,l)}
+}
+fn proc_kind(ty:TypeRef,name:&str)->u32{
+    if ty.is_root(){12}else if matches!(name,"New"|"init"|"Initialize"){9}else{6}
+}
+fn stub(ctx:&dm::Context,ty:TypeRef)->Value{
+    json!({"name":ty.name(),"path":if ty.is_root(){"/"}else{ty.path.as_str()},"kind":5,
+        "location":location(ctx,ty.location),"vars":[],"procs":[],"children":[],
+        "n_vars":ty.vars.len(),"n_procs":ty.procs.len(),"n_children":ty.len_children()})
+}
+struct Page{
+    offset:usize,limit:usize,budget:usize,total:usize,bytes:usize,items:Vec<Value>,blocked:bool,
+}
+impl Page{
+    fn new(offset:usize,limit:usize,budget:usize)->Self{
+        Self{offset,limit,budget,total:0,bytes:0,items:Vec::new(),blocked:false}
+    }
+    fn add(&mut self,render:impl FnOnce()->Value){
+        let index=self.total;self.total+=1;
+        if index<self.offset||self.items.len()>=self.limit||self.blocked{return;}
+        let v=render();
+        let size=v.to_string().len();
+        if self.bytes+size>self.budget{self.blocked=true;return;}
+        self.bytes+=size;self.items.push(v);
+    }
+    fn meta(&self)->Value{
+        let start=self.offset.min(self.total);let end=start+self.items.len();
+        json!({"total":self.total,"offset":start,"returned":self.items.len(),
+            "nextOffset":if end<self.total&&end>start{Some(end)}else{None},
+            "oversizedItem":end==start&&start<self.total})
+    }
+    fn truncated(&self)->bool{self.offset.min(self.total)>0||self.items.len()<self.total}
+}
+fn offset(v:&Value,key:&str)->usize{v[key].as_u64().unwrap_or(0).min(u32::MAX as u64) as usize}
+pub(super) fn type_view(ctx:&dm::Context,tree:&ObjectTree,q:&Value,limit:usize)->Result<Value,String>{
+    let path=q["path"].as_str().ok_or("Missing type path")?;
+    if !path.starts_with('/'){return Err("Expected absolute type path".into());}
+    let ty=tree.find(if path=="/"{""}else{path}).ok_or("Unknown type")?;
+    let cursors:Value=serde_json::from_str(q["name"].as_str().unwrap_or("{}")).map_err(|e|e.to_string())?;
+    let mut children=Page::new(offset(&cursors,"childrenOffset"),limit,10_000);
+    let mut vars=Page::new(offset(&cursors,"varsOffset"),limit,10_000);
+    let mut procs=Page::new(offset(&cursors,"procsOffset"),limit,10_000);
+    let mut child_types:Vec<_>=ty.children().collect();
+    child_types.sort_by(|a,b|a.name().cmp(b.name()));
+    for child in child_types{children.add(||stub(ctx,child));}
+    let mut var_names:Vec<_>=ty.vars.keys().collect();var_names.sort_by(|a,b|a.as_str().cmp(b.as_str()));
+    for name in var_names{
+        let v=ty.vars.get(name.as_str()).ok_or("Variable disappeared")?;
+        vars.add(||json!({"name":name.to_string(),"kind":if v.declaration.as_ref().is_some_and(|d|d.var_type.flags.is_const()){14}else{8},
+            "location":location(ctx,v.value.location),"is_declaration":v.declaration.is_some()}));
+    }
+    let mut proc_names:Vec<_>=ty.procs.keys().collect();proc_names.sort_by(|a,b|a.as_str().cmp(b.as_str()));
+    for name in proc_names{
+        let p=ty.procs.get(name.as_str()).ok_or("Procedure disappeared")?;
+        for (index,value) in p.value.iter().enumerate(){
+            procs.add(||json!({"name":name.to_string(),"kind":proc_kind(ty,name.as_str()),"location":location(ctx,value.location),
+                "is_verb":if index==0{p.declaration.as_ref().map(|d|d.kind.is_verb())}else{None},
+                "definitionIndex":index}));
+        }
+    }
+    let mut result=stub(ctx,ty);
+    result["pages"]=json!({"children":children.meta(),"vars":vars.meta(),"procs":procs.meta()});
+    result["truncated"]=json!(children.truncated()||vars.truncated()||procs.truncated());
+    result["children"]=json!(children.items);result["vars"]=json!(vars.items);result["procs"]=json!(procs.items);
+    Ok(result)
+}
+fn simplify(text:&str)->String{text.chars().flat_map(|c|c.to_lowercase()).filter(|c|c.is_alphanumeric()).collect()}
+pub(super) fn search(ctx:&dm::Context,tree:&ObjectTree,pp:&PreprocessorIndex,q:&Value,offset:usize,limit:usize)->Result<Value,String>{
+    let raw=q["name"].as_str().unwrap_or("");
+    if raw.len()>1024{return Err("Search query too long".into());}
+    let (mode,term)=if let Some(v)=raw.strip_prefix('#'){("macro",v)}
+        else if let Some(v)=raw.strip_prefix("var/"){("var",v)}
+        else if let Some(v)=raw.strip_prefix("proc/"){("proc",v)}
+        else if raw.contains('/'){("type",raw)}else{("all",raw)};
+    let needle=simplify(term);let path_query=term.to_lowercase();
+    let mut page=Page::new(offset,limit,40_000);
+    if !needle.is_empty(){
+        let matches=|v:&str|simplify(v).starts_with(&needle);
+        if matches!(mode,"all"|"macro"){
+            pp.visit_macro_symbols(|name,l|{
+                if matches(name){page.add(||json!({"name":name,"kind":14,"location":location(ctx,l),"symbolType":"macro"}));}
+            });
+        }
+        if mode!="macro"{
+            let mut types:Vec<_>=tree.iter_types().collect();
+            types.sort_by(|a,b|a.path.cmp(&b.path));
+            for ty in types{
+                if !ty.is_root()&&((mode=="all"&&matches(ty.name()))||(mode=="type"&&ty.path.to_lowercase().contains(&path_query))){
+                    page.add(||json!({"name":ty.name(),"kind":5,"path":ty.path,"containerName":ty.parent_path_str(),
+                        "location":location(ctx,ty.location),"symbolType":"type"}));
+                }
+                if matches!(mode,"all"|"var"){
+                    let mut names:Vec<_>=ty.vars.keys().collect();names.sort_by(|a,b|a.as_str().cmp(b.as_str()));
+                    for name in names{
+                        if let Some(decl)=ty.vars.get(name.as_str()).and_then(|v|v.declaration.as_ref()){
+                            if matches(name.as_str()){page.add(||json!({"name":name.to_string(),"kind":8,"containerName":ty.path,
+                                "location":location(ctx,decl.location),"symbolType":"var"}));}
+                        }
+                    }
+                }
+                if matches!(mode,"all"|"proc"){
+                    let mut names:Vec<_>=ty.procs.keys().collect();names.sort_by(|a,b|a.as_str().cmp(b.as_str()));
+                    for name in names{
+                        if let Some(decl)=ty.procs.get(name.as_str()).and_then(|v|v.declaration.as_ref()){
+                            if matches(name.as_str()){page.add(||json!({"name":name.to_string(),"kind":proc_kind(ty,name.as_str()),
+                                "containerName":ty.path,"location":location(ctx,decl.location),"symbolType":"proc"}));}
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut result=page.meta();
+    result["items"]=json!(page.items);
+    Ok(result)
+}

@@ -47,6 +47,7 @@ try {
     $reader = $reader.Replace('let (mut max_x, mut max_y, mut max_z) = (0, 0, 0);', 'let (mut max_x, mut max_y, mut max_z) = (0usize, 0usize, 0usize);')
     [IO.File]::WriteAllText($readerPath, $reader)
     Copy-Item (Join-Path $PSScriptRoot '../native/resource_index.rs') (Join-Path $examples 'resource_index.rs')
+    Copy-Item (Join-Path $PSScriptRoot '../native/navigation.rs') (Join-Path $examples 'navigation.rs')
     Push-Location $checkout
     try {
         rustup toolchain install 1.95.0 --profile minimal

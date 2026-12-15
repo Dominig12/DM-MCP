@@ -2,9 +2,14 @@ import json, os, queue, subprocess, sys, threading
 from pathlib import Path
 
 root = Path(sys.argv[1]).resolve()
-semantic_only = "--semantic-only" in sys.argv[3:]
+native_navigation = "--native-navigation" in sys.argv[3:]
+semantic_only = "--semantic-only" in sys.argv[3:] or native_navigation
 compile_only = "--compile-only" in sys.argv[3:]
 env = dict(os.environ, DM_MCP_ROOT=str(root), DM_MCP_DME="tgstation.dme", DM_MCP_ALLOW_BUILD="0" if semantic_only else "1")
+if native_navigation:
+    env.update(DM_MCP_NAVIGATION_BACKEND="native",DM_MCP_SEMANTIC_RESIDENCY="single")
+else:
+    env.update(DM_MCP_NAVIGATION_BACKEND="lsp",DM_MCP_SEMANTIC_RESIDENCY="dual")
 p = subprocess.Popen([sys.argv[2]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8", env=env)
 q = queue.Queue()
 def reader():
@@ -44,7 +49,20 @@ try:
         print(build["result"]["stderr"], flush=True)
         assert build["exitCode"] == 0, build
         assert (root / "tgstation.dmb").is_file() and (root / "tgstation.rsc").is_file()
-    if not compile_only:
+    if native_navigation:
+        found=call(40,"dm_search_symbols",dict(query="/datum/controller/subsystem",limit=10))
+        assert found["backend"]=="native" and found["total"]>100,found
+        tree=call(41,"dm_get_type",dict(path="/datum/controller/subsystem",limit=10))
+        assert tree["backend"]=="native" and tree["pages"]["children"]["total"]>0,tree
+        context=call(42,"dm_get_type_context",dict(path="/datum/controller/subsystem",limit=10))
+        assert context["ancestry"][0]["path"]=="/datum/controller/subsystem",context
+        assert call(43,"dm_get_type",dict(path="/datum/controller/subsystem",limit=10))==tree
+        status=call(44,"dm_index_status",{})
+        assert status["graphStarts"]==1 and status["workerStarts"]==0 and status["graphCacheHits"]>=1,status
+        perf=call(45,"dm_get_performance",{})
+        assert perf["processes"]["languageServer"] is None and perf["processes"]["semanticWorker"]["workingSetBytes"]>0,perf
+        print("BlueMoon native navigation performance:",perf["startup"],perf["processes"],flush=True)
+    if not compile_only and not native_navigation:
         found = call(4, "dm_search_symbols", dict(query="/datum/controller/subsystem", limit=10))
         assert found["total"] > 0, found
         tree = call(5, "dm_get_type", dict(path="/datum/controller/subsystem"))

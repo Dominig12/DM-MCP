@@ -29,6 +29,7 @@ public sealed class Workspace : IDisposable
     private long graphRevision = -1;
     private DateTime graphStartedUtc;
     private int graphStarts;
+    private long residencyEvictions;
     private long revision;
     private long indexedRevision = -1;
     private int starts;
@@ -184,6 +185,7 @@ public sealed class Workspace : IDisposable
             return JsonSerializer.Serialize(new {
                 revision = Interlocked.Read(ref revision), indexedRevision, workerStarts = starts,
                 semanticRequests = requests, cacheHits, cacheEntries = cache.Count, cacheChars, workerPid = worker?.Pid, dirty = worker is null || !worker.IsAlive || indexedRevision != Interlocked.Read(ref revision) || DateTime.UtcNow - lastStartUtc >= MaxIndexAge,
+                navigationBackend=Options.NavigationBackend, semanticResidency=Options.SemanticResidency, residencyEvictions,
                 graphCacheHits, graphCacheMisses, graphCacheEntries=graphCache.Count, graphCacheChars,
                 graphStarts, graphRevision, graphDirty = graph is null || !graph.IsAlive || graphRevision != Interlocked.Read(ref revision) || DateTime.UtcNow - graphStartedUtc >= MaxIndexAge,
                 resourceStarts, resourceAlive = resources is not null && resources.IsAlive,
@@ -218,6 +220,7 @@ public sealed class Workspace : IDisposable
         await WaitForEditSettle(token);
         current = Interlocked.Read(ref revision);
         DropWorker();
+        if(Options.SemanticResidency=="single"&&graph is not null){DropGraph();residencyEvictions++;}
         var started = Stopwatch.GetTimestamp();
         var lsp = new LspSession(StartInfo(Tool("dm-langserver", "DM_MCP_LANGSERVER"), []));
         try
@@ -297,6 +300,7 @@ public sealed class Workspace : IDisposable
                     if (expectedRevision.HasValue && expectedRevision.Value != current)
                         return JsonSerializer.Serialize(new { error = "Index changed; restart pagination.", revision = current });
                     DropGraph();
+                    if(Options.SemanticResidency=="single"&&worker is not null){DropWorker();residencyEvictions++;}
                     var started = Stopwatch.GetTimestamp();
                     graph = new GraphSession(StartInfo(Tool("dm-mcp-tree", "DM_MCP_TREE"), [Dme()]));
                     await graph.Initialize(timeout.Token);
@@ -312,7 +316,7 @@ public sealed class Workspace : IDisposable
                 // with hit counters are not cached at the host layer.
                 string? cacheKey=method is "context" or "proc" or "subtypes" or "overrides" or "var_context" or "var_list" or
                     "pp_info" or "pp_search" or "pp_macro" or "pp_uses" or "pp_includes" or "pp_dependencies" or "pp_membership" or
-                    "runtime_procs" or "procedure_inventory" or "resource_types"
+                    "runtime_procs" or "procedure_inventory" or "resource_types" or "native_symbols" or "native_type"
                     ? JsonSerializer.Serialize(parameters):null;
                 if(cacheKey is not null&&graphCache.TryGetValue(cacheKey,out var cached)&&current==CurrentRevision)
                 {
@@ -324,7 +328,7 @@ public sealed class Workspace : IDisposable
                 if (current != Interlocked.Read(ref revision)) continue;
                 if (answer.TryGetProperty("error", out var error))
                     return JsonSerializer.Serialize(new { error = error.GetString(), revision = current });
-                if (method is "diagnostics" or "var_context" or "var_list" or "resource_refs" or "resource_types" or "resource_names" or "pp_dependencies" or "pp_membership" or "runtime_procs" or "procedure_inventory" or "profile_coverage")
+                if (method is "diagnostics" or "var_context" or "var_list" or "resource_refs" or "resource_types" or "resource_names" or "pp_dependencies" or "pp_membership" or "runtime_procs" or "procedure_inventory" or "profile_coverage" or "native_symbols" or "native_type")
                 {
                     var data = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(answer.GetProperty("result").GetRawText())!;
                     data["revision"] = JsonSerializer.SerializeToElement(current);
@@ -346,6 +350,7 @@ public sealed class Workspace : IDisposable
         {
             if(CurrentRevision!=expectedRevision)throw new InvalidOperationException("Workspace changed before snapshot parse.");
             DropGraph();
+            if(Options.SemanticResidency=="single"&&worker is not null){DropWorker();residencyEvictions++;}
             using var fresh=new GraphSession(StartInfo(executable,[Dme()]));
             await fresh.Initialize(timeout.Token);
             var response=await fresh.Query(new {method="pp_snapshot_edges"},timeout.Token);

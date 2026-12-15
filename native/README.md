@@ -11,3 +11,5 @@ Run pwsh ./scripts/build-tree.ps1 from a checkout with Git and rustup installed.
 The separate resource helper is native/dm_mcp_resources.rs, built as a dmm-tools-cli example in the same pinned upstream checkout. scripts/build-tree.ps1 contains the corresponding DMM parser allocation/coordinate guard patch. Both workers are distributed under GPL-3.0-or-later with the upstream license and source links.
 
 Resource reference index source: native/resource_index.rs.
+
+Native navigation source: native/navigation.rs (GPL-3.0-or-later).

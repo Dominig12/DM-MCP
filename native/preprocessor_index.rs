@@ -88,6 +88,9 @@ impl PreprocessorIndex {
         result.includes.sort_by(|a,b|(a.location,&a.target).cmp(&(b.location,&b.target)));
         result
     }
+    pub(super) fn visit_macro_symbols(&self,mut visit:impl FnMut(&str,dm::Location)){
+        for (name,defs) in &self.macros{for d in defs{visit(name,d.location);}}
+    }
     pub(super) fn query(&self,ctx:&dm::Context,q:&Value,offset:usize,limit:usize)->Result<Value,String>{
         let method=q["method"].as_str().ok_or("Missing preprocessor method")?;
         let name=q["name"].as_str().unwrap_or("");

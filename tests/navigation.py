@@ -1,0 +1,69 @@
+import json, os, queue, subprocess, sys, tempfile, threading
+from pathlib import Path
+exe=str(Path(sys.argv[1]).resolve())
+with tempfile.TemporaryDirectory() as temp:
+    root=Path(temp)
+    (root/"probe.dme").write_text('#include "probe.dm"\n',encoding="utf-8")
+    (root/"probe.dm").write_text('#define PROBE_MACRO 42\n/datum/probe\n    var/probe_value = PROBE_MACRO\n    proc/probe_run()\n        return probe_value\n/datum/probe/child_a\n    var/child_a_value = 1\n/datum/probe/child_b\n    var/child_b_value = 2\n',encoding="utf-8")
+    env=dict(os.environ,DM_MCP_ROOT=str(root),DM_MCP_NAVIGATION_BACKEND="native",DM_MCP_SEMANTIC_RESIDENCY="single",DM_MCP_TOOL_GROUPS="all")
+    for key in ("DM_MCP_CONFIG","DM_MCP_DME"):env.pop(key,None)
+    p=subprocess.Popen([exe],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,encoding="utf-8",env=env)
+    q=queue.Queue()
+    def reader():
+        try:
+            for line in p.stdout:q.put(json.loads(line))
+        finally:q.put(None)
+    threading.Thread(target=reader,daemon=True).start()
+    seq=0
+    def request(method,params=None):
+        global seq
+        seq+=1
+        p.stdin.write(json.dumps(dict(jsonrpc="2.0",id=seq,method=method,params=params or {}))+"\n");p.stdin.flush()
+        while True:
+            result=q.get(timeout=320)
+            assert result is not None,"MCP exited"
+            if result.get("id")==seq:
+                assert "error" not in result,result
+                return result["result"]
+    def call(name,**args):
+        result=request("tools/call",dict(name=name,arguments=args))
+        assert not result.get("isError"),result
+        return json.loads(result["content"][0]["text"])
+    try:
+        request("initialize",dict(protocolVersion="2025-03-26",capabilities={},clientInfo=dict(name="navigation",version="1")))
+        p.stdin.write(json.dumps(dict(jsonrpc="2.0",method="notifications/initialized"))+"\n");p.stdin.flush()
+        config=call("dm_get_project_config")
+        assert config["navigationBackend"]=="native" and config["semanticResidency"]=="single",config
+        for query,kind,name in [("/datum/probe","type","probe"),("var/probe_value","var","probe_value"),("proc/probe_run","proc","probe_run"),("#PROBE_MACRO","macro","PROBE_MACRO")]:
+            found=call("dm_search_symbols",query=query)
+            assert found["backend"]=="native",found
+            assert any(x["name"]==name and x["symbolType"]==kind and x["location"]["line"]>=1 for x in found["items"]),found
+        tree=call("dm_get_type",path="/datum/probe",limit=1)
+        assert tree["backend"]=="native" and tree["vars"][0]["name"]=="probe_value",tree
+        assert tree["pages"]["children"]["total"]==2 and tree["pages"]["children"]["nextOffset"]==1,tree
+        second=call("dm_get_type",path="/datum/probe",limit=1,childrenOffset=1,expectedRevision=tree["revision"])
+        assert second["children"][0]["name"]=="child_b",second
+        assert call("dm_get_type",path="/datum/probe",limit=1)==tree
+        stale=call("dm_get_type",path="/datum/probe",expectedRevision=tree["revision"]+1)
+        assert "error" in stale,stale
+        page=call("dm_search_symbols",query="/datum/probe",limit=1)
+        next_page=call("dm_search_symbols",query="/datum/probe",limit=1,offset=page["nextOffset"],expectedRevision=page["revision"])
+        assert next_page["items"][0]["path"]!=page["items"][0]["path"],next_page
+        status=call("dm_index_status")
+        assert status["graphStarts"]==1 and status["workerStarts"]==0 and status["graphCacheHits"]>=1,status
+        perf=call("dm_get_performance")
+        assert perf["processes"]["languageServer"] is None and perf["processes"]["semanticWorker"] is not None,perf
+        doc=call("dm_document_symbols",file="probe.dm")
+        assert doc["total"]>0,doc
+        switched=call("dm_get_performance")
+        assert switched["processes"]["semanticWorker"] is None and switched["processes"]["languageServer"] is not None,switched
+        context=call("dm_get_type_context",path="/datum/probe")
+        assert context["ancestry"][0]["path"]=="/datum/probe",context
+        final=call("dm_index_status")
+        assert final["residencyEvictions"]==2 and final["graphStarts"]==2 and final["workerPid"] is None,final
+        print("Native navigation and single-residency switching passed",flush=True)
+    finally:
+        if p.poll() is None:
+            p.stdin.close()
+            try:p.wait(timeout=10)
+            except subprocess.TimeoutExpired:p.kill();p.wait(timeout=5)

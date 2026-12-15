@@ -5,6 +5,7 @@ mod preprocessor_index;
 mod diagnostics;
 mod constant_values;
 mod resource_index;
+mod navigation;
 use dreammaker as dm;
 use dm::objtree::{ObjectTree, TypeRef};
 use serde_json::{Value, json};
@@ -66,6 +67,17 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse
         return constant_values::evaluate(q["name"].as_str().unwrap_or(""));
     }
     if fatal {return Err("Fatal parse: inspect dm_get_diagnostics before semantic queries".into());}
+    if matches!(method,"native_symbols"|"native_type"){
+        let offset=q["offset"].as_u64().unwrap_or(0).min(u32::MAX as u64) as usize;
+        let limit=q["limit"].as_u64().unwrap_or(30).clamp(1,100) as usize;
+        let mut result=if method=="native_type"{navigation::type_view(ctx,tree,q,limit)?}
+            else{navigation::search(ctx,tree,pp,q,offset,limit)?};
+        result["backend"]=json!("native");
+        result["locationFormat"]=json!("dm-one-based-point");
+        result["parseErrors"]=json!(errors);
+        result["partial"]=json!(errors>0);
+        return Ok(result);
+    }
     if matches!(method,"resource_refs"|"resource_names"|"resource_types"){
         let offset=q["offset"].as_u64().unwrap_or(0).min(u32::MAX as u64) as usize;
         let limit=q["limit"].as_u64().unwrap_or(30).clamp(1,100) as usize;
