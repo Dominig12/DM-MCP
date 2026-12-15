@@ -258,7 +258,7 @@ impl PositionIndex{
                     Annotation::UnscopedVar(n) if kind!="type"=>n.as_str()==name,
                     Annotation::ScopedVar(_,n) if kind=="var"=>n.as_str()==name,
                     Annotation::TypePath(parts) if kind=="type"=>parts.iter().all(|(op,_)|*op==PathOp::Slash)
-                        &&parts.last().is_some_and(|(_,n)|n.as_str()==name),
+                        &&parts.nameof()==Some(name),
                     _=>false,
                 };
                 if relevant{
