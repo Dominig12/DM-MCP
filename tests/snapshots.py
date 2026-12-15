@@ -9,7 +9,7 @@ with tempfile.TemporaryDirectory() as temp:
     (root/"macros.dm").write_text('#define PROBE_VALUE 1\n#include "nested.dm"\n',encoding="utf-8")
     (root/"nested.dm").write_text('/datum/probe\n    var/value = PROBE_VALUE\n    proc/read()\n        return value\n',encoding="utf-8")
     (root/"other.dm").write_text('// removable source\n',encoding="utf-8")
-    env=dict(os.environ,DM_MCP_ROOT=str(root),DM_MCP_SNAPSHOT_DIR=str(storage),DM_MCP_REFERENCE_CACHE_DIR=str(cache),DM_MCP_TOOL_GROUPS="dependencies")
+    env=dict(os.environ,DM_MCP_ROOT=str(root),DM_MCP_SNAPSHOT_DIR=str(storage),DM_MCP_REFERENCE_CACHE_DIR=str(cache),DM_MCP_TOOL_GROUPS="dependencies,semantic")
     for key in ("DM_MCP_CONFIG","DM_MCP_DME","DM_MCP_TREE"):env.pop(key,None)
     class Host:
         def __enter__(self):
@@ -62,6 +62,17 @@ with tempfile.TemporaryDirectory() as temp:
         h.deny("dm_snapshot_capture")
         same=h.call("dm_snapshot_compare")
         assert same["files"]["total"]==0 and same["analyzerMatches"] and not same["semanticReuseAllowed"],same
+    # New host: verify persisted rows and retain the SAME fresh worker.
+    with Host() as h:
+        assert h.call("dm_index_status")["graphStarts"]==0
+        warmed=h.call("dm_reference_cache_validate",expectedBundleId=bundle["id"])
+        assert warmed["status"]=="verified_and_warmed" and warmed["workerAdopted"] and warmed["rowsMatch"],warmed
+        assert warmed["retainedShards"]==1 and not warmed["persistedRowsImported"] and not warmed["semanticReuseAllowed"],warmed
+        assert h.call("dm_index_status")["graphStarts"]==1
+        refs=h.call("dm_find_references",file="nested.dm",line=4,column=17)
+        assert refs["total"]==1 and refs["annotationFreeFiles"]==1 and refs["referenceScanAnnotationLoads"]==0,refs
+        assert h.call("dm_index_status")["graphStarts"]==1
+        h.deny("dm_reference_cache_validate",expectedBundleId="wrong")
     old=root/"macros.dm";before=old.stat()
     old.write_text(old.read_text(encoding="utf-8").replace("VALUE 1","VALUE 2"),encoding="utf-8")
     os.utime(old,ns=(before.st_atime_ns,before.st_mtime_ns))
@@ -80,6 +91,9 @@ with tempfile.TemporaryDirectory() as temp:
         assert h.call("dm_snapshot_info")["snapshot"]["id"]==saved["id"]
         (root/"other.dm").write_text("// restored\n",encoding="utf-8")
         time.sleep(.3)
+        rejected=h.call("dm_reference_cache_validate",expectedBundleId=bundle["id"])
+        assert rejected["status"]=="fingerprint_mismatch" and not rejected["workerAdopted"],rejected
+        assert h.call("dm_index_status")["graphStarts"]==0
         changed_fingerprint=h.call("dm_get_semantic_fingerprint",expectedFingerprint=fingerprint["fingerprint"])
         assert "error" in changed_fingerprint and changed_fingerprint["fingerprint"]!=fingerprint["fingerprint"],changed_fingerprint
         new=h.call("dm_snapshot_capture",expectedSnapshot=saved["id"])["snapshot"]
@@ -93,4 +107,5 @@ with tempfile.TemporaryDirectory() as temp:
         tampered["payload"]["fingerprint"]="corrupt"
         stored.write_text(json.dumps(tampered),encoding="utf-8")
         h.deny("dm_reference_cache_info")
+        h.deny("dm_reference_cache_validate",expectedBundleId=replacement["id"])
     print("Persistent snapshot cross-process content and dependency checks passed",flush=True)

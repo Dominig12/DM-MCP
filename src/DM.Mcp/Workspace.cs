@@ -343,18 +343,23 @@ public sealed class Workspace : IDisposable
         catch { DropGraph(); throw; }
         finally { gate.Release(); }
     }
-    internal async Task<JsonElement> ExportSnapshotDependencies(string executable,long expectedRevision,CancellationToken token,bool environment=false,string[]? shardFiles=null)
+    internal async Task<JsonElement> ExportSnapshotDependencies(string executable,long expectedRevision,CancellationToken token,bool environment=false,string[]? shardFiles=null,
+        Func<JsonElement,CancellationToken,Task<bool>>? acceptWorker=null)
     {
         using var timeout=CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(300));
         await gate.WaitAsync(timeout.Token);
+        GraphSession? fresh=null;
         try
         {
             if(CurrentRevision!=expectedRevision)throw new InvalidOperationException("Workspace changed before snapshot parse.");
             DropGraph();
             if(Options.SemanticResidency=="single"&&worker is not null){DropWorker();residencyEvictions++;}
-            using var fresh=new GraphSession(StartInfo(executable,[Dme()]));
+            var started=Stopwatch.GetTimestamp();
+            fresh=new GraphSession(StartInfo(executable,[Dme()]));
             await fresh.Initialize(timeout.Token);
+            var initMs=Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+            var parsedUtc=DateTime.UtcNow;
             var response=await fresh.Query(new {method=environment?"semantic_environment":"pp_snapshot_edges"},timeout.Token);
             if(response.TryGetProperty("error",out var error))throw new InvalidOperationException(error.GetString());
             var result=response.GetProperty("result");
@@ -364,6 +369,7 @@ public sealed class Workspace : IDisposable
             // Export from the SAME fresh worker as the dependency observation,
             // inside the hash bracket. No second parse or resident graph.
             var shards=new List<object>();long totalBytes=0;
+            int retainedShards=0;
             foreach(var file in shardFiles)
             {
                 var uses=new List<JsonElement>();var counts=new List<JsonElement>();
@@ -380,6 +386,7 @@ public sealed class Workspace : IDisposable
                         page.GetProperty("accessScanTruncated").GetBoolean()||page.GetProperty("formatVersion").GetInt32()!=1)
                         throw new InvalidOperationException("Cannot capture an oversized, partial or access-truncated shard: "+file);
                     if(pages==1)header=page.Clone();
+                    retainedShards=page.GetProperty("semanticReferenceIndex").GetProperty("files").GetInt32();
                     var up=page.GetProperty("uses");var cp=page.GetProperty("candidateCounts");
                     if(pages==1){usesTotal=up.GetProperty("total").GetInt32();countsTotal=cp.GetProperty("total").GetInt32();}
                     if(up.GetProperty("total").GetInt32()!=usesTotal||cp.GetProperty("total").GetInt32()!=countsTotal||
@@ -416,9 +423,25 @@ public sealed class Workspace : IDisposable
             if(CurrentRevision!=expectedRevision)throw new InvalidOperationException("Workspace changed during shard capture.");
             var combined=JsonSerializer.Deserialize<Dictionary<string,JsonElement>>(result.GetRawText())!;
             combined["capturedShards"]=JsonSerializer.SerializeToElement(shards);
-            return JsonSerializer.SerializeToElement(combined);
+            combined["retainedShards"]=JsonSerializer.SerializeToElement(retainedShards);
+            var observation=JsonSerializer.SerializeToElement(combined);
+            // The caller's final hash scan and exact row comparison run under
+            // this gate. No query can observe the candidate worker beforehand.
+            if(acceptWorker is not null&&await acceptWorker(observation,timeout.Token))
+            {
+                timeout.Token.ThrowIfCancellationRequested();
+                if(CurrentRevision!=expectedRevision||!fresh.IsAlive)
+                    throw new InvalidOperationException("Workspace or worker changed before adoption.");
+                graph=fresh;
+                fresh=null;
+                graphRevision=expectedRevision;
+                graphStartedUtc=parsedUtc;
+                graphStarts++;
+                lastGraphInitMs=initMs;
+            }
+            return observation;
         }
-        finally{gate.Release();}
+        finally{fresh?.Dispose();gate.Release();}
     }
     private string CacheGraphResult(string? key,string result)
     {

@@ -75,6 +75,48 @@ internal sealed class ReferenceShardStore(Workspace workspace)
         }
         finally{control.Release();}
     }
+    private string[] SelectFiles(string[] files)
+    {
+        if(files is null||files.Length==0||files.Length>MaxFiles)throw new ArgumentException("Select one to eight DM files.");
+        if(workspace.Options.NavigationBackend!="native")throw new ArgumentException("Reference cache requires native navigation.");
+        var selected=files.Select(f=>workspace.FileInRoot(f,".dm")).Distinct(Paths).OrderBy(f=>f,StringComparer.Ordinal).ToArray();
+        foreach(var file in selected)
+            for(FileSystemInfo? item=new FileInfo(file);item is not null;item=item is FileInfo fi?fi.Directory:((DirectoryInfo)item).Parent)
+                if((item.Attributes&FileAttributes.ReparsePoint)!=0)throw new ArgumentException("Linked capture inputs are unsupported.");
+        return selected;
+    }
+    internal async Task<string> ValidateAndWarm(string expectedBundleId,CancellationToken token)
+    {
+        if(string.IsNullOrWhiteSpace(expectedBundleId))throw new ArgumentException("Supply the saved bundle ID.");
+        await control.WaitAsync(token);
+        try
+        {
+            var (path,dme)=Location();
+            var stored=await Load(path,dme,token)??throw new InvalidOperationException("No saved reference bundle.");
+            if(stored.id!=expectedBundleId)throw new InvalidOperationException("Bundle differs; inspect its current ID.");
+            var expected=stored.payload.GetProperty("shards");
+            var selected=SelectFiles(expected.EnumerateArray().Select(s=>s.GetProperty("file").GetString()!).ToArray());
+            if(selected.Length!=expected.GetArrayLength())throw new InvalidOperationException("Duplicate saved shard paths.");
+            if(!stored.payload.GetProperty("allObservedFilesHashed").GetBoolean())
+                return JsonSerializer.Serialize(new {status="incomplete_saved_inputs",bundleId=stored.id,workerAdopted=false,semanticReuseAllowed=false});
+            using var observation=JsonDocument.Parse(await workspace.Snapshots.SemanticFingerprint(
+                stored.payload.GetProperty("fingerprint").GetString(),0,1,token,selected,expected));
+            var observed=observation.RootElement;
+            if(observed.TryGetProperty("error",out var error))
+                return JsonSerializer.Serialize(new {status="fingerprint_mismatch",bundleId=stored.id,
+                    fingerprint=observed.GetProperty("fingerprint").GetString(),revision=observed.GetProperty("revision").GetInt64(),
+                    workerAdopted=false,semanticReuseAllowed=false,error=error.GetString()});
+            var adopted=observed.GetProperty("canAdoptVerifiedWorker").GetBoolean();
+            var rowsMatch=observed.GetProperty("bundleRowsMatch").GetBoolean();
+            return JsonSerializer.Serialize(new {status=adopted?"verified_and_warmed":!rowsMatch?"shard_mismatch":"coverage_or_residency_limit",
+                bundleId=stored.id,fingerprint=observed.GetProperty("fingerprint").GetString(),
+                revision=observed.GetProperty("revision").GetInt64(),rowsMatch,
+                retainedShards=observed.GetProperty("retainedShards").GetInt32(),workerAdopted=adopted,
+                semanticReuseAllowed=false,persistedRowsImported=false,
+                coverage="Full fresh parse and exact comparison of all exported shard rows. Only the newly built worker is adopted; stored rows are never installed. No acceleration of cold parsing or shard reconstruction."});
+        }
+        finally{control.Release();}
+    }
     internal async Task<string> Capture(string[] files,string? expectedBundleId,CancellationToken token)
     {
         if(files is null||files.Length==0||files.Length>MaxFiles)throw new ArgumentException("Select one to eight DM files.");
@@ -85,10 +127,7 @@ internal sealed class ReferenceShardStore(Workspace workspace)
             var (path,dme)=Location();
             var previous=await Load(path,dme,token);
             if(previous?.id!=expectedBundleId)throw new InvalidOperationException("Bundle differs; supply its exact ID for replacement.");
-            var selected=files.Select(f=>workspace.FileInRoot(f,".dm")).Distinct(Paths).OrderBy(f=>f,StringComparer.Ordinal).ToArray();
-            foreach(var file in selected)
-                for(FileSystemInfo? item=new FileInfo(file);item is not null;item=item is FileInfo fi?fi.Directory:((DirectoryInfo)item).Parent)
-                    if((item.Attributes&FileAttributes.ReparsePoint)!=0)throw new ArgumentException("Linked capture inputs are unsupported.");
+            var selected=SelectFiles(files);
             using var observation=JsonDocument.Parse(await workspace.Snapshots.SemanticFingerprint(null,0,1,token,selected));
             var observed=observation.RootElement;
             var revision=observed.GetProperty("revision").GetInt64();

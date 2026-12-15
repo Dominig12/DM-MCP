@@ -184,7 +184,7 @@ internal sealed class SourceSnapshots(Workspace workspace)
     }
     // A conservative, read-only environment observation. Fresh parse
     // between two byte-hash scans; never authorizes semantic cache reuse.
-    internal async Task<string> SemanticFingerprint(string? expectedFingerprint,int offset,int limit,CancellationToken token,string[]? shardFiles=null)
+    internal async Task<string> SemanticFingerprint(string? expectedFingerprint,int offset,int limit,CancellationToken token,string[]? shardFiles=null,JsonElement? expectedShards=null)
     {
         await control.WaitAsync(token);
         try
@@ -195,12 +195,15 @@ internal sealed class SourceSnapshots(Workspace workspace)
             var dme=Relative(workspace.Dme());
             var analyzerHash=await HashFile(analyzer,token);
             var before=await ScanFiles(token);
-            var graph=await workspace.ExportSnapshotDependencies(analyzer,revision,token,environment:true,shardFiles:shardFiles);
-            var after=await ScanFiles(token);
+            // Finish is also used by verified warm-up, inside the workspace
+            // gate and before the fresh worker can be installed as resident.
+            async Task<string> Finish(JsonElement graph,CancellationToken checkToken)
+            {
+            var after=await ScanFiles(checkToken);
             var sourceFingerprint=Fingerprint(after.files);
             if(Fingerprint(before.files)!=sourceFingerprint||before.skippedLinks!=after.skippedLinks||
                 before.skippedVcs!=after.skippedVcs||workspace.CurrentRevision!=revision||
-                analyzerHash!=await HashFile(analyzer,token)||!Paths.Equals(dme,Relative(workspace.Dme())))
+                analyzerHash!=await HashFile(analyzer,checkToken)||!Paths.Equals(dme,Relative(workspace.Dme())))
                 throw new InvalidOperationException("Sources or analyzer changed during semantic fingerprint; retry.");
             var inventory=after.files.ToDictionary(e=>e.file,Paths);
             var observed=new List<object>();
@@ -244,16 +247,33 @@ internal sealed class SourceSnapshots(Workspace workspace)
             if(expectedFingerprint is not null&&!string.Equals(expectedFingerprint,fingerprint,StringComparison.Ordinal))
                 return JsonSerializer.Serialize(new {error="Semantic fingerprint changed; restart pagination.",fingerprint,revision});
             if(workspace.CurrentRevision!=revision)throw new InvalidOperationException("Workspace changed during fingerprint.");
+            bool allObservedHashed=external==0&&untracked==0&&unresolved==0;
+            bool? rowsMatch=expectedShards.HasValue?JsonElement.DeepEquals(expectedShards.Value,graph.GetProperty("capturedShards")):null;
+            int retained=shardFiles is null?0:graph.GetProperty("retainedShards").GetInt32();
+            bool canAdopt=rowsMatch==true&&allObservedHashed&&after.skippedLinks==0&&externalEdges==0&&
+                retained==shardFiles!.Length;
             return JsonSerializer.Serialize(new {schema=1,fingerprint,revision,dme,analyzerSha256=analyzerHash,
                 sourceFingerprint,dependencyFingerprint,sourceFiles=after.files.Length,sourceBytes=after.bytes,
                 observedFiles=Page(observed.ToArray(),offset,limit),trackedObservedFiles=tracked,externalObservedFiles=external,
                 untrackedObservedFiles=untracked,unresolvedObservedFiles=unresolved,externalEdges,unknownMacroLocations=unknownMacros,
                 includeEdges=includes.Length,macroEdges=macros.Length,after.skippedLinks,after.skippedVcs,
-                allObservedFilesHashed=external==0&&untracked==0&&unresolved==0,
+                allObservedFilesHashed=allObservedHashed,
+                bundleRowsMatch=rowsMatch,retainedShards=retained,canAdoptVerifiedWorker=canAdopt,
                 observedDirectoryEntries=directoryEntries,
                 capturedShards=shardFiles is null?(JsonElement?)null:graph.GetProperty("capturedShards"),
                 semanticReuseAllowed=false,elapsedMs=Stopwatch.GetElapsedTime(started).TotalMilliseconds,
                 coverage="Fresh parse between two bounded workspace source/config SHA-256 scans. Observed file inventory and include/macro edges participate in the fingerprint. External/untracked files are not hashed; parser observations may omit other inputs. This is not a transactional snapshot or permission to reuse resolved semantic shards. Each page performs a fresh observation."});
+            }
+            string? verifiedObservation=null;
+            async Task<bool> Accept(JsonElement graph,CancellationToken checkToken)
+            {
+                verifiedObservation=await Finish(graph,checkToken);
+                using var doc=JsonDocument.Parse(verifiedObservation);
+                return doc.RootElement.TryGetProperty("canAdoptVerifiedWorker",out var allowed)&&allowed.GetBoolean();
+            }
+            var graph=await workspace.ExportSnapshotDependencies(analyzer,revision,token,environment:true,shardFiles:shardFiles,
+                acceptWorker:expectedShards.HasValue?Accept:null);
+            return verifiedObservation??await Finish(graph,token);
         }
         finally{control.Release();}
     }

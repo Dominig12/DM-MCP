@@ -257,6 +257,10 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> ReferenceCacheInfo(CancellationToken cancellationToken=default)
         =>workspace.ShardStore.Info(cancellationToken);
 
+    [McpServerTool(Name = "dm_reference_cache_validate"), Description("Validate a saved reference bundle against a fresh semantic parse and exact shard row comparison, then retain the verified newly built worker if all selected shards fit. Requires exact bundle ID. Never imports persisted rows; no cold-start speedup.")]
+    public Task<string> ReferenceCacheValidate(string expectedBundleId,CancellationToken cancellationToken=default)
+        =>workspace.ShardStore.ValidateAndWarm(expectedBundleId,cancellationToken);
+
     [McpServerTool(Name = "dm_reference_cache_capture"), Description("Explicitly capture up to eight active DM files from the same fresh semantic parse used for a source/dependency fingerprint, and atomically save a bounded bundle. Supply expectedBundleId to replace an existing bundle. Requires external DM_MCP_REFERENCE_CACHE_DIR. Never restores semantic data.")]
     public Task<string> ReferenceCacheCapture(string[] files,string? expectedBundleId=null,CancellationToken cancellationToken=default)
         =>workspace.ShardStore.Capture(files,expectedBundleId,cancellationToken);
