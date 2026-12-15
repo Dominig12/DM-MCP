@@ -184,8 +184,8 @@ const MAX_BOUNDARIES:usize=256;
 const MAX_BOUNDARY_ARGS:usize=16;
 #[derive(Default)]
 struct BoundaryCollector{rows:Vec<(Site,Value)>,truncated:bool}
-fn expression_inputs(e:&Expression)->(Vec<String>,bool,bool){
-    let mut site=FlowSite{location:dm::Location::default(),kind:"expression",destination:None,
+fn expression_inputs(e:&Expression,location:dm::Location)->(Vec<String>,bool,bool){
+    let mut site=FlowSite{location,kind:"expression",destination:None,
         operator:String::new(),inputs:BTreeSet::new(),opaque:false,truncated:false};
     let mut budget=128;
     site.collect(e,0,&mut budget);
@@ -218,7 +218,7 @@ fn direct_return_inputs(e:&Expression,names:&[String],inputs:&mut BTreeSet<usize
         _=>false,
     }
 }
-fn boundary_details(target:Option<ProcRef<'_>>,args:Option<&[Expression]>,kind:&str)->Value{
+fn boundary_details(target:Option<ProcRef<'_>>,args:Option<&[Expression]>,kind:&str,location:dm::Location)->Value{
     let params:Vec<String>=target.map(|p|p.get().parameters.iter().take(MAX_BOUNDARY_ARGS).map(|v|v.name.to_string()).collect()).unwrap_or_default();
     let parameter_count=target.map(|p|p.get().parameters.len());
     let argument_count=args.map(|v|v.len());
@@ -226,7 +226,7 @@ fn boundary_details(target:Option<ProcRef<'_>>,args:Option<&[Expression]>,kind:&
     let mut simple=true;
     if let Some(args)=args{
         for (i,e) in args.iter().take(MAX_BOUNDARY_ARGS).enumerate(){
-            let (inputs,opaque,truncated)=expression_inputs(e);
+            let (inputs,opaque,truncated)=expression_inputs(e,location);
             // Conservatively exclude named assignments, nested calls
             // (including arglist expansion) and other opaque syntax.
             simple&=!opaque&&!truncated&&!matches!(e,Expression::AssignOp{..});
@@ -331,7 +331,7 @@ impl<'a> Visitor<'a> {
             target:target.map(Key::of),receiver_type:receiver.map(|ty|ty.path.clone())};
         if let Some(b)=&mut self.boundaries{
             if b.rows.len()>=MAX_BOUNDARIES{b.truncated=true;return;}
-            b.rows.push((site,boundary_details(target,args,kind)));
+            b.rows.push((site,boundary_details(target,args,kind,location)));
         }else{self.sites.push(site);}
     }
     fn args(&mut self,args:&[Expression]) {for e in args {
@@ -542,6 +542,171 @@ fn interprocedural(ctx:&dm::Context,tree:&ObjectTree,p:ProcRef,offset:usize,limi
         "truncated":b.truncated,"maxCallSites":MAX_BOUNDARIES,"maxArguments":MAX_BOUNDARY_ARGS,
         "calls":page(rows,offset,limit),
         "coverage":"One-hop syntactic argument-to-parameter candidates and single-return scalar parameter expression dependencies in the statically selected callee. Body calls only; no default evaluation, named/expanded argument resolution, implicit parent/self argument forwarding, constructor mapping, runtime dispatch guarantee, semantic caller binding IDs, side-effect or transitive propagation. Unresolved and opaque cases are explicit."})
+}
+// On-demand parameter-dependency summaries. No shared mutable cache or
+// project-wide scan: a query owns its memo, active stack and budgets.
+const MAX_SUMMARY_PROCS:usize=64;
+const MAX_SUMMARY_DEPTH:usize=8;
+const MAX_SUMMARY_STMTS:usize=64;
+const MAX_SUMMARY_LOCALS:usize=64;
+const MAX_SUMMARY_EXPR:usize=8192;
+#[derive(Clone)]
+struct ProcedureSummary{
+    params:Vec<String>,
+    parameter_count:usize,
+    result:Result<u32,&'static str>,
+    calls:BTreeSet<Key>,
+}
+impl ProcedureSummary{
+    fn value(&self,key:&Key)->Value{
+        let (status,reason,indices)=match self.result{
+            Ok(mask)=>("analyzed",None,Some((0..self.params.len()).filter(|&i|mask&(1u32<<i)!=0).collect::<Vec<_>>())),
+            Err(reason)=>("unsupported",Some(reason),None),
+        };
+        json!({"procedure":key.value(),"status":status,"reason":reason,
+            "parameters":self.params,"parameterCount":self.parameter_count,"returnParameterIndices":indices,
+            "directCallees":self.calls.iter().map(Key::value).collect::<Vec<_>>(),
+            "sideEffectsAnalyzed":false})
+    }
+}
+struct SummaryAnalysis<'a>{
+    tree:&'a ObjectTree,
+    memo:BTreeMap<Key,ProcedureSummary>,
+    active:BTreeSet<Key>,
+    work:usize,
+    hits:usize,
+    limits:BTreeSet<&'static str>,
+}
+impl<'a> SummaryAnalysis<'a>{
+    fn visit(&mut self,p:ProcRef<'a>,depth:usize)->Result<u32,&'static str>{
+        let key=Key::of(p);
+        if self.active.contains(&key){return Err("recursive_call");}
+        if depth>=MAX_SUMMARY_DEPTH{self.limits.insert("call_depth");return Err("call_depth");}
+        if let Some(summary)=self.memo.get(&key){self.hits+=1;return summary.result;}
+        if self.memo.len()+self.active.len()>=MAX_SUMMARY_PROCS{
+            self.limits.insert("procedure_budget");return Err("procedure_budget");
+        }
+        let params:Vec<_>=p.get().parameters.iter().take(MAX_BOUNDARY_ARGS).map(|param|param.name.to_string()).collect();
+        let parameter_count=p.get().parameters.len();
+        self.active.insert(key.clone());
+        let mut calls=BTreeSet::new();
+        let result=self.body(p,&params,depth,&mut calls);
+        self.active.remove(&key);
+        self.memo.insert(key,ProcedureSummary{params,parameter_count,result,calls});
+        result
+    }
+    fn body(&mut self,p:ProcRef<'a>,params:&[String],depth:usize,calls:&mut BTreeSet<Key>)->Result<u32,&'static str>{
+        if p.is_varargs(){return Err("varargs");}
+        if p.get().parameters.len()>MAX_BOUNDARY_ARGS{return Err("parameter_capacity");}
+        let mut env=BTreeMap::new();
+        for (i,name) in params.iter().enumerate(){
+            if matches!(name.as_str(),"src"|"usr"|"args"|"arglist")||env.insert(name.clone(),1u32<<i).is_some(){
+                return Err("ambiguous_parameter");
+            }
+        }
+        let code=p.get().code.as_ref().ok_or("no_body")?;
+        if code.len()>MAX_SUMMARY_STMTS{return Err("statement_capacity");}
+        for (i,statement) in code.iter().enumerate(){
+            match &statement.elem{
+                Statement::Var(v)=>{
+                    if v.var_type.flags.is_static()||v.var_type.flags.is_const(){return Err("nonlocal_storage");}
+                    let name=v.name.to_string();
+                    if matches!(name.as_str(),"src"|"usr"|"args"|"arglist")||env.contains_key(&name){
+                        return Err("ambiguous_local");
+                    }
+                    if env.len()>=MAX_SUMMARY_LOCALS{return Err("local_capacity");}
+                    let mask=if let Some(e)=&v.value{self.expression(p,e,&env,depth,0,calls)?}else{0};
+                    env.insert(name,mask);
+                }
+                Statement::Expr(Expression::AssignOp{op:AssignOp::Assign,lhs,rhs})=>{
+                    let Expression::Base{term,follow}=&**lhs else{return Err("indirect_write");};
+                    let Term::Ident(name)=&term.elem else{return Err("indirect_write");};
+                    if !follow.is_empty()||!env.contains_key(name.as_str()){return Err("nonlocal_or_indirect_write");}
+                    let mask=self.expression(p,rhs,&env,depth,0,calls)?;
+                    env.insert(name.to_string(),mask);
+                }
+                Statement::Return(Some(e)) if i+1==code.len()=>return self.expression(p,e,&env,depth,0,calls),
+                _=>return Err("unsupported_statement"),
+            }
+        }
+        Err("no_explicit_final_return")
+    }
+    fn expression(&mut self,p:ProcRef<'a>,e:&Expression,env:&BTreeMap<String,u32>,depth:usize,nesting:usize,calls:&mut BTreeSet<Key>)->Result<u32,&'static str>{
+        if nesting>=64||self.work>=MAX_SUMMARY_EXPR{
+            self.limits.insert("expression_budget");return Err("expression_budget");
+        }
+        self.work+=1;
+        match e{
+            Expression::BinaryOp{lhs,rhs,..}=>{
+                let a=self.expression(p,lhs,env,depth,nesting+1,calls)?;
+                let b=self.expression(p,rhs,env,depth,nesting+1,calls)?;
+                Ok(a|b)
+            }
+            Expression::TernaryOp{cond,if_,else_}=>{
+                let a=self.expression(p,cond,env,depth,nesting+1,calls)?;
+                let b=self.expression(p,if_,env,depth,nesting+1,calls)?;
+                let c=self.expression(p,else_,env,depth,nesting+1,calls)?;
+                Ok(a|b|c)
+            }
+            Expression::Base{term,follow}=>{
+                if !follow.iter().all(|f|matches!(&f.elem,Follow::Unary(UnaryOp::Neg|UnaryOp::Not|UnaryOp::BitNot))){
+                    return Err("indirect_expression");
+                }
+                match &term.elem{
+                    Term::Ident(n)=>env.get(n.as_str()).copied().ok_or("external_or_unknown_read"),
+                    Term::Null|Term::Int(_)|Term::Float(_)|Term::String(_)|Term::Resource(_)=>Ok(0),
+                    Term::Expr(inner)=>self.expression(p,inner,env,depth,nesting+1,calls),
+                    Term::Call(name,args)|Term::GlobalCall(name,args)=>{
+                        if name.as_str()=="arglist"{return Err("expanded_arguments");}
+                        let target=if matches!(&term.elem,Term::GlobalCall(..)){
+                            self.tree.root().get_proc(name)
+                        }else{
+                            p.ty().get_proc(name).or_else(||self.tree.root().get_proc(name))
+                        }.ok_or("unresolved_call")?;
+                        // Only the same exact global resolution as the
+                        // call graph is accepted. No virtual dispatch guess.
+                        if !target.ty().is_root(){return Err("virtual_target");}
+                        let key=Key::of(target);
+                        calls.insert(key);
+                        if args.len()!=target.get().parameters.len()||args.len()>MAX_BOUNDARY_ARGS{
+                            return Err("nonexact_argument_arity");
+                        }
+                        let mut masks=Vec::with_capacity(args.len());
+                        for arg in args.iter(){
+                            // All argument expressions must be supported,
+                            // even if the callee never reads a parameter.
+                            masks.push(self.expression(p,arg,env,depth,nesting+1,calls)?);
+                        }
+                        let summary=self.visit(target,depth+1)?;
+                        let mut result=0;
+                        for (i,mask) in masks.into_iter().enumerate(){
+                            if summary&(1u32<<i)!=0{result|=mask;}
+                        }
+                        Ok(result)
+                    }
+                    _=>Err("opaque_term"),
+                }
+            }
+            _=>Err("unsupported_expression"),
+        }
+    }
+}
+fn procedure_summary(ctx:&dm::Context,tree:&ObjectTree,p:ProcRef,offset:usize,limit:usize)->Result<Value,String>{
+    let key=Key::of(p);
+    let mut analysis=SummaryAnalysis{tree,memo:BTreeMap::new(),active:BTreeSet::new(),work:0,hits:0,limits:BTreeSet::new()};
+    let _=analysis.visit(p,0);
+    let root=analysis.memo.get(&key).ok_or("Missing root summary")?;
+    let root_value=root.value(&key);
+    let rows=analysis.memo.iter().map(|(key,value)|{
+        let mut row=value.value(key);
+        if let Some(target)=find(tree,key){row["location"]=loc(ctx,target.get().location);}
+        row
+    }).collect();
+    Ok(json!({"procedure":key.value(),"summary":root_value,"summaries":page(rows,offset,limit),
+        "complete":false,"memoHits":analysis.hits,"expressionWork":analysis.work,"limitsReached":analysis.limits,
+        "maxProcedures":MAX_SUMMARY_PROCS,"maxCallDepth":MAX_SUMMARY_DEPTH,"maxStatementsPerProcedure":MAX_SUMMARY_STMTS,
+        "maxLocalSlots":MAX_SUMMARY_LOCALS,"maxExpressions":MAX_SUMMARY_EXPR,
+        "coverage":"Transitive syntactic may-dependencies on explicit parameters through straight-line locals, scalar expressions and exactly resolved global calls with full positional arity. Rejects recursion, virtual/dynamic dispatch, defaults/omitted arguments, named arguments, implicit return, complex statements and nonlocal writes/reads. Operator/runtime side effects and exceptions are not modeled. Per-query memo only; no purity or runtime guarantee."}))
 }
 fn find<'a>(tree:&'a ObjectTree,key:&Key)->Option<ProcRef<'a>>{
     tree.find(&key.owner)?.iter_self_procs().find(|p|p.name()==key.name && p.index()==key.index)
@@ -802,6 +967,7 @@ pub(super) fn query(ctx:&dm::Context,tree:&ObjectTree,q:&Value,offset:usize,limi
         },
         "data_flow"=>data_flow(ctx,tree,proc,offset,limit),
         "interprocedural_flow"=>interprocedural(ctx,tree,proc,offset,limit),
+        "procedure_summary"=>procedure_summary(ctx,tree,proc,offset,limit)?,
         "callees"=>json!({"procedure":key.value(),"coverage":coverage,"calls":page(sites(tree,proc).iter().map(|s|s.value(ctx,&key)).collect(),offset,limit)}),
         "callers"=>{
             reverse.ensure(tree)?;

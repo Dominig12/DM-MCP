@@ -308,7 +308,7 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse
     let limit=q["limit"].as_u64().unwrap_or(30).clamp(1,100) as usize;
     let mut result = match method {
         "var_context" | "var_list" => constant_values::query(ctx,tree,q,offset,limit)?,
-        "callees" | "callers" | "callgraph" | "impact" | "dispatch_targets" | "virtual_callers" | "data_flow" | "control_flow" | "reaching_definitions" | "dominators" | "ssa" | "interprocedural_flow" => call_analysis::query(ctx,tree,q,offset,limit,reverse)?,
+        "callees" | "callers" | "callgraph" | "impact" | "dispatch_targets" | "virtual_callers" | "data_flow" | "control_flow" | "reaching_definitions" | "dominators" | "ssa" | "interprocedural_flow" | "procedure_summary" => call_analysis::query(ctx,tree,q,offset,limit,reverse)?,
         "context" => {
             let ancestors=chain(ty)?;
             let ancestry:Vec<_>=ancestors.iter().map(|t|json!({

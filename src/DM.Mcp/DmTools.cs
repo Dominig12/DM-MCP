@@ -156,6 +156,10 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> ControlFlow(string path,string name,int? definitionIndex=null,int offset=0,int limit=30,long? expectedRevision=null,CancellationToken cancellationToken=default)
         => workspace.Graph("control_flow",path,name,false,offset,limit,cancellationToken,definitionIndex,expectedRevision:expectedRevision);
 
+    [McpServerTool(Name = "dm_get_procedure_summary"), Description("Compute bounded transitive syntactic parameter-to-return dependencies through straight-line local assignments and exactly resolved global calls. Memoizes summaries within the query. Rejects recursive, virtual, dynamic and opaque constructs; no side-effect or purity guarantee. Pass expectedRevision for pages.")]
+    public Task<string> ProcedureSummary(string path,string name,int? definitionIndex=null,int offset=0,int limit=30,long? expectedRevision=null,CancellationToken cancellationToken=default)
+        => workspace.Graph("procedure_summary",path,name,false,offset,limit,cancellationToken,definitionIndex,expectedRevision:expectedRevision);
+
     [McpServerTool(Name = "dm_get_interprocedural_flow"), Description("Inspect bounded outgoing call argument-to-parameter candidates and direct single-return parameter expression dependencies in statically selected callees. Dynamic targets, opaque/named/expanded arguments and unsupported return bodies are explicit. One-hop syntactic evidence, not transitive or runtime data flow. Pass expectedRevision for pages.")]
     public Task<string> InterproceduralFlow(string path,string name,int? definitionIndex=null,int offset=0,int limit=30,long? expectedRevision=null,CancellationToken cancellationToken=default)
         => workspace.Graph("interprocedural_flow",path,name,false,offset,limit,cancellationToken,definitionIndex,expectedRevision:expectedRevision);

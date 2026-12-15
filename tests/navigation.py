@@ -16,6 +16,7 @@ with tempfile.TemporaryDirectory() as temp:
         fixture.write("/proc/rd_probe(amount)\n    var/value = 0\n    if(amount)\n        value = 1\n    else\n        value = 2\n    while(amount)\n        value += amount\n        amount--\n    return value\n/proc/rd_shadow(amount)\n    var/value = 0\n    if(amount)\n        var/value = 1\n        return value\n    return value\n")
         fixture.write("/proc/rd_late(amount)\n    amount += 1\n    var/value = amount\n    return value\n")
         fixture.write("/proc/boundary_add(a,b=2)\n    return a+b\n/proc/boundary_caller(x,y)\n    var/result = boundary_add(x,y*2)\n    result += boundary_add(x)\n    return result\n/proc/boundary_named(x)\n    return boundary_add(a=x,b=3)\n/proc/boundary_nested(x)\n    return boundary_add(boundary_add(x,1),2)\n")
+        fixture.write("/proc/summary_pick(a,b)\n    return a\n/proc/summary_middle(x,y)\n    var/result = summary_pick(y,x)\n    result = summary_pick(result,x)\n    return result\n/proc/summary_top(a,b,c)\n    return summary_middle(a,b)+summary_pick(c,a)\n/proc/summary_recursive(x)\n    return summary_recursive(x)\n/proc/summary_omitted(x)\n    return boundary_add(x)\n/proc/summary_named(x)\n    return boundary_add(a=x,b=2)\n/proc/summary_branch(x)\n    if(x)\n        return 1\n    return 2\n/proc/summary_overwrite(x,y)\n    var/result = x\n    result = y\n    return result\n")
         fixture.write("/datum/access_probe\n    var/access_value = 0\n    proc/test_access()\n        access_value = 1\n        access_value += 2\n        ++access_value\n        if(access_value > 0)\n            src.access_value = access_value + 1\n        return access_value * 2\n")
     (root/"inactive.dm").write_text('// deliberately not included\n',encoding="utf-8")
     env=dict(os.environ,DM_MCP_ROOT=str(root),DM_MCP_TOOL_GROUPS="all")
@@ -349,6 +350,20 @@ with tempfile.TemporaryDirectory() as temp:
         assert nested["calls"]["total"]==2 and nested["calls"]["items"][0]["boundary"]["mappingStatus"]=="opaque_arguments",nested
         forwarded=call("dm_get_interprocedural_flow",path="/datum/probe/child_a",name="probe_run")
         assert forwarded["calls"]["items"][0]["boundary"]["mappingStatus"]=="implicit_arguments",forwarded
+        summary=call("dm_get_procedure_summary",path="/",name="summary_top",limit=100)
+        assert summary["summary"]["status"]=="analyzed" and summary["summary"]["returnParameterIndices"]==[1,2],summary
+        assert not summary["complete"] and summary["memoHits"]>=2 and summary["summaries"]["total"]==3,summary
+        by_name={v["procedure"]["name"]:v for v in summary["summaries"]["items"]}
+        assert by_name["summary_middle"]["returnParameterIndices"]==[1],summary
+        assert by_name["summary_pick"]["returnParameterIndices"]==[0],summary
+        assert all(not v["sideEffectsAnalyzed"] for v in by_name.values()),summary
+        spage=call("dm_get_procedure_summary",path="/",name="summary_top",offset=1,limit=1,expectedRevision=summary["revision"])
+        assert spage["summaries"]["items"]==summary["summaries"]["items"][1:2] and spage["summary"]==summary["summary"],spage
+        overwrite=call("dm_get_procedure_summary",path="/",name="summary_overwrite")
+        assert overwrite["summary"]["returnParameterIndices"]==[1],overwrite
+        for proc,reason in (("summary_recursive","recursive_call"),("summary_omitted","nonexact_argument_arity"),("summary_named","unsupported_expression"),("summary_branch","unsupported_statement")):
+            rejected=call("dm_get_procedure_summary",path="/",name=proc)
+            assert rejected["summary"]["status"]=="unsupported" and rejected["summary"]["reason"]==reason,rejected
         # Native rename uses the same semantic worker and never writes files.
         before_rename=(root/"probe.dm").read_bytes(),(root/"other.dm").read_bytes()
         rename=call("dm_prepare_rename",file="probe.dm",line=5,column=17,newName="probe_value_new",referenceFiles=["other.dm"])
