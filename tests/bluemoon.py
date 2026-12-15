@@ -70,6 +70,11 @@ try:
         stats = impact["index"]
         assert stats["callSites"] == stats["exactSites"] + stats["staticCandidateSites"] + stats["unresolvedSites"], stats
         assert stats["typedMemberSites"] > 0, stats
+        pp = call(14, "dm_preprocessor_info", {})
+        assert pp["definitions"] > 1000 and pp["includeSites"] > 1000 and pp["macroUseSites"] > 1000, pp
+        includes = call(15, "dm_get_includes", dict(file="tgstation.dme", direction="outgoing", limit=5))
+        assert includes["includes"]["total"] > 1000, includes
+        print("BlueMoon preprocessor:", pp, flush=True)
         print("BlueMoon reverse index:", stats, flush=True)
         print("BlueMoon semantic queries passed:", status, flush=True)
 finally:

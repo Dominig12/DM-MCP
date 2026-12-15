@@ -52,6 +52,11 @@ If several .dme files exist, configure SpacemanDMM.toml's environment option for
 | dm_index_status | worker status and source/index revisions |
 | dm_refresh_index | invalidate and rebuild lazily on next query |
 | dm_search_symbols | semantic symbol search, paginated |
+| dm_preprocessor_info | active environment macro and include counts |
+| dm_find_macros | search macro names and use counts |
+| dm_get_macro | historical macro definitions and substitutions |
+| dm_find_macro_uses | active macro use locations and actual definition links |
+| dm_get_includes | resolved active include directives, incoming/outgoing |
 | dm_get_type | object tree: independently paginated members and lexical children |
 | dm_get_type_context | actual inheritance and effective member ownership (paginated) |
 | dm_get_proc_context | effective signature, body locations and parent override chain |
@@ -80,6 +85,10 @@ When the workspace contains tgstation.dme, dependencies.sh and the standard tool
 Profiles: auto, direct, dm, low-memory, full, tgui, test-hermetic, test-full-map. The last two build test artifacts only; they do not start a world. The native pipeline may download dependencies or generate files as documented by the project. DM_MCP_ALLOW_BUILD=1 authorizes running trusted local project code; it is disabled by default. DM_MCP_DREAMMAKER only applies to direct mode; project builds use the project's compiler discovery. The MCP client timeout should exceed the selected compilation timeout (up to 1800 seconds). For workspaces with additional generated DME files, set DM_MCP_DME=tgstation.dme explicitly. Compilation returns the exit code, elapsed time, and bounded stdout/stderr with both start and end preserved.
 
 An independent BlueMoon compatibility workflow checks out a pinned revision, restores an exact-version BYOND cache, and runs semantic tools on Linux even if the official BYOND download fails. Native compilation runs only if the pinned compiler is installed. A blocked installation is explicitly reported as a failed compatibility check, not as a successful build. It does not publish releases or modify BlueMoon. Normal releases still depend on the cross-platform core CI.
+
+## Preprocessor navigation
+
+The native parser captures SpacemanDMM preprocessor annotations and definition history during the same DME parse. The index includes resolved active include directives (DM/DMM/DMF/DMS), active macro-use sites linked to their actual definition locations, and historical definitions including undef/redefine. Inactive branches and nested macro expansions are not indexed; a resolved include is not proof of successful compilation. Macro replacement text is bounded to 8,000 characters and marked when truncated. Include and macro-use file filters compare normalized paths; all tools are read-only and use the selected environment. The index is discarded with the native worker on source invalidation. Coordinates are one-based as in the other native tools.
 
 ## Native semantic graph
 

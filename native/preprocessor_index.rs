@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use super::loc;
+use dreammaker as dm;
+use dm::annotation::{Annotation,AnnotationTree};
+use dm::preprocessor::DefineHistory;
+use serde_json::{Value,json};
+use std::collections::{BTreeMap,BTreeSet};
+use std::path::{Path,PathBuf};
+
+struct Definition {
+    location: dm::Location,
+    end: dm::Location,
+    parameters: Vec<String>,
+    variadic: bool,
+    text: String,
+    truncated: bool,
+}
+struct Use {
+    location: dm::Location,
+    definition: dm::Location,
+}
+struct Include {
+    location: dm::Location,
+    target: PathBuf,
+    from_key: String,
+    target_key: String,
+}
+#[derive(Default)]
+pub(super) struct PreprocessorIndex {
+    macros: BTreeMap<String,Vec<Definition>>,
+    uses: BTreeMap<String,Vec<Use>>,
+    includes: Vec<Include>,
+    use_count: usize,
+    definition_count: usize,
+}
+fn path_key(path:&Path)->String {
+    // All paths originate in the parser or are used solely as query filters.
+    // Normalize relative paths against the worker's fixed working directory.
+    let path=if path.is_absolute(){path.to_path_buf()}else{std::env::current_dir().unwrap_or_default().join(path)};
+    let canonical=path.canonicalize().unwrap_or(path);
+    let mut key=canonical.to_string_lossy().replace('\\',"/");
+    if cfg!(windows) {key=key.trim_start_matches("//?/").to_ascii_lowercase();}
+    key
+}
+fn bounded_page<I,F>(items:I,total:usize,offset:usize,limit:usize,mut render:F)->Value
+where I:IntoIterator, F:FnMut(I::Item)->Value {
+    let start=offset.min(total);
+    let mut bytes=0;
+    let items:Vec<_>=items.into_iter().skip(start).take(limit).map(&mut render)
+        .take_while(|v|{bytes+=v.to_string().len();bytes<=100_000}).collect();
+    let end=start+items.len();
+    json!({"total":total,"offset":start,"nextOffset":if end<total && end>start{Some(end)}else{None},
+        "oversizedItem":end==start && start<total,"items":items})
+}
+impl PreprocessorIndex {
+    pub(super) fn build(ctx:&dm::Context,history:DefineHistory,annotations:AnnotationTree)->Self{
+        let mut result=Self::default();
+        for (span,(name,define)) in history.iter(){
+            let full=define.display_with_name(name).to_string();
+            let truncated=full.chars().count()>8000;
+            let text=if truncated{full.chars().take(8000).collect()}else{full};
+            result.macros.entry(name.to_string()).or_default().push(Definition{
+                location:define.location,end:span.end,
+                parameters:define.params.iter().map(|p|p.to_string()).collect(),
+                variadic:define.variadic,text,truncated,
+            });
+            result.definition_count+=1;
+        }
+        let mut file_keys=BTreeMap::new();
+        for (span,annotation) in annotations.iter(){
+            match annotation {
+                Annotation::MacroUse{name,definition_location,..}=>{
+                    result.uses.entry(name.clone()).or_default().push(Use{
+                        location:span.start,definition:*definition_location
+                    });
+                    result.use_count+=1;
+                }
+                Annotation::Include(target)=>{
+                    let from_key=file_keys.entry(span.start.file).or_insert_with(||path_key(&ctx.file_path(span.start.file))).clone();
+                    result.includes.push(Include{location:span.start,target:target.clone(),
+                        from_key,target_key:path_key(target)});
+                }
+                _=>{}
+            }
+        }
+        for defs in result.macros.values_mut(){defs.sort_by_key(|d|(d.location,d.end));}
+        for uses in result.uses.values_mut(){uses.sort_by_key(|u|(u.location,u.definition));}
+        result.includes.sort_by(|a,b|(a.location,&a.target).cmp(&(b.location,&b.target)));
+        result
+    }
+    pub(super) fn query(&self,ctx:&dm::Context,q:&Value,offset:usize,limit:usize)->Result<Value,String>{
+        let method=q["method"].as_str().ok_or("Missing preprocessor method")?;
+        let name=q["name"].as_str().unwrap_or("");
+        let file=q["path"].as_str().unwrap_or("");
+        let coverage="Active environment preprocessor annotations; inactive conditional branches and nested macro expansions are not indexed. Include paths are resolved directives, not proof of successful compilation.";
+        let mut result=match method{
+            "pp_info"=>json!({
+                "macroNames":self.macros.len(),"definitions":self.definition_count,
+                "macroUseSites":self.use_count,"includeSites":self.includes.len(),
+            }),
+            "pp_search"=>{
+                let filter=name.to_lowercase();
+                let names:BTreeSet<_>=self.macros.keys().chain(self.uses.keys()).filter(|n|n.to_lowercase().contains(&filter)).collect();
+                json!({"query":name,"macros":bounded_page(names.iter().copied(),names.len(),offset,limit,|n|{
+                    json!({"name":n,"definitionCount":self.macros.get(n).map_or(0,Vec::len),"useCount":self.uses.get(n).map_or(0,Vec::len)})
+                })})
+            }
+            "pp_macro"=>{
+                if name.is_empty(){return Err("Macro name required".into());}
+                let defs=self.macros.get(name).map(Vec::as_slice).unwrap_or(&[]);
+                json!({"name":name,"definitions":bounded_page(defs,defs.len(),offset,limit,|d|json!({
+                    "location":loc(ctx,d.location),"historyEnd":if d.end.file==dm::FileId::UNKNOWN{None}else{Some(loc(ctx,d.end))},
+                    "parameters":d.parameters,"variadic":d.variadic,"text":d.text,"textTruncated":d.truncated
+                })),"useCount":self.uses.get(name).map_or(0,Vec::len),
+                "historyNote":"Definitions are historical intervals, not a claim that every definition is active at a given source position."})
+            }
+            "pp_uses"=>{
+                if name.is_empty(){return Err("Macro name required".into());}
+                let uses=self.uses.get(name).map(Vec::as_slice).unwrap_or(&[]);
+                // Avoid a filesystem lookup for each site: cache per file ID.
+                let key=if file.is_empty(){None}else{Some(path_key(Path::new(file)))};
+                let mut keys=BTreeMap::new();
+                let matches:Vec<_>=uses.iter().filter(|u|key.as_ref().is_none_or(|k|{
+                    keys.entry(u.location.file).or_insert_with(||path_key(&ctx.file_path(u.location.file)))==k
+                })).collect();
+                json!({"name":name,"file":file,"uses":bounded_page(matches.iter().copied(),matches.len(),offset,limit,|u|json!({
+                    "location":loc(ctx,u.location),"definition":loc(ctx,u.definition)
+                }))})
+            }
+            "pp_includes"=>{
+                let direction=if name.is_empty(){"both"}else{name};
+                if !matches!(direction,"outgoing"|"incoming"|"both"){return Err("Direction must be outgoing, incoming or both".into());}
+                let key=if file.is_empty(){None}else{Some(path_key(Path::new(file)))};
+                let matches:Vec<_>=self.includes.iter().filter(|i|key.as_ref().is_none_or(|k|{
+                    (direction!="incoming" && &i.from_key==k)||(direction!="outgoing" && &i.target_key==k)
+                })).collect();
+                json!({"file":file,"direction":direction,"includes":bounded_page(matches.iter().copied(),matches.len(),offset,limit,|i|json!({
+                    "location":loc(ctx,i.location),"target":i.target.to_string_lossy(),
+                    "kind":i.target.extension().map(|e|e.to_string_lossy().to_ascii_lowercase())
+                }))})
+            }
+            _=>return Err("Unknown preprocessor method".into()),
+        };
+        result["coverage"]=json!(coverage);
+        Ok(result)
+    }
+}

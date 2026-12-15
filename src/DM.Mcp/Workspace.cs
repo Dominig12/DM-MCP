@@ -39,7 +39,7 @@ public sealed class Workspace : IDisposable
         watcher.EnableRaisingEvents = true;
     }
     private static bool Relevant(string path)
-        => Path.GetExtension(path).ToLowerInvariant() is ".dm" or ".dme" or ".dmm" or ".dmp" or ".toml";
+        => Path.GetExtension(path).ToLowerInvariant() is ".dm" or ".dme" or ".dmm" or ".dmp" or ".dmf" or ".dms" or ".toml";
     public void Invalidate() => Interlocked.Increment(ref revision);
     public async Task<string> IndexStatus(bool refresh, CancellationToken token)
     {

@@ -29,6 +29,26 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> Search(string query, int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
         => workspace.Semantic("workspace/symbol", new { query }, null, offset, limit, cancellationToken);
 
+    [McpServerTool(Name = "dm_preprocessor_info"), Description("Get macro and resolved include counts for the active DME preprocessing environment.")]
+    public Task<string> PreprocessorInfo(CancellationToken cancellationToken = default)
+        => workspace.Graph("pp_info", "", null, false, 0, 1, cancellationToken);
+
+    [McpServerTool(Name = "dm_find_macros"), Description("Search macro names (case-insensitive substring), with historical definition and active use counts.")]
+    public Task<string> FindMacros(string query = "", int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
+        => workspace.Graph("pp_search", "", query, false, offset, limit, cancellationToken);
+
+    [McpServerTool(Name = "dm_get_macro"), Description("Get historical definitions of an exact case-sensitive macro name: parameters, variadic flag, substitution text, locations and use count.")]
+    public Task<string> GetMacro(string name, int offset = 0, int limit = 20, CancellationToken cancellationToken = default)
+        => workspace.Graph("pp_macro", "", name, false, offset, limit, cancellationToken);
+
+    [McpServerTool(Name = "dm_find_macro_uses"), Description("Find active preprocessor macro uses with exact source and definition locations. Optional workspace-relative or absolute file filter. Nested expansions and inactive code are not indexed.")]
+    public Task<string> FindMacroUses(string name, string file = "", int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
+        => workspace.Graph("pp_uses", file, name, false, offset, limit, cancellationToken);
+
+    [McpServerTool(Name = "dm_get_includes"), Description("List resolved active include directives (DM, DMM, DMF, DMS) with source and target paths. Filter by file and direction outgoing, incoming or both; empty file lists all.")]
+    public Task<string> GetIncludes(string file = "", string direction = "both", int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
+        => workspace.Graph("pp_includes", file, direction, false, offset, limit, cancellationToken);
+
     [McpServerTool(Name = "dm_get_type"), Description("Inspect direct members and lexical children of a DM type. Separate childrenOffset, varsOffset, procsOffset cursors, each zero-based. Use pages.*.nextOffset and expectedRevision for subsequent pages.")]
     public Task<string> GetType(string path, int childrenOffset = 0, int varsOffset = 0, int procsOffset = 0, int limit = 30, long? expectedRevision = null, CancellationToken cancellationToken = default)
         => workspace.Semantic("experimental/dreammaker/objectTree2", new { path }, null, 0, limit, cancellationToken, childrenOffset, varsOffset, procsOffset, expectedRevision);

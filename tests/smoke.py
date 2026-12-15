@@ -139,6 +139,24 @@ try:
     typed_incoming = call(213, "dm_get_callers", dict(path="/datum/dm_mcp_receiver", name="ping", limit=100))
     assert typed_incoming["calls"]["total"] == 7, typed_incoming
     assert all(v["receiverType"] == "/datum/dm_mcp_receiver" for v in typed_incoming["calls"]["items"]), typed_incoming
+    pp = call(220, "dm_preprocessor_info", {})
+    assert pp["definitions"] > 0 and pp["macroUseSites"] > 0 and pp["includeSites"] == 3, pp
+    macros = call(221, "dm_find_macros", dict(query="DM_MCP_TEST"))
+    assert {"DM_MCP_TEST_VALUE", "DM_MCP_TEST_ADD"} <= {v["name"] for v in macros["macros"]["items"]}, macros
+    defs = call(222, "dm_get_macro", dict(name="DM_MCP_TEST_VALUE"))
+    assert defs["definitions"]["total"] == 2, defs
+    assert defs["useCount"] == 2, defs
+    uses = call(223, "dm_find_macro_uses", dict(name="DM_MCP_TEST_VALUE", file="nested.dm"))
+    assert uses["uses"]["total"] == 2, uses
+    assert len({v["definition"]["line"] for v in uses["uses"]["items"]}) == 2 or len({v["definition"]["file"] for v in uses["uses"]["items"]}) == 2, uses
+    function = call(224, "dm_get_macro", dict(name="DM_MCP_TEST_ADD"))
+    assert function["definitions"]["items"][0]["parameters"] == ["x"], function
+    assert function["useCount"] == 1, function
+    includes = call(225, "dm_get_includes", dict(file="probe.dme", direction="outgoing"))
+    assert includes["includes"]["total"] == 2, includes
+    incoming = call(226, "dm_get_includes", dict(file="nested.dm", direction="incoming"))
+    assert incoming["includes"]["total"] == 1 and incoming["includes"]["items"][0]["location"]["file"].endswith("macros.dm"), incoming
+    assert call(227, "dm_get_includes", dict(file="inactive.dm"))["includes"]["total"] == 0
     check = call(7, "dm_check_errors", dict(parseOnly=True))
     assert check["exitCode"] == 0, check
     denied = request(8, "tools/call", dict(name="dm_compile", arguments={}))
