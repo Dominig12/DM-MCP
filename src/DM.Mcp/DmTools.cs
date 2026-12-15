@@ -29,6 +29,7 @@ public sealed class DmTools(Workspace workspace)
         editSettleMilliseconds = workspace.Options.EditSettleMilliseconds,
         defaultBuildProfile = workspace.Options.DefaultBuildProfile ?? "auto",
         buildEnabled = Environment.GetEnvironmentVariable("DM_MCP_ALLOW_BUILD") == "1",
+        toolGroups = ToolGroups.Info(),
         lspEnvironment = "selected independently by SpacemanDMM.toml / root discovery; configure it to match DME"
     });
 
@@ -51,6 +52,14 @@ public sealed class DmTools(Workspace workspace)
     [McpServerTool(Name = "dm_get_file_dependencies"), Description("Traverse active resolved include dependencies or reverse dependents with shortest witness paths, bounded depth and scan size. Read-only and paginated.")]
     public Task<string> FileDependencies(string file, string direction = "outgoing", int maxDepth = 16, int offset = 0, int limit = 30, long? expectedRevision = null, CancellationToken cancellationToken = default)
         => workspace.Graph("pp_dependencies", file, direction, false, offset, limit, cancellationToken, depth: maxDepth, expectedRevision: expectedRevision);
+
+    [McpServerTool(Name = "dm_get_index_changes"), Description("Read bounded filesystem event journal by revision interval. Returns changed/renamed paths, manual invalidations, and lost-history flag. Events are not a content diff.")]
+    public string IndexChanges(long after=0,long? through=null,int limit=30)
+        =>workspace.Changes(after,through,limit);
+
+    [McpServerTool(Name = "dm_get_index_change_impact"), Description("Analyze recorded edits against the retained pre-edit semantic worker without rebuilding it. Reports historical include dependents and macro-use files; full reparse remains required. Run before another graph query discards baseline.")]
+    public Task<string> IndexChangeImpact(long? expectedBaseRevision=null,long? expectedThrough=null,int offset=0,int limit=30,CancellationToken cancellationToken=default)
+        =>workspace.ChangeImpact(expectedBaseRevision,expectedThrough,offset,limit,cancellationToken);
 
     [McpServerTool(Name = "dm_search_symbols"), Description("Semantic workspace symbol search. Use /type, proc/name, var/name or #macro prefixes. Offset is zero-based.")]
     public Task<string> Search(string query, int offset = 0, int limit = 30, CancellationToken cancellationToken = default)

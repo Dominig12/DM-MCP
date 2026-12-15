@@ -110,6 +110,17 @@ try:
         perf = call(31, "dm_get_performance", {})
         assert perf["processes"]["semanticWorker"]["workingSetBytes"] > 0, perf
         assert perf["processes"]["resourceWorker"]["workingSetBytes"] > 0, perf
+        import time as clock
+        start=clock.perf_counter()
+        first=call(32,"dm_get_file_dependencies",dict(file="tgstation.dme",limit=7))
+        uncached_ms=(clock.perf_counter()-start)*1000
+        start=clock.perf_counter()
+        again=call(33,"dm_get_file_dependencies",dict(file="tgstation.dme",limit=7))
+        cached_ms=(clock.perf_counter()-start)*1000
+        assert first==again,again
+        perf_after=call(34,"dm_get_performance",{})
+        assert perf_after["cache"]["graphHits"]>perf["cache"]["graphHits"],perf_after
+        print("BlueMoon dependency benchmark:",{"uncachedMs":uncached_ms,"cachedMs":cached_ms,"graphStartupMs":perf["startup"]["lastSemanticWorkerMs"]},flush=True)
         print("BlueMoon performance:", perf["startup"], perf["processes"], flush=True)
         print("BlueMoon inventory:", inventory["files"]["total"], "include dependencies:", deps["dependencies"]["total"], "DMI paths:", paths["resources"]["total"], flush=True)
         print("BlueMoon resource index:", refs["index"], flush=True)

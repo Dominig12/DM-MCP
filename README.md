@@ -54,6 +54,8 @@ If several .dme files exist, configure SpacemanDMM.toml's environment option for
 | dm_index_status | worker status and source/index revisions |
 | dm_refresh_index | invalidate and rebuild lazily on next query |
 | dm_list_project_files | bounded project file inventory and optional active include membership |
+| dm_get_index_changes | bounded revision-based filesystem event journal |
+| dm_get_index_change_impact | historical pre-edit include/macro impact without rebuilding |
 | dm_get_file_dependencies | transitive active include graph and reverse dependents |
 | dm_search_symbols | semantic symbol search, paginated |
 | dm_preprocessor_info | active environment macro and include counts |
@@ -196,6 +198,12 @@ dm_list_procedures inventories groups of source-defined procedures with parsed b
 ## Tool groups
 
 By default all tools remain registered. Set DM_MCP_TOOL_GROUPS to a comma-separated selection (core, semantic, dependencies, resources, build, runtime, debug, profile), or all. Core tools are always included. Example: DM_MCP_TOOL_GROUPS=semantic,dependencies exposes only core, semantic and dependency tools; DM_MCP_TOOL_GROUPS=profile exposes only core plus profiler tools. Tools outside the selection are not registered or callable; this reduces schemas advertised by tools/list, not just descriptions. Restart the host after changing groups. dm_get_project_config reports enabled groups and their tool counts. Group selection is not authorization: build/runtime/debug environment permissions still apply. The registration checks that every attributed tool belongs to exactly one group, so newly added tools must be classified.
+
+## Change journal and historical impact
+
+dm_get_index_changes returns a bounded host-local revision journal (2048 events, 512000 path characters). Specify after and through to freeze a revision interval; historyLost signals eviction. Events are filesystem watcher notifications, not deduplicated content differences; manual refresh and watcher errors are recorded. dm_get_index_change_impact inspects the retained graph directly, before a normal semantic query rebuilds it. It reports transitive reverse includes and use sites whose historical macro definitions were in changed files. At most 100 changed paths are analyzed. Directory/config/environment changes, missing history or path truncation flag broad invalidation. It never uses these results to skip a necessary full reparse. New directives, runtime dependencies and missed notifications cannot be inferred. Pass expectedBaseRevision and expectedThrough on subsequent pages to reject a replaced snapshot or new edits.
+
+A separate bounded graph-response cache reuses deterministic results within a graph worker revision (128 entries, 2 million characters). It excludes diagnostics and stateful index queries with counters; dropped with the worker. dm_get_index_status and dm_get_performance expose graph cache hit/miss and size statistics. BlueMoon CI measures first and repeated dependency query latency plus semantic worker startup; these are observations, not timing assertions. No persistent on-disk AST or true incremental parsing yet.
 
 ## Native semantic graph
 

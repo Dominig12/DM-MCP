@@ -10,6 +10,8 @@ public sealed class Workspace : IDisposable
     private readonly OperationMetrics metrics = new();
     internal RuntimeManager Runtime { get; }
     internal DebugManager Debugger { get; }
+    private readonly object revisionLock = new();
+    private readonly ChangeJournal changes = new();
     private long watcherEvents;
     private long watcherErrors;
     private long manualInvalidations;
@@ -32,6 +34,10 @@ public sealed class Workspace : IDisposable
     private int requests;
     private long cacheHits;
     private int cacheChars;
+    private readonly Dictionary<string,string> graphCache = new(StringComparer.Ordinal);
+    private int graphCacheChars;
+    private long graphCacheHits;
+    private long graphCacheMisses;
     private readonly Dictionary<string, (JsonElement Value, int Chars)> cache = new();
     private const int CacheBudget = 2_000_000;
     private const int CacheEntries = 128;
@@ -47,25 +53,89 @@ public sealed class Workspace : IDisposable
             NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite | NotifyFilters.Size,
             InternalBufferSize = 64 * 1024
         };
-        watcher.Changed += (_, e) => { if (Relevant(e.FullPath)) OnEdit(); };
-        watcher.Created += (_, e) => { if (Relevant(e.FullPath) || Directory.Exists(e.FullPath)) OnEdit(); };
-        watcher.Deleted += (_, e) => { if (Relevant(e.FullPath) || string.IsNullOrEmpty(Path.GetExtension(e.FullPath))) OnEdit(); };
-        watcher.Renamed += (_, e) => { if (Relevant(e.FullPath) || Relevant(e.OldFullPath) || Directory.Exists(e.FullPath)) OnEdit(); };
-        watcher.Error += (_, _) => { Interlocked.Increment(ref watcherErrors); OnEdit(); };
+        watcher.Changed += (_, e) => { if (Relevant(e.FullPath)) OnEdit("changed",e.FullPath); };
+        watcher.Created += (_, e) => { if (Relevant(e.FullPath) || Directory.Exists(e.FullPath)) OnEdit("created",e.FullPath); };
+        watcher.Deleted += (_, e) => { if (Relevant(e.FullPath) || string.IsNullOrEmpty(Path.GetExtension(e.FullPath))) OnEdit("deleted",e.FullPath); };
+        watcher.Renamed += (_, e) => { if (Relevant(e.FullPath) || Relevant(e.OldFullPath) || Directory.Exists(e.FullPath)) OnEdit("renamed",e.FullPath,e.OldFullPath); };
+        watcher.Error += (_, _) => { Interlocked.Increment(ref watcherErrors); OnEdit("watcher_error",null); };
         watcher.EnableRaisingEvents = true;
     }
     private static bool Relevant(string path)
         => Path.GetExtension(path).ToLowerInvariant() is ".dm" or ".dme" or ".dmm" or ".dmp" or ".dmf" or ".dms" or ".toml";
-    private void OnEdit()
+    private string? RelativeChange(string? full)
+    {
+        if(full is null)return null;
+        return Path.GetRelativePath(Root,full).Replace('\\','/');
+    }
+    private void OnEdit(string kind,string? full,string? old=null)
     {
         Interlocked.Exchange(ref lastEditTimestamp,Stopwatch.GetTimestamp());
         Interlocked.Increment(ref watcherEvents);
-        Interlocked.Increment(ref revision);
+        lock(revisionLock)
+        {
+            var next=revision+1;
+            changes.Add(next,kind,RelativeChange(full),RelativeChange(old));
+            Interlocked.Exchange(ref revision,next);
+        }
     }
     public void Invalidate()
     {
         Interlocked.Increment(ref manualInvalidations);
-        Interlocked.Increment(ref revision);
+        lock(revisionLock)
+        {
+            var next=revision+1;
+            changes.Add(next,"manual",null,null);
+            Interlocked.Exchange(ref revision,next);
+        }
+    }
+    internal string Changes(long after,long? through,int limit)
+    {
+        lock(revisionLock)
+        {
+            var end=through??revision;
+            if(after<0||end<after||end>revision)throw new ArgumentException("Invalid revision interval.");
+            return JsonSerializer.Serialize(changes.Page(after,end,limit));
+        }
+    }
+    internal async Task<string> ChangeImpact(long? expectedBaseRevision,long? expectedThrough,int offset,int limit,CancellationToken token)
+    {
+        using var timeout=CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(60));
+        await gate.WaitAsync(timeout.Token);
+        try
+        {
+            if(graph is null||!graph.IsAlive||graphRevision<0)
+                return JsonSerializer.Serialize(new {error="No retained semantic snapshot. Run a graph query before editing to establish a baseline.",currentRevision=CurrentRevision});
+            var baseline=graphRevision;
+            if(expectedBaseRevision.HasValue&&expectedBaseRevision.Value!=baseline)
+                return JsonSerializer.Serialize(new {error="Retained semantic baseline changed.",baseRevision=baseline,currentRevision=CurrentRevision});
+            ChangeJournal.Entry[] events;bool lost;long through;
+            lock(revisionLock)
+            {
+                through=revision;
+                if(expectedThrough.HasValue&&expectedThrough.Value!=through)
+                    return JsonSerializer.Serialize(new {error="More edits observed; restart impact pagination.",baseRevision=baseline,through});
+                (events,lost)=changes.Snapshot(baseline,through);
+            }
+            var paths=events.SelectMany(e=>new[]{e.file,e.oldFile}).Where(p=>p is not null).Select(p=>p!)
+                .Distinct(OperatingSystem.IsWindows()?StringComparer.OrdinalIgnoreCase:StringComparer.Ordinal).OrderBy(p=>p,StringComparer.Ordinal).ToArray();
+            var selected=paths.Take(100).ToArray();
+            var broad=lost||paths.Length>100||events.Any(e=>e.file is null)||
+                paths.Any(p=>!Path.GetExtension(p).Equals(".dm",StringComparison.OrdinalIgnoreCase));
+            // Query the retained worker directly: Graph() would rebuild and
+            // discard the pre-edit view. This is deliberately historical.
+            var answer=await graph.Query(new {method="pp_edit_impact",path="",name=JsonSerializer.Serialize(selected),
+                offset=Math.Max(0,offset),limit=Math.Clamp(limit,1,100)},timeout.Token);
+            if(answer.TryGetProperty("error",out var error))
+                return JsonSerializer.Serialize(new {error=error.GetString(),baseRevision=baseline,through});
+            return JsonSerializer.Serialize(new {baseRevision=baseline,through,currentRevision=CurrentRevision,
+                historyLost=lost,changeEvents=events.Length,changedPaths=paths.Length,analyzedPaths=selected,
+                pathsTruncated=paths.Length>selected.Length,broadInvalidation=broad,fullReparseRequired=through!=baseline,
+                historicalSnapshot=true,analysis=answer.GetProperty("result"),
+                coverage="Historical pre-edit active include and macro-use relationships only. New/changed directives, implicit dependencies, missed events and runtime dependencies are not predicted. Full semantic reparse remains required."});
+        }
+        catch{DropGraph();throw;}
+        finally{gate.Release();}
     }
     private async Task WaitForEditSettle(CancellationToken token)
     {
@@ -96,7 +166,7 @@ public sealed class Workspace : IDisposable
                     lastLanguageServerMs=lastLspInitMs,lastSemanticWorkerMs=lastGraphInitMs,lastResourceWorkerMs=lastResourceInitMs},
                 invalidation=new {watcherEvents=Interlocked.Read(ref watcherEvents),watcherErrors=Interlocked.Read(ref watcherErrors),
                     manualInvalidations=Interlocked.Read(ref manualInvalidations),editSettleMilliseconds=Options.EditSettleMilliseconds,maxIndexAgeSeconds=Options.MaxIndexAgeSeconds},
-                cache=new {hits=cacheHits,entries=cache.Count,chars=cacheChars},
+                cache=new {hits=cacheHits,entries=cache.Count,chars=cacheChars,graphHits=graphCacheHits,graphMisses=graphCacheMisses,graphEntries=graphCache.Count,graphChars=graphCacheChars},
                 operations=metrics.Snapshot(),
                 coverage="Process snapshots are OS-reported cumulative CPU time and current/peak memory, not sampled CPU utilization. Operations include gate waiting and worker initialization; faulted counts exceptions, not tool-level diagnostic results."
             });
@@ -112,6 +182,7 @@ public sealed class Workspace : IDisposable
             return JsonSerializer.Serialize(new {
                 revision = Interlocked.Read(ref revision), indexedRevision, workerStarts = starts,
                 semanticRequests = requests, cacheHits, cacheEntries = cache.Count, cacheChars, workerPid = worker?.Pid, dirty = worker is null || !worker.IsAlive || indexedRevision != Interlocked.Read(ref revision) || DateTime.UtcNow - lastStartUtc >= MaxIndexAge,
+                graphCacheHits, graphCacheMisses, graphCacheEntries=graphCache.Count, graphCacheChars,
                 graphStarts, graphRevision, graphDirty = graph is null || !graph.IsAlive || graphRevision != Interlocked.Read(ref revision) || DateTime.UtcNow - graphStartedUtc >= MaxIndexAge,
                 resourceStarts, resourceAlive = resources is not null && resources.IsAlive,
                 mode = "persistent-worker/full-reparse-on-invalidation"
@@ -200,6 +271,8 @@ public sealed class Workspace : IDisposable
         graph?.Dispose();
         graph = null;
         graphRevision = -1;
+        graphCache.Clear();
+        graphCacheChars=0;
     }
     public Task<string> Graph(string method, string path, string? name, bool direct, int offset, int limit, CancellationToken token, int? definitionIndex = null, int depth = 2, string? severity = null, string? code = null, int timeoutSeconds = 300, long? expectedRevision = null, bool includeVirtual = false)
         => metrics.Track("graph/" + method, () => GraphCore(method, path, name, direct, offset, limit, token, definitionIndex, depth, severity, code, timeoutSeconds, expectedRevision, includeVirtual));
@@ -232,7 +305,20 @@ public sealed class Workspace : IDisposable
                 }
                 if (expectedRevision.HasValue && expectedRevision.Value != current)
                     return JsonSerializer.Serialize(new { error = "Index changed; restart pagination.", revision = current });
-                var answer = await graph.Query(new { method, path, name, direct, definitionIndex, severity, code, includeVirtual, depth = Math.Clamp(depth, 1, method == "pp_dependencies" ? 64 : 5), offset = Math.Max(0, offset), limit = Math.Clamp(limit, 1, 100) }, timeout.Token);
+                var parameters=new { method, path, name, direct, definitionIndex, severity, code, includeVirtual, depth = Math.Clamp(depth, 1, method == "pp_dependencies" ? 64 : 5), offset = Math.Max(0, offset), limit = Math.Clamp(limit, 1, 100) };
+                // Pure, deterministic queries only. Diagnostics and indexes
+                // with hit counters are not cached at the host layer.
+                string? cacheKey=method is "context" or "proc" or "subtypes" or "overrides" or "var_context" or "var_list" or
+                    "pp_info" or "pp_search" or "pp_macro" or "pp_uses" or "pp_includes" or "pp_dependencies" or "pp_membership" or
+                    "runtime_procs" or "procedure_inventory" or "resource_types"
+                    ? JsonSerializer.Serialize(parameters):null;
+                if(cacheKey is not null&&graphCache.TryGetValue(cacheKey,out var cached)&&current==CurrentRevision)
+                {
+                    graphCacheHits++;
+                    return cached;
+                }
+                if(cacheKey is not null)graphCacheMisses++;
+                var answer = await graph.Query(parameters, timeout.Token);
                 if (current != Interlocked.Read(ref revision)) continue;
                 if (answer.TryGetProperty("error", out var error))
                     return JsonSerializer.Serialize(new { error = error.GetString(), revision = current });
@@ -240,14 +326,25 @@ public sealed class Workspace : IDisposable
                 {
                     var data = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(answer.GetProperty("result").GetRawText())!;
                     data["revision"] = JsonSerializer.SerializeToElement(current);
-                    return JsonSerializer.Serialize(data);
+                    return CacheGraphResult(cacheKey,JsonSerializer.Serialize(data));
                 }
-                return answer.GetProperty("result").GetRawText();
+                return CacheGraphResult(cacheKey,answer.GetProperty("result").GetRawText());
             }
             throw new InvalidOperationException("Workspace changed during graph analysis; retry after edits settle.");
         }
         catch { DropGraph(); throw; }
         finally { gate.Release(); }
+    }
+    private string CacheGraphResult(string? key,string result)
+    {
+        if(key is null||key.Length+result.Length>CacheBudget/2)return result;
+        var size=key.Length+result.Length;
+        if(graphCache.Count>=CacheEntries||graphCacheChars+size>CacheBudget)
+        {
+            graphCache.Clear();graphCacheChars=0;
+        }
+        if(graphCache.TryAdd(key,result))graphCacheChars+=size;
+        return result;
     }
     public string Dme()
     {

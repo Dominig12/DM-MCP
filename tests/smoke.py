@@ -396,6 +396,40 @@ try:
     inherited=call(356,"dm_profile_coverage",dict(file="coverage_special.json",scope="/datum/dm_mcp_dispatch_base/child",descendants=True))
     assert inherited["analysis"]["summary"]["observed"]==0 and inherited["analysis"]["summary"]["notObserved"]==1,inherited
     assert request(353,"tools/call",dict(name="dm_profile_coverage",arguments=dict(file="profile.json",expectedSha256="bad"))).get("isError")
+    # Repeated pure semantic queries reuse the per-revision graph response.
+    baseline=call(360,"dm_get_file_dependencies",dict(file="nested.dm",direction="incoming"))
+    initial=call(361,"dm_index_status",{})
+    repeated=call(362,"dm_get_file_dependencies",dict(file="nested.dm",direction="incoming",expectedRevision=baseline["revision"]))
+    hit=call(363,"dm_index_status",{})
+    assert repeated==baseline and hit["graphCacheHits"]==initial["graphCacheHits"]+1,hit
+    # Change a nested include after retaining the old graph; inspect before rebuilding.
+    base_revision=hit["graphRevision"]
+    (root/"nested.dm").write_text((root/"nested.dm").read_text(encoding="utf-8")+"\n// changed for impact\n",encoding="utf-8")
+    for i in range(50):
+        journal=call(364,"dm_get_index_changes",dict(after=base_revision))
+        if any(v["file"]=="nested.dm" for v in journal["events"]):break
+        time.sleep(.1)
+    assert any(v["file"]=="nested.dm" for v in journal["events"]),journal
+    impact=call(365,"dm_get_index_change_impact",dict(expectedBaseRevision=base_revision))
+    assert impact["historicalSnapshot"] and impact["fullReparseRequired"],impact
+    assert impact["analysis"]["includeDependents"]>=2,impact
+    assert any(Path(v["file"]).name=="probe.dme" for v in impact["analysis"]["affected"]["items"]),impact
+    assert call(366,"dm_index_status",{})["graphStarts"]==hit["graphStarts"]
+    (root/"macros.dm").write_text((root/"macros.dm").read_text(encoding="utf-8")+"\n// macro file changed\n",encoding="utf-8")
+    for i in range(50):
+        macro_journal=call(370,"dm_get_index_changes",dict(after=base_revision))
+        if any(v["file"]=="macros.dm" for v in macro_journal["events"]):break
+        time.sleep(.1)
+    assert any(v["file"]=="macros.dm" for v in macro_journal["events"]),macro_journal
+    macro_impact=call(371,"dm_get_index_change_impact",dict(expectedBaseRevision=base_revision))
+    assert macro_impact["analysis"]["macroUseSites"]>=2,macro_impact
+    assert any(Path(v["file"]).name=="nested.dm" and v["macroUseSites"]>=2 for v in macro_impact["analysis"]["affected"]["items"]),macro_impact
+    assert "error" in call(372,"dm_get_index_change_impact",dict(expectedBaseRevision=base_revision,expectedThrough=impact["through"]))
+    rebuilt=call(367,"dm_get_file_dependencies",dict(file="nested.dm",direction="incoming"))
+    assert rebuilt["revision"]>base_revision,rebuilt
+    assert "error" in call(368,"dm_get_index_change_impact",dict(expectedBaseRevision=base_revision))
+    after_rebuild=call(369,"dm_index_status",{})
+    assert after_rebuild["graphStarts"]==hit["graphStarts"]+1,after_rebuild
     check = call(7, "dm_check_errors", dict(parseOnly=True))
     assert check["exitCode"] == 0 and "Found " in check["stdout"], check
     assert "unknown argument" not in check["stderr"], check

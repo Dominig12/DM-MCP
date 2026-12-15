@@ -133,6 +133,52 @@ impl PreprocessorIndex {
                 let included:BTreeSet<_>=self.includes.iter().flat_map(|i|[i.from_key.as_str(),i.target_key.as_str()]).collect();
                 json!({"files":files.iter().map(|f|json!({"file":f,"observedInIncludes":included.contains(path_key(Path::new(f)).as_str())})).collect::<Vec<_>>()})
             }
+            "pp_edit_impact"=>{
+                let paths:Vec<String>=serde_json::from_str(name).map_err(|e|e.to_string())?;
+                if paths.len()>100{return Err("At most 100 changed paths".into());}
+                let roots:BTreeSet<String>=paths.iter().map(|p|path_key(Path::new(p))).collect();
+                let mut adjacency=BTreeMap::<&str,BTreeSet<&str>>::new();
+                for i in &self.includes{adjacency.entry(&i.target_key).or_default().insert(&i.from_key);}
+                let mut seen:BTreeSet<String>=roots.clone();
+                let mut queue:VecDeque<(String,usize)>=roots.iter().map(|p|(p.clone(),0)).collect();
+                let mut dependents=BTreeMap::<String,usize>::new();
+                let mut edges=0usize;let mut capped=false;
+                'walk: while let Some((from,d))=queue.pop_front(){
+                    if let Some(next)=adjacency.get(from.as_str()){
+                        for &to in next{
+                            if edges>=100_000||seen.len()>=50_000{capped=true;break 'walk;}
+                            edges+=1;
+                            if seen.insert(to.to_owned()){
+                                dependents.insert(to.to_owned(),d+1);
+                                queue.push_back((to.to_owned(),d+1));
+                            }
+                        }
+                    }
+                }
+                // Cache file-id normalization. Macro uses are associated with
+                // their actual historical definition, not merely their name.
+                let mut file_keys=BTreeMap::new();
+                let mut macro_files=BTreeMap::<String,usize>::new();
+                let mut macro_names=BTreeSet::new();
+                let mut use_sites=0usize;
+                for (name,uses) in &self.uses{
+                    for u in uses{
+                        if u.definition.file==dm::FileId::UNKNOWN||u.location.file==dm::FileId::UNKNOWN{continue;}
+                        let def=file_keys.entry(u.definition.file).or_insert_with(||path_key(&ctx.file_path(u.definition.file)));
+                        if !roots.contains(def.as_str()){continue;}
+                        let file=file_keys.entry(u.location.file).or_insert_with(||path_key(&ctx.file_path(u.location.file)));
+                        *macro_files.entry(file.clone()).or_default()+=1;
+                        macro_names.insert(name.as_str());use_sites+=1;
+                    }
+                }
+                let affected:BTreeSet<_>=dependents.keys().chain(macro_files.keys()).cloned().collect();
+                json!({"includeDependents":dependents.len(),"macroUseFiles":macro_files.len(),
+                    "macroNames":macro_names.len(),"macroUseSites":use_sites,"examinedEdges":edges,"scanTruncated":capped,
+                    "affected":bounded_page(affected.iter(),affected.len(),offset,limit,|file|json!({
+                        "file":file,"includeDistance":dependents.get(file),"macroUseSites":macro_files.get(file).copied().unwrap_or(0),
+                        "changedFile":roots.contains(file)
+                    }))})
+            }
             "pp_dependencies"=>{
                 if file.is_empty(){return Err("File required".into());}
                 if !matches!(name,"outgoing"|"incoming"){return Err("Direction must be outgoing or incoming".into());}
