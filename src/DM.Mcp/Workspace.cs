@@ -9,6 +9,7 @@ public sealed class Workspace : IDisposable
     internal long CurrentRevision => Interlocked.Read(ref revision);
     private readonly OperationMetrics metrics = new();
     internal SourceSnapshots Snapshots { get; }
+    internal ReferenceShardStore ShardStore { get; }
     internal RuntimeManager Runtime { get; }
     internal DebugManager Debugger { get; }
     private readonly object revisionLock = new();
@@ -49,6 +50,7 @@ public sealed class Workspace : IDisposable
     public Workspace()
     {
         Snapshots = new SourceSnapshots(this);
+        ShardStore = new ReferenceShardStore(this);
         Runtime = new RuntimeManager(this);
         Debugger = new DebugManager(this);
         watcher = new FileSystemWatcher(Root) {
@@ -341,7 +343,7 @@ public sealed class Workspace : IDisposable
         catch { DropGraph(); throw; }
         finally { gate.Release(); }
     }
-    internal async Task<JsonElement> ExportSnapshotDependencies(string executable,long expectedRevision,CancellationToken token,bool environment=false)
+    internal async Task<JsonElement> ExportSnapshotDependencies(string executable,long expectedRevision,CancellationToken token,bool environment=false,string[]? shardFiles=null)
     {
         using var timeout=CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(300));
@@ -358,7 +360,63 @@ public sealed class Workspace : IDisposable
             var result=response.GetProperty("result");
             if(result.GetProperty("partial").GetBoolean()||CurrentRevision!=expectedRevision)
                 throw new InvalidOperationException("Cannot save baseline from partial or changed parse.");
-            return result.Clone();
+            if(shardFiles is null)return result.Clone();
+            // Export from the SAME fresh worker as the dependency observation,
+            // inside the hash bracket. No second parse or resident graph.
+            var shards=new List<object>();long totalBytes=0;
+            foreach(var file in shardFiles)
+            {
+                var uses=new List<JsonElement>();var counts=new List<JsonElement>();
+                int offset=0,countsOffset=0,usesTotal=-1,countsTotal=-1,pages=0;
+                JsonElement header=default;
+                while(true)
+                {
+                    if(++pages>256)throw new InvalidOperationException("Shard export page limit exceeded.");
+                    var pageResponse=await fresh.Query(new {method="native_reference_shard",path=file,
+                        name=JsonSerializer.Serialize(new {countsOffset}),offset,limit=100},timeout.Token);
+                    if(pageResponse.TryGetProperty("error",out var pageError))throw new InvalidOperationException(pageError.GetString());
+                    var page=pageResponse.GetProperty("result");
+                    if(page.GetProperty("status").GetString()!="exported"||page.GetProperty("partial").GetBoolean()||
+                        page.GetProperty("accessScanTruncated").GetBoolean()||page.GetProperty("formatVersion").GetInt32()!=1)
+                        throw new InvalidOperationException("Cannot capture an oversized, partial or access-truncated shard: "+file);
+                    if(pages==1)header=page.Clone();
+                    var up=page.GetProperty("uses");var cp=page.GetProperty("candidateCounts");
+                    if(pages==1){usesTotal=up.GetProperty("total").GetInt32();countsTotal=cp.GetProperty("total").GetInt32();}
+                    if(up.GetProperty("total").GetInt32()!=usesTotal||cp.GetProperty("total").GetInt32()!=countsTotal||
+                        up.GetProperty("offset").GetInt32()!=offset||cp.GetProperty("offset").GetInt32()!=countsOffset||
+                        usesTotal<0||usesTotal>8192||countsTotal<0||countsTotal>16384||
+                        up.GetProperty("oversizedItem").GetBoolean()||cp.GetProperty("oversizedItem").GetBoolean())
+                        throw new InvalidOperationException("Shard page changed or exceeded bounds.");
+                    foreach(var row in up.GetProperty("items").EnumerateArray())
+                    {
+                        totalBytes+=System.Text.Encoding.UTF8.GetByteCount(row.GetRawText());
+                        if(totalBytes>12*1024*1024)throw new InvalidOperationException("Shard payload exceeds 12 MiB.");
+                        uses.Add(row.Clone());
+                    }
+                    foreach(var row in cp.GetProperty("items").EnumerateArray())
+                    {
+                        totalBytes+=System.Text.Encoding.UTF8.GetByteCount(row.GetRawText());
+                        if(totalBytes>12*1024*1024)throw new InvalidOperationException("Shard payload exceeds 12 MiB.");
+                        counts.Add(row.Clone());
+                    }
+                    if(uses.Count>usesTotal||counts.Count>countsTotal)throw new InvalidOperationException("Shard row count overflow.");
+                    if(uses.Count==usesTotal&&counts.Count==countsTotal)break;
+                    var nextUses=up.GetProperty("nextOffset");var nextCounts=cp.GetProperty("nextOffset");
+                    if((uses.Count<usesTotal&&(nextUses.ValueKind!=JsonValueKind.Number||nextUses.GetInt32()!=uses.Count||uses.Count<=offset))||
+                        (counts.Count<countsTotal&&(nextCounts.ValueKind!=JsonValueKind.Number||nextCounts.GetInt32()!=counts.Count||counts.Count<=countsOffset)))
+                        throw new InvalidOperationException("Shard pagination did not advance.");
+                    offset=uses.Count;countsOffset=counts.Count;
+                }
+                shards.Add(new {file=Path.GetRelativePath(Root,file).Replace('\\','/'),
+                    formatVersion=1,symbolIdVersion=header.GetProperty("symbolIdVersion").GetInt32(),
+                    sourceFile=header.GetProperty("sourceFile").GetString(),
+                    candidateCount=header.GetProperty("candidateCount").GetInt32(),
+                    symbolCount=header.GetProperty("symbolCount").GetInt32(),uses,counts});
+            }
+            if(CurrentRevision!=expectedRevision)throw new InvalidOperationException("Workspace changed during shard capture.");
+            var combined=JsonSerializer.Deserialize<Dictionary<string,JsonElement>>(result.GetRawText())!;
+            combined["capturedShards"]=JsonSerializer.SerializeToElement(shards);
+            return JsonSerializer.SerializeToElement(combined);
         }
         finally{gate.Release();}
     }

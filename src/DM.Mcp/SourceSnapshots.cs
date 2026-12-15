@@ -184,7 +184,7 @@ internal sealed class SourceSnapshots(Workspace workspace)
     }
     // A conservative, read-only environment observation. Fresh parse
     // between two byte-hash scans; never authorizes semantic cache reuse.
-    internal async Task<string> SemanticFingerprint(string? expectedFingerprint,int offset,int limit,CancellationToken token)
+    internal async Task<string> SemanticFingerprint(string? expectedFingerprint,int offset,int limit,CancellationToken token,string[]? shardFiles=null)
     {
         await control.WaitAsync(token);
         try
@@ -195,7 +195,7 @@ internal sealed class SourceSnapshots(Workspace workspace)
             var dme=Relative(workspace.Dme());
             var analyzerHash=await HashFile(analyzer,token);
             var before=await ScanFiles(token);
-            var graph=await workspace.ExportSnapshotDependencies(analyzer,revision,token,environment:true);
+            var graph=await workspace.ExportSnapshotDependencies(analyzer,revision,token,environment:true,shardFiles:shardFiles);
             var after=await ScanFiles(token);
             var sourceFingerprint=Fingerprint(after.files);
             if(Fingerprint(before.files)!=sourceFingerprint||before.skippedLinks!=after.skippedLinks||
@@ -229,12 +229,13 @@ internal sealed class SourceSnapshots(Workspace workspace)
             var macros=ReadEdges(graph,"macroUses",ref externalEdges);
             var unresolved=graph.GetProperty("unresolvedObservedFiles").GetInt32();
             var unknownMacros=graph.GetProperty("unknownMacroLocations").GetInt32();
+            var directoryEntries=graph.GetProperty("observedDirectoryEntries").GetInt32();
             // The whole workspace manifest deliberately includes inactive
             // candidate files and configuration. Do not equate equal file
             // hashes or observed edges with a verified semantic snapshot.
             var dependencyFingerprint=Hash(JsonSerializer.SerializeToUtf8Bytes(new {
                 includes=graph.GetProperty("includes"),macroUses=graph.GetProperty("macroUses"),
-                unknownMacros,observedFiles=graph.GetProperty("observedFiles"),unresolved}));
+                unknownMacros,observedFiles=graph.GetProperty("observedFiles"),unresolved,directoryEntries}));
             var fingerprint=Hash(JsonSerializer.SerializeToUtf8Bytes(new {
                 schema=1,root=Path.TrimEndingDirectorySeparator(workspace.Root),dme,analyzerHash,
                 platform=System.Runtime.InteropServices.RuntimeInformation.OSDescription,
@@ -249,6 +250,8 @@ internal sealed class SourceSnapshots(Workspace workspace)
                 untrackedObservedFiles=untracked,unresolvedObservedFiles=unresolved,externalEdges,unknownMacroLocations=unknownMacros,
                 includeEdges=includes.Length,macroEdges=macros.Length,after.skippedLinks,after.skippedVcs,
                 allObservedFilesHashed=external==0&&untracked==0&&unresolved==0,
+                observedDirectoryEntries=directoryEntries,
+                capturedShards=shardFiles is null?(JsonElement?)null:graph.GetProperty("capturedShards"),
                 semanticReuseAllowed=false,elapsedMs=Stopwatch.GetElapsedTime(started).TotalMilliseconds,
                 coverage="Fresh parse between two bounded workspace source/config SHA-256 scans. Observed file inventory and include/macro edges participate in the fingerprint. External/untracked files are not hashed; parser observations may omit other inputs. This is not a transactional snapshot or permission to reuse resolved semantic shards. Each page performs a fresh observation."});
         }

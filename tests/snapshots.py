@@ -4,11 +4,12 @@ exe=str(Path(sys.argv[1]).resolve())
 with tempfile.TemporaryDirectory() as temp:
     root=Path(temp)/"project";root.mkdir()
     storage=Path(temp)/"snapshots";storage.mkdir()
+    cache=Path(temp)/"reference-cache";cache.mkdir()
     (root/"probe.dme").write_text('#include "macros.dm"\n#include "other.dm"\n',encoding="utf-8")
     (root/"macros.dm").write_text('#define PROBE_VALUE 1\n#include "nested.dm"\n',encoding="utf-8")
-    (root/"nested.dm").write_text('/datum/probe\n    var/value = PROBE_VALUE\n',encoding="utf-8")
+    (root/"nested.dm").write_text('/datum/probe\n    var/value = PROBE_VALUE\n    proc/read()\n        return value\n',encoding="utf-8")
     (root/"other.dm").write_text('// removable source\n',encoding="utf-8")
-    env=dict(os.environ,DM_MCP_ROOT=str(root),DM_MCP_SNAPSHOT_DIR=str(storage),DM_MCP_TOOL_GROUPS="dependencies")
+    env=dict(os.environ,DM_MCP_ROOT=str(root),DM_MCP_SNAPSHOT_DIR=str(storage),DM_MCP_REFERENCE_CACHE_DIR=str(cache),DM_MCP_TOOL_GROUPS="dependencies")
     for key in ("DM_MCP_CONFIG","DM_MCP_DME","DM_MCP_TREE"):env.pop(key,None)
     class Host:
         def __enter__(self):
@@ -50,6 +51,12 @@ with tempfile.TemporaryDirectory() as temp:
         assert any(v["file"]=="macros.dm" and v["status"]=="hashed" and len(v["sha256"])==64 for v in fingerprint["observedFiles"]["items"]),fingerprint
         page=h.call("dm_get_semantic_fingerprint",expectedFingerprint=fingerprint["fingerprint"],offset=1,limit=1)
         assert page["fingerprint"]==fingerprint["fingerprint"] and page["observedFiles"]["items"]==fingerprint["observedFiles"]["items"][1:2],page
+        assert not h.call("dm_reference_cache_info")["exists"]
+        bundle=h.call("dm_reference_cache_capture",files=["nested.dm"])["bundle"]
+        assert bundle["fingerprint"]==fingerprint["fingerprint"] and not bundle["semanticReuseAllowed"],bundle
+        assert bundle["shards"][0]["file"]=="nested.dm" and bundle["shards"][0]["uses"]>=1,bundle
+        assert h.call("dm_reference_cache_info")["bundle"]["id"]==bundle["id"]
+        h.deny("dm_reference_cache_capture",files=["nested.dm"])
         saved=h.call("dm_snapshot_capture")["snapshot"]
         assert saved["files"]==4 and saved["includeEdges"]>=3 and saved["macroEdges"]>=1,saved
         h.deny("dm_snapshot_capture")
@@ -62,6 +69,7 @@ with tempfile.TemporaryDirectory() as temp:
     (root/"added.dm").write_text("// new source\n",encoding="utf-8")
     with Host() as h:
         assert h.call("dm_snapshot_info")["snapshot"]["id"]==saved["id"]
+        assert h.call("dm_reference_cache_info")["bundle"]["id"]==bundle["id"]
         diff=h.call("dm_snapshot_compare",expectedSnapshot=saved["id"])
         assert diff["summary"]["modified"]==1 and diff["summary"]["removed"]==1 and diff["summary"]["added"]==1,diff
         rows={v["file"].lower():v for v in diff["files"]["items"]}
@@ -78,4 +86,11 @@ with tempfile.TemporaryDirectory() as temp:
         assert new["id"]!=saved["id"],new
         h.deny("dm_snapshot_compare",expectedSnapshot=saved["id"])
         assert h.call("dm_snapshot_compare")["files"]["total"]==0
+        replacement=h.call("dm_reference_cache_capture",files=["nested.dm"],expectedBundleId=bundle["id"])["bundle"]
+        assert replacement["fingerprint"]!=bundle["fingerprint"] and replacement["id"]!=bundle["id"],replacement
+        stored=next(cache.glob("dm-mcp-references-*.json"))
+        tampered=json.loads(stored.read_text(encoding="utf-8"))
+        tampered["payload"]["fingerprint"]="corrupt"
+        stored.write_text(json.dumps(tampered),encoding="utf-8")
+        h.deny("dm_reference_cache_info")
     print("Persistent snapshot cross-process content and dependency checks passed",flush=True)

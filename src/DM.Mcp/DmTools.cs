@@ -253,6 +253,14 @@ public sealed class DmTools(Workspace workspace)
             JsonSerializer.Serialize(new {line,column,referenceFiles=files,projectFileOffset,projectFileLimit,expectedSymbolId,projectRoot=projectFileOffset.HasValue?workspace.Root:null}),false,offset,limit,cancellationToken,expectedRevision:expectedRevision);
     }
 
+    [McpServerTool(Name = "dm_reference_cache_info"), Description("Inspect a stored reference shard bundle and verify its payload checksum. Requires explicit external DM_MCP_REFERENCE_CACHE_DIR. Does not parse source or restore the index.")]
+    public Task<string> ReferenceCacheInfo(CancellationToken cancellationToken=default)
+        =>workspace.ShardStore.Info(cancellationToken);
+
+    [McpServerTool(Name = "dm_reference_cache_capture"), Description("Explicitly capture up to eight active DM files from the same fresh semantic parse used for a source/dependency fingerprint, and atomically save a bounded bundle. Supply expectedBundleId to replace an existing bundle. Requires external DM_MCP_REFERENCE_CACHE_DIR. Never restores semantic data.")]
+    public Task<string> ReferenceCacheCapture(string[] files,string? expectedBundleId=null,CancellationToken cancellationToken=default)
+        =>workspace.ShardStore.Capture(files,expectedBundleId,cancellationToken);
+
     [McpServerTool(Name = "dm_export_reference_shard"), Description("Export a versioned read-only semantic reference shard for one active DM file, with independent use and candidate-count pages. Pass the original expectedRevision for subsequent pages. Oversized files return explicit status; no disk writes or cache import. Native backend only.")]
     public Task<string> ExportReferenceShard(string file,int offset=0,int countsOffset=0,int limit=30,long? expectedRevision=null,CancellationToken cancellationToken=default)
     {

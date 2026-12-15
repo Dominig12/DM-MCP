@@ -56,6 +56,8 @@ If several .dme files exist, configure SpacemanDMM.toml's environment option for
 | dm_list_project_files | bounded project file inventory and optional active include membership |
 | dm_get_index_changes | bounded revision-based filesystem event journal |
 | dm_get_semantic_fingerprint | fresh analyzer/source/dependency fingerprints and observed input coverage |
+| dm_reference_cache_info | verify saved reference bundle checksum and inspect metadata |
+| dm_reference_cache_capture | explicitly persist bounded reference shards from a fresh observed environment |
 | dm_snapshot_info | inspect saved source baseline |
 | dm_snapshot_capture | save SHA-256 source and active dependency baseline |
 | dm_snapshot_compare | compare source content to saved baseline offline |
@@ -263,6 +265,10 @@ Variable/local/parameter and absolute type-expression reference queries now reso
 ## Reference shard export format
 
 dm_export_reference_shard exposes a read-only version 1 representation of a bounded live file shard (native navigation only). It uses the same canonical active-file validation, LRU and negative entries as reference queries. The format identifies the source file, SymbolId version, annotation diagnostics, access truncation, candidate and symbol totals, and selector bits field=1, lexical=2, type=4. Each use has symbolId, start/endInclusive (one-based lexer coordinates), selectorMask, resolution and access. Candidate counts contain name, selectorMask, examined and unresolved counts. Uses are ordered by symbol ID and the existing deterministic per-symbol source candidate ordering; counts by name and selector. Advance offset and countsOffset independently using the respective nextOffset; pass the original expectedRevision on every later page. To skip a completed stream, set its offset to its total. Each stream has a 40,000-byte row budget; oversizedItem signals a blocked row. An oversized file returns status=oversized with no partial rows, not an empty valid shard. This API exports data, not a persisted cache: it does not write files, attest a source fingerprint or authorize restoration, and does not include procedures/macros or all dynamic references. semanticReuseAllowed remains false.
+
+## Persistent reference bundles
+
+Set DM_MCP_REFERENCE_CACHE_DIR to an existing non-linked directory outside the workspace. dm_reference_cache_capture selects one to eight active .dm files; it exports full bounded shards from the same fresh native worker that exports the semantic environment, between the existing two workspace hash scans. Partial, oversized or access-truncated shards and linked capture inputs are rejected. At most 256 pages per file, 12 MiB combined row payload and 16 MiB final bundle. One bundle per workspace/DME, with SHA-256 over its JSON payload, exclusive replacement lock and staged atomic file replacement; exact expectedBundleId is required to replace it. dm_reference_cache_info validates the checksum and workspace identity and returns metadata without starting a worker. The limit is per bundle, not a global directory quota; no automatic deletion of other workspace bundles. The stored fingerprint is an observation, not a guarantee of all external inputs. No cache restoration, automatic writes, or semantic reuse is enabled. Corruption is rejected rather than silently overwritten. Observed directories are counted separately from source files in environment fingerprints.
 
 ## Native semantic graph
 

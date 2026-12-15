@@ -307,12 +307,14 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse
         // or external configuration are represented by this inventory.
         let mut files=std::collections::BTreeSet::new();
         let mut missing=0usize;
+        let mut directories=0usize;
         let mut bytes=0usize;
         let mut overflow=false;
         ctx.files().for_each(|path|{
             if overflow{return;}
             match path.canonicalize(){
                 Ok(p)=>{
+                    if p.is_dir(){directories+=1;return;}
                     let key=preprocessor_index::path_key(&p);
                     if !files.contains(&key){
                         bytes=bytes.saturating_add(key.len());
@@ -327,6 +329,7 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse
         let mut result=pp.query(ctx,&json!({"method":"pp_snapshot_edges"}),0,100)?;
         result["observedFiles"]=json!(files);
         result["unresolvedObservedFiles"]=json!(missing);
+        result["observedDirectoryEntries"]=json!(directories);
         result["parseErrors"]=json!(errors);
         result["partial"]=json!(errors>0);
         if result.to_string().len()>12*1024*1024{return Err("Semantic environment export capacity exceeded".into());}
