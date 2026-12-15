@@ -3,8 +3,10 @@ from pathlib import Path
 exe=str(Path(sys.argv[1]).resolve())
 with tempfile.TemporaryDirectory() as temp:
     root=Path(temp)
-    (root/"probe.dme").write_text('#include "probe.dm"\n',encoding="utf-8")
-    (root/"probe.dm").write_text('#define PROBE_MACRO 42\n/datum/probe\n    var/probe_value = PROBE_MACRO\n    proc/probe_run()\n        return probe_value\n/datum/probe/child_a\n    var/child_a_value = 1\n/datum/probe/child_b\n    var/child_b_value = 2\n/datum/probe/child_a/probe_run()\n    return ..()\n/datum/probe/proc/invoke_probe()\n    return src.probe_run()\n#undef PROBE_MACRO\n#define PROBE_MACRO 99\n/datum/probe/child_b/child_b_value = PROBE_MACRO\n',encoding="utf-8")
+    (root/"probe.dme").write_text('#include "probe.dm"\n#include "other.dm"\n',encoding="utf-8")
+    (root/"probe.dm").write_text('#define PROBE_MACRO 42\n/datum/probe\n    var/probe_value = PROBE_MACRO\n    proc/probe_run()\n        return probe_value\n/datum/probe/child_a\n    var/child_a_value = 1\n/datum/probe/child_b\n    var/child_b_value = 2\n/datum/probe/child_a/probe_run()\n    return ..()\n/datum/probe/proc/invoke_probe()\n    return src.probe_run()\n#undef PROBE_MACRO\n#define PROBE_MACRO 99\n/datum/probe/child_b/child_b_value = PROBE_MACRO\n/datum/probe/proc/scope_probe(amount)\n    var/local_value = amount\n    local_value += amount\n    return local_value\n/datum/probe/proc/other_scope(amount)\n    var/local_value = amount\n    return local_value\n/datum/probe/proc/type_probe()\n    return /datum/probe\n',encoding="utf-8")
+    (root/"other.dm").write_text('/datum/probe/child_b/proc/other_read()\n    return src.probe_value\n/datum/unrelated\n    var/probe_value = 7\n    proc/read()\n        return probe_value\n/proc/other_type_probe()\n    return /datum/probe\n/datum/probe/child_b/probe_value = 10\n/datum/probe/proc/shadow_field()\n    var/probe_value = 3\n    return probe_value\n',encoding="utf-8")
+    (root/"inactive.dm").write_text('// deliberately not included\n',encoding="utf-8")
     env=dict(os.environ,DM_MCP_ROOT=str(root),DM_MCP_TOOL_GROUPS="all")
     for key in ("DM_MCP_CONFIG","DM_MCP_DME","DM_MCP_NAVIGATION_BACKEND","DM_MCP_SEMANTIC_RESIDENCY"):env.pop(key,None)
     p=subprocess.Popen([exe],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,encoding="utf-8",env=env)
@@ -87,8 +89,26 @@ with tempfile.TemporaryDirectory() as temp:
         parent_col=source[parent_line-1].index("..")+1
         parent_target=call("dm_find_implementations",file="probe.dm",line=parent_line,column=parent_col)
         assert parent_target["status"]=="explicit_parent" and parent_target["total"]==1,parent_target
-        unsupported=call("dm_find_references",file="probe.dm",line=5,column=17)
-        assert unsupported["status"]=="unsupported_symbol_kind" and not unsupported["complete"],unsupported
+        field=call("dm_find_references",file="probe.dm",line=5,column=17)
+        assert field["status"]=="scoped_symbol_uses" and field["total"]==1 and not field["complete"],field
+        cross=call("dm_find_references",file="probe.dm",line=5,column=17,referenceFiles=["other.dm"])
+        assert cross["total"]==2 and cross["scannedFiles"]==2,cross
+        skipped=call("dm_find_references",file="probe.dm",line=5,column=17,referenceFiles=["other.dm","inactive.dm"])
+        assert skipped["total"]==2 and len(skipped["skippedFiles"])==1 and not skipped["complete"],skipped
+        assert any(Path(v["location"]["file"]).name=="other.dm" and v["location"]["line"]==2 for v in cross["items"]),cross
+        assert not any(Path(v["location"]["file"]).name=="other.dm" and v["location"]["line"]==6 for v in cross["items"]),cross
+        def at(needle,token,**kwargs):
+            number=next(i for i,v in enumerate(source,1) if needle in v)
+            col=source[number-1].index(token)+2
+            return call("dm_find_references",file="probe.dm",line=number,column=col,**kwargs)
+        local=at("local_value += amount","local_value")
+        assert local["symbol"]["kind"]=="local" and local["total"]==2,local
+        parameter=at("local_value += amount","amount")
+        assert parameter["symbol"]["kind"]=="parameter" and parameter["total"]==2,parameter
+        types=at("return /datum/probe","/datum/probe",referenceFiles=["other.dm"],limit=1)
+        assert types["symbol"]["kind"]=="type" and types["total"]>=2 and types["nextOffset"]==1,types
+        second=at("return /datum/probe","/datum/probe",referenceFiles=["other.dm"],offset=1,limit=1,expectedRevision=types["revision"])
+        assert second["items"][0]["location"]!=types["items"][0]["location"],second
         native_status=call("dm_index_status")
         assert native_status["graphStarts"]==1 and native_status["workerStarts"]==0,native_status
         # Remaining LSP-only rename preview exercises residency switching.

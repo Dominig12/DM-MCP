@@ -192,11 +192,20 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> PrepareRename(string file, int line, int column, string newName, int offset = 0, int limit = 30, long? expectedRevision = null, CancellationToken cancellationToken = default)
         => workspace.PrepareRename(file, line, column, newName, offset, limit, expectedRevision, cancellationToken);
 
-    [McpServerTool(Name = "dm_find_references"), Description("Native: find call sites for selected procedure or uses of exact macro definition; other symbol kinds explicitly unsupported. Virtual candidates separate; not complete references. One-based DM lexer coordinates. LSP comparison mode uses UTF-16.")]
-    public Task<string> References(string file, int line, int column, int offset = 0, int limit = 30, long? expectedRevision=null, CancellationToken cancellationToken = default)
-        => workspace.Options.NavigationBackend=="native"
-            ? NativePosition("native_references",file,line,column,offset,limit,cancellationToken,expectedRevision)
-            : Position("textDocument/references", file, line, column, offset, limit, cancellationToken);
+    [McpServerTool(Name = "dm_find_references"), Description("Native: procedure call sites, historical macro uses, or resolved variable/local/parameter/absolute type uses in selected active files. referenceFiles adds up to 15 files for fields/types only. All results are partial; read/write not classified. One-based DM lexer coordinates; LSP uses UTF-16.")]
+    public Task<string> References(string file, int line, int column, int offset = 0, int limit = 30, long? expectedRevision=null, string[]? referenceFiles=null, CancellationToken cancellationToken = default)
+    {
+        if(workspace.Options.NavigationBackend!="native")
+        {
+            if(referenceFiles is {Length:>0})throw new ArgumentException("Explicit reference files require native navigation.");
+            return Position("textDocument/references",file,line,column,offset,limit,cancellationToken);
+        }
+        if(line<1||column<1||column>ushort.MaxValue)throw new ArgumentException("Expected one-based DM source coordinates.");
+        if(referenceFiles is {Length:>15})throw new ArgumentException("At most 15 additional reference files.");
+        var files=(referenceFiles??[]).Select(p=>workspace.FileInRoot(p,".dm")).Distinct().ToArray();
+        return workspace.Graph("native_references",workspace.FileInRoot(file,".dm"),
+            JsonSerializer.Serialize(new {line,column,referenceFiles=files}),false,offset,limit,cancellationToken,expectedRevision:expectedRevision);
+    }
 
     [McpServerTool(Name = "dm_hover"), Description("Get structured symbol type, signature and bounded documentation at one-based DM lexer coordinates (UTF-16 in LSP comparison mode).")]
     public Task<string> Hover(string file, int line, int column, CancellationToken cancellationToken = default)

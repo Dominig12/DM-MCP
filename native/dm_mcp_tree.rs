@@ -80,7 +80,15 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse
                 let kind=target["kind"].as_str().unwrap_or("");
                 let path=target["owner"].as_str().unwrap_or("/");
                 let name=target["name"].as_str().unwrap_or("");
-                if method=="native_references"&&kind=="proc"{
+                if method=="native_references"&&!matches!(kind,"var"|"type"|"local"|"parameter"){
+                    let options:Value=serde_json::from_str(q["name"].as_str().unwrap_or("{}")).map_err(|e|e.to_string())?;
+                    if options["referenceFiles"].as_array().is_some_and(|a|!a.is_empty()){
+                        return Err("Explicit referenceFiles are supported only for field and type uses".into());
+                    }
+                }
+                if method=="native_references"&&matches!(kind,"var"|"local"|"parameter"|"type"){
+                    answer=positions.variable_type_references(ctx,tree,history.ok_or("No preprocessor history")?,q,&target,offset,limit)?;
+                }else if method=="native_references"&&kind=="proc"{
                     let data=call_analysis::query(ctx,tree,&json!({"method":"callers","path":path,"name":name,
                         "definitionIndex":target["definitionIndex"],"includeVirtual":true,"direct":false}),offset,limit,reverse)?;
                     answer=data["calls"].clone();
@@ -121,10 +129,10 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse
                     answer["coverage"]=json!("Actual semantic inheritance descendants, not lexical path prefix.");
                 }else{
                     answer["status"]=json!("unsupported_symbol_kind");
-                    answer["coverage"]=json!("Native project-wide references currently support procedure call sites and macro uses; implementation lookup supports procedures and types. Other symbol kinds are not indexed.");
+                    answer["coverage"]=json!("Native project-wide references cover procedure calls and macro uses; variable/type uses are limited to explicit files. Implementation lookup supports procedures and types. Unsupported categories are not indexed.");
                 }
             }
-            answer["annotationDiagnostics"]=result["annotationDiagnostics"].clone();
+            if answer["annotationDiagnostics"].is_null(){answer["annotationDiagnostics"]=result["annotationDiagnostics"].clone();}
             result=answer;
         }
         result["backend"]=json!("native");
