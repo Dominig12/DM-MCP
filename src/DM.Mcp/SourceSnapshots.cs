@@ -79,6 +79,19 @@ internal sealed class SourceSnapshots(Workspace workspace)
         entries.Sort((a,b)=>StringComparer.Ordinal.Compare(a.file,b.file));
         return new(entries.ToArray(),total,links,vcs);
     }
+    internal async Task<(string fingerprint,int skippedLinks,long revision)> ObserveBuildSources(CancellationToken token)
+    {
+        await control.WaitAsync(token);
+        try
+        {
+            var revision=workspace.CurrentRevision;
+            var scan=await ScanFiles(token);
+            if(revision!=workspace.CurrentRevision)
+                throw new InvalidOperationException("Workspace changed during build source observation.");
+            return(Fingerprint(scan.files),scan.skippedLinks,revision);
+        }
+        finally{control.Release();}
+    }
     private async Task<Loaded?> Load(string path,string dme,CancellationToken token)
     {
         if(!File.Exists(path))return null;

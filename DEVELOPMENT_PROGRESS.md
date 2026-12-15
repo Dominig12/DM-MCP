@@ -31,3 +31,7 @@ The DM edit work passed the same six suites on both platforms. The regression fi
 ## Host validation workflow
 
 IMPLEMENTED (pending local/CI verification): dm_validate_changes combines bounded journal/history, project-wide diagnostic summary and optional permission-gated compilation. It rejects observed revision drift, queries historical impact before rebuilding the graph, and skips compilation after static errors. Runtime test adapters and a content-bound build artifact identity remain open. No benchmark or CI result is claimed for this stage.
+
+## Build artifact observation
+
+IMPLEMENTED (pending CI): opt-in direct compiler source/DMB hash observations and session-local build identity; status checks current contents. No claim of full input provenance or runtime-loaded artifact identity. Added real BYOND integration scenario and no-record check. Project-native pipeline artifact selection remains unsupported.

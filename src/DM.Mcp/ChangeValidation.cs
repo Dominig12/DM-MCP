@@ -10,7 +10,7 @@ internal static class ChangeValidation
     }
 
     internal static async Task<string> Run(Workspace workspace,string mode,long? afterRevision,long? expectedRevision,
-        bool compile,string profile,int limit,int timeoutSeconds,CancellationToken token)
+        bool compile,string profile,int limit,int timeoutSeconds,bool trackArtifact,CancellationToken token)
     {
         if(mode is not ("parse" or "check"))throw new ArgumentException("Expected parse or check diagnostic mode.");
         if(limit is <1 or >100)throw new ArgumentOutOfRangeException(nameof(limit),"Expected 1..100.");
@@ -73,14 +73,15 @@ internal static class ChangeValidation
             // Recheck the authorization just as for standalone compilation.
             if(Environment.GetEnvironmentVariable("DM_MCP_ALLOW_BUILD")!="1")
                 throw new InvalidOperationException("Compilation disabled.");
-            var output=Read(await workspace.RunForRevision(plan.executable,plan.arguments,timeoutSeconds,revision,ct));
+            var output=Read(await workspace.Builds.Compile(plan,timeoutSeconds,revision,trackArtifact,ct));
             if(output.TryGetProperty("error",out _))
             {
                 compileStatus="skipped_stale";
                 return Report("stale","workspace_changed_before_compile");
             }
             int exit=output.GetProperty("exitCode").GetInt32();
-            compilation=JsonSerializer.SerializeToElement(new {exitCode=exit,output,diagnostics=CompilerDiagnostics.Extract(output)});
+            compilation=JsonSerializer.SerializeToElement(new {exitCode=exit,output=output.GetProperty("result"),diagnostics=output.GetProperty("diagnostics"),
+                buildEvidence=output.GetProperty("buildEvidence")});
             compileStatus=exit==0?"passed":"failed";
             if(!Current())return Report("stale","workspace_changed_during_compile");
             if(exit!=0)return Report("failed","compilation_failed");

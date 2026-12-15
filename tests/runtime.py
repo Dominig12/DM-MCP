@@ -21,6 +21,7 @@ with tempfile.TemporaryDirectory() as temp:
     for key in ("DM_MCP_CONFIG","DM_MCP_DME","DM_MCP_ALLOW_TRUSTED_RUNTIME","DM_MCP_DREAMDAEMON"):
         env.pop(key,None)
     if not real: env["DM_MCP_DREAMDAEMON"]=sys.executable
+    else: env["DM_MCP_ALLOW_BUILD"]="1"
     p=subprocess.Popen([exe],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,encoding="utf-8",env=env)
     q=queue.Queue()
     def reader():
@@ -56,6 +57,25 @@ with tempfile.TemporaryDirectory() as temp:
     try:
         request("initialize",dict(protocolVersion="2025-03-26",capabilities={},clientInfo=dict(name="runtime-smoke",version="1")))
         p.stdin.write(json.dumps(dict(jsonrpc="2.0",method="notifications/initialized"))+"\n");p.stdin.flush()
+        assert call("dm_build_artifact_status")["status"]=="no_observed_build"
+        if real:
+            artifact.unlink()
+            compiled=call("dm_compile",profile="direct",trackArtifact=True,timeoutSeconds=60)
+            assert compiled["exitCode"]==0 and compiled["buildEvidence"]["status"]=="observed",compiled
+            build_id=compiled["buildEvidence"]["evidence"]["id"]
+            observed_build=call("dm_build_artifact_status",expectedBuildId=build_id)
+            assert observed_build["status"]=="observed_inputs_match" and observed_build["sourceMatches"] and observed_build["artifactMatches"],observed_build
+            assert not observed_build["complete"],observed_build
+            assert call("dm_build_artifact_status",expectedBuildId="wrong")["status"]=="build_id_mismatch"
+            source=root/"probe.dm";original=source.read_bytes()
+            source.write_bytes(original+b"\\n// changed after build\\n")
+            changed=call("dm_build_artifact_status",expectedBuildId=build_id)
+            if changed["status"]=="changed_during_inspection":
+                time.sleep(.3)
+                changed=call("dm_build_artifact_status",expectedBuildId=build_id)
+            assert changed["status"]=="observed_inputs_changed" and not changed["sourceMatches"] and changed["artifactMatches"],changed
+            source.write_bytes(original)
+            time.sleep(.3)
         info=call("dm_runtime_info",file="probe.dmb")
         assert info["enabled"] and info["plan"]["arguments"][-1]=="-safe",info
         assert info["plan"]["arguments"][2:4]==["-ip","127.0.0.1"],info

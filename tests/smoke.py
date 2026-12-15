@@ -45,6 +45,7 @@ try:
     assert {"dm_search_symbols", "dm_get_type", "dm_find_references", "dm_check_errors", "dm_compile"} <= names, names
     info = call(3, "dm_workspace_info", {})
     assert "probe.dme" in info["environments"], info
+    assert call(319,"dm_build_artifact_status",{})["status"]=="no_observed_build"
     runtime = call(320, "dm_runtime_info", {})
     assert not runtime["enabled"] and not runtime["trustedEnabled"], runtime
     assert call(321, "dm_runtime_status", {})["state"] == "idle"

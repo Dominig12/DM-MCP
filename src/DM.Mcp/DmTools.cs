@@ -471,16 +471,17 @@ public sealed class DmTools(Workspace workspace)
 
     [McpServerTool(Name = "dm_validate_changes"), Description("Validate the current DM revision with parser or DreamChecker diagnostics, optional revision-journal and historical dependency context, and optional authorized compilation. One overall timeout; bounded evidence. Does not launch DreamDaemon or run tests. Compilation requires DM_MCP_ALLOW_BUILD=1; observed revision changes invalidate the report.")]
     public Task<string> ValidateChanges(string mode="check",long? afterRevision=null,long? expectedRevision=null,
-        bool compile=false,string profile="auto",int limit=30,int timeoutSeconds=600,CancellationToken cancellationToken=default)
-        =>ChangeValidation.Run(workspace,mode,afterRevision,expectedRevision,compile,profile,limit,timeoutSeconds,cancellationToken);
+        bool compile=false,string profile="auto",int limit=30,int timeoutSeconds=600,bool trackArtifact=false,CancellationToken cancellationToken=default)
+        =>ChangeValidation.Run(workspace,mode,afterRevision,expectedRevision,compile,profile,limit,timeoutSeconds,trackArtifact,cancellationToken);
+
+    [McpServerTool(Name = "dm_build_artifact_status"), Description("Compare the latest explicitly tracked direct DreamMaker build's DMB bytes and selected workspace source hashes against current contents. Session-local evidence only, not a complete compiler input attestation.")]
+    public Task<string> BuildArtifactStatus(string? expectedBuildId=null,CancellationToken cancellationToken=default)
+        =>workspace.Builds.Inspect(expectedBuildId,cancellationToken);
 
     [McpServerTool(Name = "dm_compile"), Description("Compile via the project build pipeline or BYOND directly. Profiles: auto, direct, dm, low-memory, full, tgui, test-hermetic, test-full-map. Requires DM_MCP_ALLOW_BUILD=1; trusted projects only. Does not launch a game server.")]
-    public async Task<string> Compile(int timeoutSeconds = 600, string profile = "auto", CancellationToken cancellationToken = default)
+    public Task<string> Compile(int timeoutSeconds = 600, string profile = "auto", bool trackArtifact=false,CancellationToken cancellationToken = default)
     {
         if (Environment.GetEnvironmentVariable("DM_MCP_ALLOW_BUILD") != "1") throw new InvalidOperationException("Compilation disabled. Set DM_MCP_ALLOW_BUILD=1 explicitly.");
-        var plan = ProjectBuild.Plan(workspace, profile);
-        var output = await workspace.Run(plan.executable, plan.arguments, timeoutSeconds, cancellationToken);
-        using var result = JsonDocument.Parse(output);
-        return JsonSerializer.Serialize(new { plan.backend, plan.profile, result = result.RootElement, exitCode = result.RootElement.GetProperty("exitCode").GetInt32(), diagnostics = CompilerDiagnostics.Extract(result.RootElement) });
+        return workspace.Builds.Compile(ProjectBuild.Plan(workspace,profile),timeoutSeconds,null,trackArtifact,cancellationToken);
     }
 }
