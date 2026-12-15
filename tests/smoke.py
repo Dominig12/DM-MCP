@@ -227,6 +227,37 @@ try:
     call(263, "dm_refresh_index", {})
     stale_rename = call(264, "dm_prepare_rename", dict(file="probe.dm", line=rename_line, column=5, newName="dm_mcp_rename_collision", expectedRevision=rename["revision"]))
     assert "error" in stale_rename, stale_rename
+    # Resource analysis uses real DMM/TGM parser and generated PNG/DMI metadata.
+    import struct, zlib
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+    description = b'# BEGIN DMI\nversion = 4.0\n\twidth = 1\n\theight = 1\nstate = "idle"\n\tdirs = 4\n\tframes = 1\nstate = "run"\n\tdirs = 1\n\tframes = 2\n\tdelay = 1,2\n\tmovement = 1\nstate = "idle"\n\tdirs = 1\n\tframes = 1\n# END DMI\n'
+    png = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack(">IIBBBBB", 4, 2, 8, 6, 0, 0, 0))
+    png += chunk(b'tEXt', b'Description\0' + description)
+    png += chunk(b'IDAT', zlib.compress((b'\0' + b'\0'*16)*2)) + chunk(b'IEND', b'')
+    (root / "probe.dmi").write_bytes(png)
+    map_info = call(270, "dm_get_map_info", dict(file="probe.dmm"))
+    assert (map_info["width"], map_info["height"], map_info["levels"]) == (2, 2, 1), map_info
+    assert map_info["tileCount"] == 4 and map_info["placedObjects"] == 12, map_info
+    found = call(271, "dm_find_map_objects", dict(file="probe.dmm", path="/obj/dm_mcp_map_probe", descendants=True, limit=1))
+    assert found["matches"]["total"] == 4 and found["matches"]["nextOffset"] == 1, found
+    assert (found["matches"]["items"][0]["x"], found["matches"]["items"][0]["y"]) == (2, 2), found
+    exact = call(272, "dm_find_map_objects", dict(file="probe.dmm", path="/obj/dm_mcp_map_probe"))
+    assert exact["matches"]["total"] == 2, exact
+    tile = call(273, "dm_get_tile", dict(file="probe.dmm", x=2, y=2))
+    assert tile["objects"]["items"][0]["overrides"][0]["name"] == "name", tile
+    assert tile["objects"]["items"][0]["overrides"][0]["value"] == '"fixture"', tile
+    assert "error" in call(274, "dm_get_tile", dict(file="probe.dmm", x=3, y=2))
+    icon = call(275, "dm_get_icon_states", dict(file="probe.dmi"))
+    assert icon["stateCount"] == 3 and icon["duplicateStates"] == 1 and icon["layoutValid"], icon
+    run_state = call(276, "dm_get_icon_states", dict(file="probe.dmi", query="run"))["states"]["items"][0]
+    assert run_state["frames"] == 2 and run_state["delays"] == [1, 2] and run_state["movement"], run_state
+    tgm = call(277, "dm_get_map_info", dict(file="probe_tgm.dmm"))
+    assert tgm["tileCount"] == 4 and tgm["placedObjects"] == 12, tgm
+    (root / "invalid.dmm").write_text('"a" = (/turf,/area)\n(4000000,4000000,1) = {"\na\n"}\n', encoding="utf-8")
+    assert "error" in call(278, "dm_get_map_info", dict(file="invalid.dmm"))
+    (root / "invalid.dmi").write_bytes(b"not an icon")
+    assert "error" in call(279, "dm_get_icon_states", dict(file="invalid.dmi"))
     check = call(7, "dm_check_errors", dict(parseOnly=True))
     assert check["exitCode"] == 0 and "Found " in check["stdout"], check
     assert "unknown argument" not in check["stderr"], check

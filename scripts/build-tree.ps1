@@ -22,18 +22,43 @@ try {
     Copy-Item (Join-Path $PSScriptRoot '../native/preprocessor_index.rs') (Join-Path $examples 'preprocessor_index.rs')
     Copy-Item (Join-Path $PSScriptRoot '../native/diagnostics.rs') (Join-Path $examples 'diagnostics.rs')
     Copy-Item (Join-Path $PSScriptRoot '../native/constant_values.rs') (Join-Path $examples 'constant_values.rs')
+    $resourceExamples = Join-Path $checkout 'crates/dmm-tools-cli/examples'
+    New-Item -ItemType Directory -Force $resourceExamples | Out-Null
+    Copy-Item (Join-Path $PSScriptRoot '../native/dm_mcp_resources.rs') (Join-Path $resourceExamples 'dm_mcp_resources.rs')
+    # Guard the pinned upstream DMM parser before dense-grid allocation.
+    $readerPath = Join-Path $checkout 'crates/dmm-tools/src/dmm/read.rs'
+    $reader = [IO.File]::ReadAllText($readerPath)
+    $anchor = '    map.grid = Array3::from_shape_fn((max_z, max_y, max_x), |(z, y, x)| {'
+    if (-not $reader.Contains($anchor)) { throw 'DMM allocation guard anchor changed' }
+    $guard = @'
+    if max_x == 0 || max_y == 0 || max_z == 0 ||
+        max_x.checked_mul(max_y).and_then(|n| n.checked_mul(max_z)).is_none_or(|n| n > 4_000_000) {
+        return Err(DMError::new(chars.location(), "Map dimensions exceed DM-MCP resource limit"));
+    }
+'@
+    $reader = $reader.Replace($anchor, $guard + "`n" + $anchor)
+    $anchor = 'Some(x) => curr_num = 10 * curr_num + x as usize,'
+    if (-not $reader.Contains($anchor)) { throw 'DMM coordinate guard anchor changed' }
+    $reader = $reader.Replace($anchor, 'Some(x) => curr_num = curr_num.checked_mul(10).and_then(|n| n.checked_add(x as usize)).filter(|n| *n <= 4_000_000).ok_or_else(|| DMError::new(chars.location(), "Map coordinate exceeds DM-MCP resource limit"))?,')
+    $anchor = '                    max_x = max(max_x, curr_x);'
+    if (-not $reader.Contains($anchor)) { throw 'DMM sparse grid guard anchor changed' }
+    $reader = $reader.Replace($anchor, '                    if grid.len() > 4_000_000 { return Err(DMError::new(chars.location(), "Map tile count exceeds DM-MCP resource limit")); }' + "`n" + $anchor)
+    [IO.File]::WriteAllText($readerPath, $reader)
     Push-Location $checkout
     try {
         rustup toolchain install 1.95.0 --profile minimal
         Assert-Native
         cargo +1.95.0 build --locked --release -p dreamchecker --example dm_mcp_tree
         Assert-Native
+        cargo +1.95.0 build --locked --release -p dmm-tools-cli --example dm_mcp_resources
+        Assert-Native
     } finally { Pop-Location }
     $suffix = if ($IsWindows) { '.exe' } else { '' }
     Copy-Item (Join-Path $checkout "target/release/examples/dm_mcp_tree$suffix") (Join-Path $Destination "dm-mcp-tree$suffix") -Force
+    Copy-Item (Join-Path $checkout "target/release/examples/dm_mcp_resources$suffix") (Join-Path $Destination "dm-mcp-resources$suffix") -Force
     Copy-Item (Join-Path $checkout 'LICENSE') (Join-Path $Destination 'SpacemanDMM-LICENSE.txt') -Force
     Copy-Item (Join-Path $PSScriptRoot '../native/README.md') (Join-Path $Destination 'dm-mcp-tree-SOURCE.md') -Force
-    if ($IsLinux) { chmod +x (Join-Path $Destination "dm-mcp-tree$suffix"); Assert-Native }
+    if ($IsLinux) { chmod +x (Join-Path $Destination "dm-mcp-tree$suffix") (Join-Path $Destination "dm-mcp-resources$suffix"); Assert-Native }
 } finally {
     Remove-Item -LiteralPath $checkout -Recurse -Force -ErrorAction SilentlyContinue
 }

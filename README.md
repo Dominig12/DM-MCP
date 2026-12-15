@@ -78,6 +78,10 @@ If several .dme files exist, configure SpacemanDMM.toml's environment option for
 | dm_find_implementations | implementation navigation |
 | dm_hover | type and documentation at a position |
 | dm_read_source | bounded source lines |
+| dm_get_map_info | map dimensions and placed type inventory |
+| dm_find_map_objects | locate placements by exact or lexical type path |
+| dm_get_tile | tile prefabs and local variable overrides |
+| dm_get_icon_states | DMI state, direction, frame and timing metadata |
 | dm_get_diagnostics | structured parser / DreamChecker diagnostics, cached per revision |
 | dm_check_errors | DreamChecker diagnostics / parse-only |
 | dm_build_info | inspect detected build backend, profiles and pinned versions without execution |
@@ -112,6 +116,10 @@ The native parser captures SpacemanDMM preprocessor annotations and definition h
 ## Rename preview
 
 `dm_prepare_rename` is a read-only candidate planner over LSP definition, reference and implementation locations. It extracts the ASCII identifier at a one-based cursor and checks each point against the current source text. Only an exact token match yields a candidate replacement range (one-based, end exclusive), with expected text and SHA-256 of the file. Approximate locations are review hints, never guessed edits. Non-ASCII lines, unavailable/external files and linked paths are excluded from replacement candidates. Results are paginated; pass expectedRevision for subsequent pages. Global workspace symbol matches are collision hints, not scope-aware conflict checks. SpacemanDMM references may be incomplete or still building; dynamic references, macro expansions and certain declarations/locals need manual inspection. The tool always reports safeToApply=false and never writes files. This is not a full rename engine.
+
+## Resource analysis
+
+Four read-only tools use a separate native executable, dm-mcp-resources, built from pinned SpacemanDMM dmm-tools-cli. It parses standard DMM and TGM and PNG-based DMI without loading the DME. Map coordinates are one-based, lower-left origin, search order Z ascending/Y descending/X ascending/prefab order. Counts represent serialized placements, including turf and area entries. Descendant matching is lexical, not semantic parent_type. Tile overrides are local serialized values in DM constant syntax; inherited defaults are not loaded. DMI metadata includes duplicate state indices, frame delays, directions, movement and loop flags. Resources are reparsed per request; no persistent map cache, rendering, resource-reference validation or mutation yet. Results are paginated and bounded; file size/mtime are reported for comparison across requests. Limits: 64 MiB file, 4 million map tiles, 32 million DMI bitmap pixels. The upstream DMM parser is patched during the build to guard dense grid allocation and coordinate overflow. Malformed files return errors; trusted local projects only. No resource sandbox is claimed.
 
 ## Native semantic graph
 

@@ -148,6 +148,22 @@ public sealed class DmTools(Workspace workspace)
         return JsonSerializer.Serialize(new { file, lines });
     }
 
+    [McpServerTool(Name = "dm_get_map_info"), Description("Read DMM/TGM dimensions, dictionary usage and paginated placed-object type counts. One-based BYOND coordinates. No DME or runtime required.")]
+    public Task<string> MapInfo(string file, int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
+        => ResourceQueries.Run(workspace, file, ".dmm", new { method = "map_info", offset = Math.Max(0, offset), limit = Math.Clamp(limit, 1, 100) }, cancellationToken);
+
+    [McpServerTool(Name = "dm_find_map_objects"), Description("Find placements by exact DM type path or optional lexical descendant prefix (not semantic parent_type). Paginated XYZ coordinates and prefab indices; no runtime.")]
+    public Task<string> FindMapObjects(string file, string path, bool descendants = false, int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
+        => ResourceQueries.Run(workspace, file, ".dmm", new { method = "map_find", query = path, descendants, offset = Math.Max(0, offset), limit = Math.Clamp(limit, 1, 100) }, cancellationToken);
+
+    [McpServerTool(Name = "dm_get_tile"), Description("Read objects and local variable overrides at a one-based BYOND map coordinate. Paginated prefab order; override values in DM constant syntax, not inherited defaults.")]
+    public Task<string> Tile(string file, int x, int y, int z = 1, int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
+        => ResourceQueries.Run(workspace, file, ".dmm", new { method = "tile", x, y, z, offset = Math.Max(0, offset), limit = Math.Clamp(limit, 1, 100) }, cancellationToken);
+
+    [McpServerTool(Name = "dm_get_icon_states"), Description("Read DMI spritesheet metadata: dimensions, states, duplicate names, directions, frames, delays, movement and loop flags. Optional case-sensitive substring filter and pagination. No image modification.")]
+    public Task<string> IconStates(string file, string query = "", int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
+        => ResourceQueries.Run(workspace, file, ".dmi", new { method = "icon_states", query, offset = Math.Max(0, offset), limit = Math.Clamp(limit, 1, 100) }, cancellationToken);
+
     [McpServerTool(Name = "dm_get_diagnostics"), Description("Structured parser or DreamChecker diagnostics from the active DME. Mode parse or check; filter severity, exact code and file; paginated. Includes notes, summary, revision and fatal-parse status. Full checker runs once per worker unless invalidated.")]
     public Task<string> Diagnostics(string mode = "parse", string file = "", string severity = "all", string code = "", int offset = 0, int limit = 30, int timeoutSeconds = 300, long? expectedRevision = null, CancellationToken cancellationToken = default)
         => workspace.Graph("diagnostics", file, mode, false, offset, limit, cancellationToken, severity: severity, code: code, timeoutSeconds: timeoutSeconds, expectedRevision: expectedRevision);

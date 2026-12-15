@@ -44,6 +44,11 @@ try {
     if ($IsLinux) {
         & chmod +x $candidate
         if ($LASTEXITCODE) { throw 'chmod failed.' }
+        $resourceWorker = Join-Path $stage 'tools/dm-mcp-resources'
+        if (Test-Path -LiteralPath $resourceWorker) {
+            & chmod +x $resourceWorker
+            if ($LASTEXITCODE) { throw 'chmod failed for resource worker.' }
+        }
         $treeWorker = Join-Path $stage 'tools/dm-mcp-tree'
         if (Test-Path -LiteralPath $treeWorker) {
             & chmod +x $treeWorker

@@ -86,6 +86,16 @@ try:
         assert wait["declaration"] and wait["effective"]["state"] == "available", wait
         dispatch = call(21, "dm_get_dispatch_targets", dict(path="/datum/controller/subsystem", name="fire", limit=5))
         assert dispatch["targets"]["total"] > 1, dispatch
+        maps = sorted((root / "_maps").rglob("*.dmm"))
+        icons = sorted((root / "icons").rglob("*.dmi"))
+        assert maps and icons
+        map_info = call(22, "dm_get_map_info", dict(file=str(maps[0].relative_to(root)), limit=5))
+        assert map_info["tileCount"] > 0, map_info
+        tile = call(23, "dm_get_tile", dict(file=str(maps[0].relative_to(root)), x=1, y=1, limit=5))
+        assert tile["objects"]["total"] > 0, tile
+        icon_info = call(24, "dm_get_icon_states", dict(file=str(icons[0].relative_to(root)), limit=5))
+        assert icon_info["bitmapWidth"] > 0, icon_info
+        print("BlueMoon resources:", maps[0].name, map_info["tileCount"], icons[0].name, icon_info["stateCount"], flush=True)
         print("BlueMoon dispatch targets:", dispatch["targets"]["total"], "receiver types:", dispatch["receiverTypesExamined"], flush=True)
         print("BlueMoon variable context:", wait["effective"], flush=True)
         print("BlueMoon diagnostics:", checked["summary"], "checker ms:", checked["checkerElapsedMs"], flush=True)
