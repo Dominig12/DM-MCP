@@ -112,6 +112,23 @@ fn checked_chain(f:&FileAnnotations,start:dm::Location,priors:&[Ident],name:&str
     }
     !prefix.ends_with(|c:char|c.is_ascii_alphanumeric()||matches!(c,'_'|'.'|':'|'?'))
 }
+// Match the actual identifier under the cursor, rather than a path prefix,
+// initializer, or unrelated token inside a broad declaration annotation.
+fn source_identifier<'a>(f:&'a FileAnnotations,location:dm::Location)->Option<(&'a str,&'a str,&'a str)>{
+    let index=(location.line as usize).checked_sub(1)?;
+    let begin=*f.line_starts.get(index)?;
+    let end=f.line_starts.get(index+1).copied().unwrap_or(f.source.len());
+    let line=std::str::from_utf8(&f.source[begin..end]).ok()?;
+    let column=(location.column as usize).checked_sub(1)?;
+    let ident=|b:u8|b.is_ascii_alphanumeric()||b==b'_';
+    let bytes=line.as_bytes();
+    if !line.get(..column)?.is_ascii()||!ident(*bytes.get(column)?){return None;}
+    let mut left=column;
+    let mut right=column+1;
+    while left>0&&ident(bytes[left-1]){left-=1;}
+    while right<bytes.len()&&ident(bytes[right]){right+=1;}
+    Some((&line[left..right],&line[..left],&line[right..]))
+}
 fn resolve_point(f:&FileAnnotations,tree:&ObjectTree,location:dm::Location,hover:bool)->(Option<Value>,bool){
     let ctx=&f.context;
         let mut at:Vec<_>=f.annotations.get_location(location).filter(|(s,_)|s.start.file==f.file&&s.end.file==f.file&&s.start<=location&&location<=s.end).collect();
@@ -136,6 +153,13 @@ fn resolve_point(f:&FileAnnotations,tree:&ObjectTree,location:dm::Location,hover
                     target=Some(json!({"kind":"macro","name":name,"location":source_location(ctx,*definition_location),"resolution":"preprocessor_definition"}));
                     if hover {if let (Some(v),Some(d))=(target.as_mut(),docs.as_ref()){v["documentation"]=json!(bounded(&d.text(),8000));}}
                     recognized=true;break;
+                }
+                Annotation::MacroDefinition(name)=>{
+                    recognized=true;
+                    if source_identifier(f,location).is_some_and(|(token,_,_)|token==name.as_str()){
+                        target=Some(json!({"kind":"macro","name":name,"location":loc(ctx,span.start),"resolution":"macro_declaration"}));
+                    }
+                    break;
                 }
                 Annotation::UnscopedVar(name)=>{
                     recognized=true;
@@ -202,8 +226,82 @@ fn resolve_point(f:&FileAnnotations,tree:&ObjectTree,location:dm::Location,hover
                     recognized=true;
                     target=tree.type_by_path(parts.iter().map(|(_,n)|n.as_str())).map(|t|type_value(ctx,t));break;
                 }
-                Annotation::TreePath(true,parts)=>{
-                    recognized=true;target=type_for(tree,parts).map(|t|type_value(ctx,t));break;
+                Annotation::TreePath(absolute,parts)=>{
+                    recognized=true;
+                    if let Some((token,before,after))=source_identifier(f,location){
+                        if parts.last().is_some_and(|n|n.as_str()==token){
+                            // Resolve a procedure header against the global tree
+                            // by source range, not a branch-local override index.
+                            for (header,a) in &at{
+                                let Annotation::ProcHeader(full,_)=a else{continue;};
+                                let Some((t,name))=proc_owner(tree,full) else{continue;};
+                                if name==token&&!before.contains('(')&&after.trim_start().starts_with('('){
+                                    let mut defs=t.iter_self_procs().filter(|p|p.name()==token
+                                        &&header.start<=p.get().location&&p.get().location<=header.end);
+                                    if let Some(p)=defs.next(){
+                                        if defs.next().is_none(){
+                                            target=Some(proc_value(ctx,p,"procedure_declaration"));
+                                        }
+                                    }
+                                }
+                                if target.is_some(){break;}
+                                // A parameter's semantic location follows its
+                                // path. Require a unique matching header definition
+                                // and the same physical line, before its delimiter.
+                                let mut defs=t.iter_self_procs().filter(|p|p.name()==name.as_str()
+                                    &&header.start<=p.get().location&&p.get().location<=header.end);
+                                if let Some(p)=defs.next(){
+                                    if defs.next().is_none(){
+                                        if let Some(param)=p.get().parameters.iter().find(|p|p.name.as_str()==token
+                                            &&p.location.file==f.file&&p.location.line==location.line
+                                            &&p.location>=span.start
+                                            &&p.location.column<=span.end.column.saturating_add(2)){
+                                            target=Some(json!({"kind":"parameter","name":token,"location":loc(ctx,param.location),
+                                                "resolution":"parameter_declaration","declaredType":param.var_type.type_path.iter().map(|n|n.to_string()).collect::<Vec<_>>()}));
+                                        }
+                                    }
+                                }
+                                if target.is_some(){break;}
+                            }
+                            if target.is_none()&&!before.contains('=')&&!before.contains('('){
+                                // Variable annotations reconstruct type flags
+                                // without the literal var marker. Use the actual
+                                // semantic declaration/value location to select an
+                                // unambiguous owner from the possible prefixes.
+                                for (entry,a) in &at{
+                                    let Annotation::Variable(full)=a else{continue;};
+                                    if !full.last().is_some_and(|n|n.as_str()==token)||entry.start.line!=span.start.line{continue;}
+                                    let mut found=None;
+                                    let mut ambiguous=false;
+                                    for count in 0..full.len(){
+                                        let Some(t)=type_for(tree,&full[..count]) else{continue;};
+                                        let Some(v)=t.get().vars.get(token) else{continue;};
+                                        let value=v.value.location;
+                                        let declaration=t.get_var_declaration(token).map(|d|d.location);
+                                        let within=|l:dm::Location|l.file==f.file&&entry.start<=l&&l<=entry.end;
+                                        if within(value)||declaration.is_some_and(within){
+                                            if found.is_some(){ambiguous=true;break;}
+                                            found=Some(var_value(ctx,t,token,value,"field_declaration"));
+                                        }
+                                    }
+                                    if !ambiguous{target=found;}
+                                    if target.is_some(){break;}
+                                }
+                            }
+                            if target.is_none()&&current.is_none()&&!before.contains('=')&&!before.contains('('){
+                                for (block,a) in &at{
+                                    let Annotation::TreeBlock(full)=a else{continue;};
+                                    if block.start.line!=span.start.line||!full.ends_with(parts){continue;}
+                                    if let Some(t)=type_for(tree,full){
+                                        let mut v=type_value(ctx,t);v["resolution"]=json!("type_declaration");
+                                        target=Some(v);break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if target.is_none()&&*absolute{target=type_for(tree,parts).map(|t|type_value(ctx,t));}
+                    break;
                 }
                 _=>{}
             }
@@ -274,6 +372,32 @@ impl PositionIndex{
         let source=q["path"].as_str().ok_or("Missing source file")?;
         let input:Value=serde_json::from_str(q["name"].as_str().unwrap_or("{}")).map_err(|e|e.to_string())?;
         let mut files=vec![source.to_owned()];
+        let mut project_page=Value::Null;
+        if let Some(file_offset)=input["projectFileOffset"].as_u64(){
+            if !matches!(kind,"var"|"type"){return Err("Project file batches are supported only for fields and types".into());}
+            if input["referenceFiles"].as_array().is_some_and(|a|!a.is_empty()){
+                return Err("Project file batches and explicit reference files are mutually exclusive".into());
+            }
+            let root=Path::new(input["projectRoot"].as_str().ok_or("Missing project root")?)
+                .canonicalize().map_err(|e|e.to_string())?;
+            let file_limit=input["projectFileLimit"].as_u64().unwrap_or(16).clamp(1,16) as usize;
+            let mut active=std::collections::BTreeSet::new();
+            let mut excluded=0usize;
+            ctx.files().for_each(|path|{
+                if !path.extension().and_then(|e|e.to_str()).is_some_and(|e|e.eq_ignore_ascii_case("dm")){return;}
+                match path.canonicalize(){
+                    Ok(p) if p.starts_with(&root)=>{active.insert(p);},
+                    _=>{excluded+=1;}
+                }
+            });
+            if active.len()>50_000{return Err("Active project file capacity exceeded".into());}
+            let total=active.len();
+            let start=(file_offset.min(total as u64)) as usize;
+            files=active.into_iter().skip(start).take(file_limit).map(|p|p.to_string_lossy().into_owned()).collect();
+            let next=start+files.len();
+            project_page=json!({"total":total,"offset":start,"returned":files.len(),
+                "nextOffset":if next<total{Some(next)}else{None},"excluded":excluded,"files":files});
+        }
         if let Some(extra)=input["referenceFiles"].as_array(){
             if extra.len()>15{return Err("At most 15 additional reference files".into());}
             if matches!(kind,"local"|"parameter")&&!extra.is_empty(){
@@ -333,14 +457,15 @@ impl PositionIndex{
         let mut result=super::page(matches,offset,limit);
         result["status"]=json!("scoped_symbol_uses");
         result["symbol"]=target.clone();
-        result["scope"]=json!(if matches!(kind,"local"|"parameter"){"source_file_lexical"}else{"explicit_files"});
+        result["scope"]=json!(if !project_page.is_null(){"project_file_batch"}else if matches!(kind,"local"|"parameter"){"source_file_lexical"}else{"explicit_files"});
+        if !project_page.is_null(){result["projectFiles"]=project_page;}
         result["scannedFiles"]=json!(visited.len());
         result["skippedFiles"]=json!(skipped);
         result["examinedCandidates"]=json!(examined);
         result["unresolvedCandidates"]=json!(unresolved);
         result["annotationDiagnostics"]=json!(diagnostics);
         result["complete"]=json!(false);
-        result["coverage"]=json!("Resolved use-site annotations in the source file and explicitly selected active DME files only. Declaration identities distinguish shadowing and inherited values. Local scope starts are approximate declaration locations. No whole-project variable/type index, read/write classification, dynamic access or safe rename guarantee. Type uses cover absolute type expressions only.");
+        result["coverage"]=json!("Resolved use-site annotations in the source file, explicit files or one bounded active project file batch. Declaration identities distinguish shadowing and inherited values. Local scope starts are approximate declaration locations. No resident whole-project variable/type index, read/write classification, dynamic access or safe rename guarantee. Type uses cover absolute type expressions only.");
         Ok(result)
     }
     pub(super) fn query(&mut self,ctx:&dm::Context,tree:&ObjectTree,history:&DefineHistory,q:&Value,offset:usize,limit:usize)->Result<Value,String>{

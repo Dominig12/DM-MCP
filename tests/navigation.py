@@ -145,6 +145,25 @@ with tempfile.TemporaryDirectory() as temp:
             assert negative["status"]=="unresolved" and not negative["items"],negative
         chain_refs=chain_at("return src.middle.leaf.chain_value","chain_value","dm_find_references")
         assert chain_refs["total"]==5 and chain_refs["unresolvedCandidates"]>=2,chain_refs
+        # Resolve macro definitions directly, retaining historical identity.
+        macro_decl=call("dm_find_references",file="probe.dm",line=1,column=10)
+        assert macro_decl["symbol"]["resolution"]=="macro_declaration",macro_decl
+        assert macro_decl["total"]==1 and macro_decl["symbol"]["location"]==macro_refs["symbol"]["location"],macro_decl
+        proc_decl=call("dm_find_references",file="probe.dm",line=4,column=12)
+        assert proc_decl["symbol"]["kind"]=="proc" and proc_decl["symbol"]["resolution"]=="procedure_declaration",proc_decl
+        assert proc_decl["total"]==references["total"],proc_decl
+        field_decl=call("dm_find_references",file="probe.dm",line=3,column=12,referenceFiles=["other.dm"])
+        assert field_decl["symbol"]["kind"]=="var" and field_decl["symbol"]["resolution"]=="field_declaration",field_decl
+        assert field_decl["total"]==cross["total"],field_decl
+        # The source position anchors identity but does not force the source
+        # file into every batch. File and result pagination are independent.
+        first_batch=call("dm_find_references",file="probe.dm",line=5,column=17,projectFileOffset=0,projectFileLimit=1)
+        assert first_batch["scope"]=="project_file_batch" and first_batch["projectFiles"]["total"]==2,first_batch
+        assert first_batch["projectFiles"]["nextOffset"]==1 and first_batch["scannedFiles"]==1,first_batch
+        second_batch=call("dm_find_references",file="probe.dm",line=5,column=17,projectFileOffset=1,projectFileLimit=1,expectedRevision=first_batch["revision"])
+        assert second_batch["projectFiles"]["nextOffset"] is None and second_batch["scannedFiles"]==1,second_batch
+        assert first_batch["total"]+second_batch["total"]==cross["total"],(first_batch,second_batch)
+        assert first_batch["projectFiles"]["files"]!=second_batch["projectFiles"]["files"],(first_batch,second_batch)
         # Remaining LSP-only rename preview exercises residency switching.
         call("dm_prepare_rename",file="probe.dm",line=5,column=17,newName="probe_value_new")
         switched=call("dm_get_performance")

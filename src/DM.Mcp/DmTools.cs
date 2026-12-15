@@ -192,19 +192,25 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> PrepareRename(string file, int line, int column, string newName, int offset = 0, int limit = 30, long? expectedRevision = null, CancellationToken cancellationToken = default)
         => workspace.PrepareRename(file, line, column, newName, offset, limit, expectedRevision, cancellationToken);
 
-    [McpServerTool(Name = "dm_find_references"), Description("Native: procedure call sites, historical macro uses, or resolved variable/local/parameter/absolute type uses in selected active files. referenceFiles adds up to 15 files for fields/types only. All results are partial; read/write not classified. One-based DM lexer coordinates; LSP uses UTF-16.")]
-    public Task<string> References(string file, int line, int column, int offset = 0, int limit = 30, long? expectedRevision=null, string[]? referenceFiles=null, CancellationToken cancellationToken = default)
+    [McpServerTool(Name = "dm_find_references"), Description("Native: procedure call sites, historical macro uses, or resolved variable/local/parameter/absolute type uses in selected active files. referenceFiles adds up to 15 files for fields/types only. projectFileOffset enables paged scans of active project files (projectFileLimit 1–16); page matches separately with offset. All results are partial; read/write not classified. One-based DM lexer coordinates; LSP uses UTF-16.")]
+    public Task<string> References(string file, int line, int column, int offset = 0, int limit = 30, long? expectedRevision=null, string[]? referenceFiles=null, int? projectFileOffset=null, int projectFileLimit=16, CancellationToken cancellationToken = default)
     {
         if(workspace.Options.NavigationBackend!="native")
         {
-            if(referenceFiles is {Length:>0})throw new ArgumentException("Explicit reference files require native navigation.");
+            if(referenceFiles is {Length:>0}||projectFileOffset.HasValue)throw new ArgumentException("Explicit reference files and project batches require native navigation.");
             return Position("textDocument/references",file,line,column,offset,limit,cancellationToken);
         }
         if(line<1||column<1||column>ushort.MaxValue)throw new ArgumentException("Expected one-based DM source coordinates.");
         if(referenceFiles is {Length:>15})throw new ArgumentException("At most 15 additional reference files.");
+        if(projectFileOffset.HasValue)
+        {
+            if(projectFileOffset.Value<0||projectFileLimit<1||projectFileLimit>16)throw new ArgumentException("Invalid project file page.");
+            if(referenceFiles is {Length:>0})throw new ArgumentException("Choose explicit files or project file batches.");
+            if(projectFileOffset.Value>0&&!expectedRevision.HasValue)throw new ArgumentException("Pass expectedRevision when advancing project file pages.");
+        }
         var files=(referenceFiles??[]).Select(p=>workspace.FileInRoot(p,".dm")).Distinct().ToArray();
         return workspace.Graph("native_references",workspace.FileInRoot(file,".dm"),
-            JsonSerializer.Serialize(new {line,column,referenceFiles=files}),false,offset,limit,cancellationToken,expectedRevision:expectedRevision);
+            JsonSerializer.Serialize(new {line,column,referenceFiles=files,projectFileOffset,projectFileLimit,projectRoot=projectFileOffset.HasValue?workspace.Root:null}),false,offset,limit,cancellationToken,expectedRevision:expectedRevision);
     }
 
     [McpServerTool(Name = "dm_hover"), Description("Get structured symbol type, signature and bounded documentation at one-based DM lexer coordinates (UTF-16 in LSP comparison mode).")]

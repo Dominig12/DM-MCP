@@ -82,8 +82,8 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse
                 let name=target["name"].as_str().unwrap_or("");
                 if method=="native_references"&&!matches!(kind,"var"|"type"|"local"|"parameter"){
                     let options:Value=serde_json::from_str(q["name"].as_str().unwrap_or("{}")).map_err(|e|e.to_string())?;
-                    if options["referenceFiles"].as_array().is_some_and(|a|!a.is_empty()){
-                        return Err("Explicit referenceFiles are supported only for field and type uses".into());
+                    if options["referenceFiles"].as_array().is_some_and(|a|!a.is_empty())||!options["projectFileOffset"].is_null(){
+                        return Err("Explicit referenceFiles and project batches are supported only for field and type uses".into());
                     }
                 }
                 if method=="native_references"&&matches!(kind,"var"|"local"|"parameter"|"type"){
