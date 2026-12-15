@@ -145,7 +145,8 @@ fn icon_query(width:u32,height:u32,meta:&Metadata,q:&Value,offset:usize,limit:us
         sum.checked_add((s.dirs.count() as u64).checked_mul(s.frames.count() as u64)?)
     }).ok_or("DMI sprite count overflow")?;
     let filter=q["query"].as_str().unwrap_or("");
-    let matches:Vec<_>=meta.states.iter().filter(|s|filter.is_empty()||s.name.contains(filter)).collect();
+    let exact=q["exact"].as_bool().unwrap_or(false);
+    let matches:Vec<_>=meta.states.iter().filter(|s|if exact{s.name==filter}else{filter.is_empty()||s.name.contains(filter)}).collect();
     Ok(json!({"bitmapWidth":width,"bitmapHeight":height,"frameWidth":meta.width,"frameHeight":meta.height,
         "stateCount":meta.states.len(),"duplicateStates":meta.states.iter().filter(|s|s.duplicate_index>0).count(),
         "spriteCapacity":capacity,"declaredSprites":declared,"layoutValid":width%meta.width==0&&height%meta.height==0&&declared<=capacity,

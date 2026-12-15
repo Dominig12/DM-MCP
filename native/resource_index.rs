@@ -69,6 +69,18 @@ impl ResourceIndex{
         self.ensure(tree)?;
         let filter=q["name"].as_str().unwrap_or("");
         let exact=q["direct"].as_bool().unwrap_or(false);
+        if q["method"].as_str()==Some("resource_names"){
+            let matches:Vec<_>=self.sites.iter().filter(|(path,_)|if exact{path.as_str()==filter}else{path.contains(filter)}).collect();
+            let total=matches.len();
+            let start=offset.min(total);
+            let mut bytes=0;
+            let items:Vec<_>=matches.into_iter().skip(start).take(limit).map(|(path,sites)|json!({"resource":path,"referenceCount":sites.len()}))
+                .take_while(|v|{bytes+=v.to_string().len();bytes<=80_000}).collect();
+            let end=start+items.len();
+            return Ok(json!({"query":filter,"index":{"resources":self.sites.len(),"sites":self.count,"hits":self.hits,"partial":self.partial},
+                "resources":{"total":total,"offset":start,"nextOffset":if end<total&&end>start{Some(end)}else{None},
+                    "oversizedItem":end==start&&start<total,"items":items}}));
+        }
         let mut items=Vec::new();
         // Page across individual sites, not just resource names.
         let mut total=0usize;let mut bytes=0usize;let mut capped=false;

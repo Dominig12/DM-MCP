@@ -101,6 +101,13 @@ try:
         assert refs["index"]["sites"] > 1000 and refs["references"]["total"] > 0, refs
         validated = call(27, "dm_validate_map_types", dict(file=str(maps[0].relative_to(root)), limit=5))
         assert len(validated["types"]["items"]) > 0, validated
+        deps = call(28, "dm_get_file_dependencies", dict(file="tgstation.dme", limit=5))
+        assert deps["dependencies"]["total"] > 1000, deps
+        inventory = call(29, "dm_list_project_files", dict(extension="dm", classifyIncludes=True, limit=5))
+        assert inventory["files"]["total"] > 1000, inventory
+        paths = call(30, "dm_validate_resource_paths", dict(query=".dmi", limit=5))
+        assert paths["resources"]["total"] > 1000, paths
+        print("BlueMoon inventory:", inventory["files"]["total"], "include dependencies:", deps["dependencies"]["total"], "DMI paths:", paths["resources"]["total"], flush=True)
         print("BlueMoon resource index:", refs["index"], flush=True)
         print("BlueMoon resources:", maps[0].name, map_info["tileCount"], icons[0].name, icon_info["stateCount"], flush=True)
         print("BlueMoon dispatch targets:", dispatch["targets"]["total"], "receiver types:", dispatch["receiverTypesExamined"], flush=True)

@@ -278,6 +278,29 @@ try:
     assert "error" in call(286, "dm_validate_map_types", dict(file="unknown.dmm", expectedSha256=unknown["sha256"]))
     changed = call(287, "dm_validate_map_types", dict(file="unknown.dmm"))
     assert changed["types"]["unknownOnPage"] == 0, changed
+    # Transitive includes, inventory membership, resource resolution and exact DMI states.
+    deps = call(290, "dm_get_file_dependencies", dict(file="probe.dme", maxDepth=8))
+    by_file = {Path(v["file"]).name: v for v in deps["dependencies"]["items"]}
+    assert by_file["macros.dm"]["distance"] == 1 and by_file["nested.dm"]["distance"] == 2, deps
+    assert "inactive.dm" not in by_file, deps
+    reverse_deps = call(291, "dm_get_file_dependencies", dict(file="nested.dm", direction="incoming"))
+    assert any(Path(v["file"]).name == "probe.dme" and v["distance"] == 2 for v in reverse_deps["dependencies"]["items"]), reverse_deps
+    limited = call(292, "dm_get_file_dependencies", dict(file="probe.dme", maxDepth=1))
+    assert limited["depthBoundary"] and all(v["distance"] == 1 for v in limited["dependencies"]["items"]), limited
+    (root / "unused.dm").write_text("// not included\n", encoding="utf-8")
+    call(293, "dm_refresh_index", {})
+    inventory = call(294, "dm_list_project_files", dict(extension="dm", classifyIncludes=True))
+    files = {v["file"]: v["inclusion"] for v in inventory["files"]["items"]}
+    assert files["probe.dm"] == "observed_in_active_includes" and files["unused.dm"] == "not_observed", inventory
+    inv_page = call(295, "dm_list_project_files", dict(extension="dm", classifyIncludes=True, limit=1, expectedSnapshot=inventory["snapshot"], expectedRevision=inventory["revision"]))
+    assert inv_page["files"]["items"] == inventory["files"]["items"][:1], inv_page
+    paths = call(296, "dm_validate_resource_paths", dict(query="probe.dmi"))
+    assert any(v["resource"] == "probe.dmi" and any(p["status"] == "found" for p in v["probes"]) for v in paths["resources"]["items"]), paths
+    state = call(297, "dm_validate_icon_state", dict(file="probe.dmi", state="idle"))
+    assert state["status"] == "ambiguous" and state["matches"] == 2, state
+    assert call(298, "dm_validate_icon_state", dict(file="probe.dmi", state="run"))["status"] == "found"
+    assert call(299, "dm_validate_icon_state", dict(file="probe.dmi", state="ru"))["status"] == "not_found"
+    assert call(300, "dm_validate_icon_state", dict(file="probe.dmi", state=""))["status"] == "not_found"
     check = call(7, "dm_check_errors", dict(parseOnly=True))
     assert check["exitCode"] == 0 and "Found " in check["stdout"], check
     assert "unknown argument" not in check["stderr"], check

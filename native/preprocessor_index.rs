@@ -4,7 +4,7 @@ use dreammaker as dm;
 use dm::annotation::{Annotation,AnnotationTree};
 use dm::preprocessor::DefineHistory;
 use serde_json::{Value,json};
-use std::collections::{BTreeMap,BTreeSet};
+use std::collections::{BTreeMap,BTreeSet,VecDeque};
 use std::path::{Path,PathBuf};
 
 struct Definition {
@@ -126,6 +126,49 @@ impl PreprocessorIndex {
                 json!({"name":name,"file":file,"uses":bounded_page(matches.iter().copied(),matches.len(),offset,limit,|u|json!({
                     "location":loc(ctx,u.location),"definition":loc(ctx,u.definition)
                 }))})
+            }
+            "pp_membership"=>{
+                let files:Vec<String>=serde_json::from_str(name).map_err(|e|e.to_string())?;
+                if files.len()>100{return Err("File batch limit is 100".into());}
+                let included:BTreeSet<_>=self.includes.iter().flat_map(|i|[i.from_key.as_str(),i.target_key.as_str()]).collect();
+                json!({"files":files.iter().map(|f|json!({"file":f,"observedInIncludes":included.contains(path_key(Path::new(f)).as_str())})).collect::<Vec<_>>()})
+            }
+            "pp_dependencies"=>{
+                if file.is_empty(){return Err("File required".into());}
+                if !matches!(name,"outgoing"|"incoming"){return Err("Direction must be outgoing or incoming".into());}
+                let root=path_key(Path::new(file));
+                let depth=q["depth"].as_u64().unwrap_or(8).clamp(1,64) as usize;
+                let mut adjacency=BTreeMap::<&str,Vec<(&str,&Include)>>::new();
+                for i in &self.includes{
+                    let (from,to)=if name=="outgoing"{(&i.from_key,&i.target_key)}else{(&i.target_key,&i.from_key)};
+                    adjacency.entry(from.as_str()).or_default().push((to.as_str(),i));
+                }
+                for edges in adjacency.values_mut(){edges.sort_by(|a,b|(a.0,a.1.location).cmp(&(b.0,b.1.location)));}
+                let mut seen=BTreeSet::from([root.as_str()]);
+                let mut queue=VecDeque::from([(root.as_str(),0usize)]);
+                let mut nodes=Vec::new();
+                let mut examined=0usize;
+                let mut truncated=false;
+                let mut depth_boundary=false;
+                'walk: while let Some((from,d))=queue.pop_front(){
+                    if let Some(edges)=adjacency.get(from){
+                        for &(to,edge) in edges{
+                            if examined>=100_000{truncated=true;break 'walk;}
+                            examined+=1;
+                            if seen.contains(to){continue;}
+                            if d>=depth{depth_boundary=true;continue;}
+                            if nodes.len()>=50_000{truncated=true;break 'walk;}
+                            seen.insert(to);
+                            nodes.push((to,from,d+1,edge));
+                            queue.push_back((to,d+1));
+                        }
+                    }
+                }
+                json!({"file":file,"direction":name,"maxDepth":depth,"examinedEdges":examined,
+                    "scanTruncated":truncated,"depthBoundary":depth_boundary,
+                    "dependencies":bounded_page(nodes.iter(),nodes.len(),offset,limit,|(to,from,d,edge)|json!({
+                        "file":to,"via":from,"distance":d,"includeLocation":loc(ctx,edge.location),"includeTarget":edge.target.to_string_lossy()
+                    }))})
             }
             "pp_includes"=>{
                 let direction=if name.is_empty(){"both"}else{name};

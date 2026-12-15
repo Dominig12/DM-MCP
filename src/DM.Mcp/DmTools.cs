@@ -25,6 +25,14 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> Refresh(CancellationToken cancellationToken = default)
         => workspace.IndexStatus(true, cancellationToken);
 
+    [McpServerTool(Name = "dm_list_project_files"), Description("Inventory BYOND project files and totals by extension. Optional active include membership for the current page; not observed does not mean unused. Bounded traversal without following links.")]
+    public Task<string> ProjectFiles(string extension = "", string query = "", bool classifyIncludes = false, int offset = 0, int limit = 30, string? expectedSnapshot = null, long? expectedRevision = null, CancellationToken cancellationToken = default)
+        => ProjectInventory.List(workspace, extension, query, classifyIncludes, offset, limit, expectedSnapshot, expectedRevision, cancellationToken);
+
+    [McpServerTool(Name = "dm_get_file_dependencies"), Description("Traverse active resolved include dependencies or reverse dependents with shortest witness paths, bounded depth and scan size. Read-only and paginated.")]
+    public Task<string> FileDependencies(string file, string direction = "outgoing", int maxDepth = 16, int offset = 0, int limit = 30, long? expectedRevision = null, CancellationToken cancellationToken = default)
+        => workspace.Graph("pp_dependencies", file, direction, false, offset, limit, cancellationToken, depth: maxDepth, expectedRevision: expectedRevision);
+
     [McpServerTool(Name = "dm_search_symbols"), Description("Semantic workspace symbol search. Use /type, proc/name, var/name or #macro prefixes. Offset is zero-based.")]
     public Task<string> Search(string query, int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
         => workspace.Semantic("workspace/symbol", new { query }, null, offset, limit, cancellationToken);
@@ -171,6 +179,14 @@ public sealed class DmTools(Workspace workspace)
     [McpServerTool(Name = "dm_validate_map_types"), Description("Validate one page of placed DMM/TGM type paths against the active DME. Reports known/unknown with placement counts. Pass returned expectedRevision and expectedSha256 to continue.")]
     public Task<string> ValidateMapTypes(string file, int offset = 0, int limit = 30, long? expectedRevision = null, string? expectedSha256 = null, CancellationToken cancellationToken = default)
         => ResourceQueries.ValidateMap(workspace, file, offset, limit, expectedRevision, expectedSha256, cancellationToken);
+
+    [McpServerTool(Name = "dm_validate_resource_paths"), Description("Probe distinct statically referenced resource paths relative to workspace and DME roots. Not found is not a compiler error; FILE_DIR and runtime resolution are not evaluated. Paginated.")]
+    public Task<string> ValidateResourcePaths(string query = "", int offset = 0, int limit = 30, long? expectedRevision = null, CancellationToken cancellationToken = default)
+        => ResourceValidation.Paths(workspace, query, offset, limit, expectedRevision, cancellationToken);
+
+    [McpServerTool(Name = "dm_validate_icon_state"), Description("Check an exact case-sensitive state name in a DMI file, including empty names, duplicate matches and layout validity. No runtime fallback.")]
+    public Task<string> ValidateIconState(string file, string state, CancellationToken cancellationToken = default)
+        => ResourceValidation.IconState(workspace, file, state, cancellationToken);
 
     [McpServerTool(Name = "dm_get_diagnostics"), Description("Structured parser or DreamChecker diagnostics from the active DME. Mode parse or check; filter severity, exact code and file; paginated. Includes notes, summary, revision and fatal-parse status. Full checker runs once per worker unless invalidated.")]
     public Task<string> Diagnostics(string mode = "parse", string file = "", string severity = "all", string code = "", int offset = 0, int limit = 30, int timeoutSeconds = 300, long? expectedRevision = null, CancellationToken cancellationToken = default)

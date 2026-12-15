@@ -66,10 +66,10 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse
         return constant_values::evaluate(q["name"].as_str().unwrap_or(""));
     }
     if fatal {return Err("Fatal parse: inspect dm_get_diagnostics before semantic queries".into());}
-    if matches!(method,"resource_refs"|"resource_types"){
+    if matches!(method,"resource_refs"|"resource_names"|"resource_types"){
         let offset=q["offset"].as_u64().unwrap_or(0).min(u32::MAX as u64) as usize;
         let limit=q["limit"].as_u64().unwrap_or(30).clamp(1,100) as usize;
-        let mut result=if method=="resource_refs"{resources.query(ctx,tree,q,offset,limit)?}else{resource_index::types(tree,q)?};
+        let mut result=if method!="resource_types"{resources.query(ctx,tree,q,offset,limit)?}else{resource_index::types(tree,q)?};
         result["parseErrors"]=json!(errors);
         result["partial"]=json!(errors>0||result["index"]["partial"].as_bool().unwrap_or(false));
         return Ok(result);

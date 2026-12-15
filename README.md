@@ -51,6 +51,8 @@ If several .dme files exist, configure SpacemanDMM.toml's environment option for
 | dm_workspace_info | workspace / paths / build permission |
 | dm_index_status | worker status and source/index revisions |
 | dm_refresh_index | invalidate and rebuild lazily on next query |
+| dm_list_project_files | bounded project file inventory and optional active include membership |
+| dm_get_file_dependencies | transitive active include graph and reverse dependents |
 | dm_search_symbols | semantic symbol search, paginated |
 | dm_preprocessor_info | active environment macro and include counts |
 | dm_find_macros | search macro names and use counts |
@@ -84,6 +86,8 @@ If several .dme files exist, configure SpacemanDMM.toml's environment option for
 | dm_get_icon_states | DMI state, direction, frame and timing metadata |
 | dm_find_resource_references | static resource literals and folded initializers |
 | dm_validate_map_types | validate paginated map type inventory against active DME |
+| dm_validate_resource_paths | probe static resource paths in workspace/DME roots |
+| dm_validate_icon_state | exact DMI state match, duplicates and layout validity |
 | dm_get_diagnostics | structured parser / DreamChecker diagnostics, cached per revision |
 | dm_check_errors | DreamChecker diagnostics / parse-only |
 | dm_build_info | inspect detected build backend, profiles and pinned versions without execution |
@@ -122,6 +126,10 @@ The native parser captures SpacemanDMM preprocessor annotations and definition h
 ## Resource analysis
 
 Four read-only tools use a separate native executable, dm-mcp-resources, built from pinned SpacemanDMM dmm-tools-cli. It parses standard DMM and TGM and PNG-based DMI without loading the DME. Map coordinates are one-based, lower-left origin, search order Z ascending/Y descending/X ascending/prefab order. Counts represent serialized placements, including turf and area entries. Descendant matching is lexical, not semantic parent_type. Tile overrides are local serialized values in DM constant syntax; inherited defaults are not loaded. DMI metadata includes duplicate state indices, frame delays, directions, movement and loop flags. A persistent resource worker caches the most recently parsed map and DMI metadata independently, keyed by file path and SHA-256; the host checks the fingerprint before and after each request. Manual index refresh drops the resource worker. The lazy semantic resource index covers folded initializers and explicit literals in visited procedure AST/parameters, with per-revision pagination and explicit coverage limitations. `dm_validate_map_types` joins one inventory page against the active DME; pass both expectedRevision and expectedSha256 for later pages. It reports unknown paths, not a guarantee of build validity. Rendering, dynamic resource resolution, icon-state cross-validation and resource mutation remain unimplemented. Results are paginated and bounded; file size/mtime are reported for comparison across requests. Limits: 64 MiB file, 4 million map tiles, 32 million DMI bitmap pixels. The upstream DMM parser is patched during the build to guard dense grid allocation and coordinate overflow. Malformed files return errors; trusted local projects only. No resource sandbox is claimed.
+
+## Workspace and dependency analysis
+
+`dm_list_project_files` inventories supported BYOND source/resource extensions, with totals by extension and optional active include membership for each returned page. It skips common VCS/build/dependency directories and linked paths; scans at most 200,000 filesystem entries. `expectedSnapshot` detects changes to listed paths/sizes (not file contents); `expectedRevision` checks the semantic page. Not observed in active includes is not proof a file is unused. `dm_get_file_dependencies` walks active resolved includes or reverse dependents using breadth-first search, returns one shortest witness per file, handles cycles and caps depth at 64, scanned edges at 100,000 and discovered files at 50,000. `depthBoundary` and `scanTruncated` distinguish incomplete traversals. Paths in dependency results are normalized absolute paths. `dm_validate_resource_paths` probes distinct indexed paths under the workspace and active DME directory; does not implement FILE_DIR or compiler/runtime search semantics. `dm_validate_icon_state` validates exact case-sensitive names (including empty names), exposes duplicate matches and layout validity; no runtime fallback. These are inspection tools, not automatic changes or proof of compilation.
 
 ## Native semantic graph
 
