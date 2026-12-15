@@ -35,6 +35,7 @@ struct Visitor<'a> {
     tree: &'a ObjectTree,
     proc: ProcRef<'a>,
     sites: Vec<Site>,
+    resource_literals: Option<Vec<(String,dm::Location)>>,
     scopes: Vec<BTreeMap<String, Option<TypeRef<'a>>>>,
 }
 impl<'a> Visitor<'a> {
@@ -78,6 +79,7 @@ impl<'a> Visitor<'a> {
         self.add_typed(location,name,kind,resolution,target,None);
     }
     fn add_typed(&mut self,location:dm::Location,name:&str,kind:&'static str,resolution:&'static str,target:Option<ProcRef<'a>>,receiver:Option<TypeRef<'a>>) {
+        if self.resource_literals.is_some(){return;}
         self.sites.push(Site {location,name:name.to_owned(),kind,
             resolution:if target.is_some(){resolution}else{"unresolved"},
             target:target.map(Key::of),receiver_type:receiver.map(|ty|ty.path.clone())});

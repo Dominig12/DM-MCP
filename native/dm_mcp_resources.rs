@@ -191,7 +191,7 @@ impl Cache{
             _=>return Err("Unknown resource query".into())
         };
         if hit{self.hits+=1;}
-        result["cache"]=json!({"hit":hit,"hits":self.hits,"loads":self.loads,"maps":usize::from(self.map.is_some()),"icons":usize::from(self.icon.is_some())});
+        result["cache"]=json!({"hit":hit,"hits":self.hits,"loads":self.loads,"maps":self.map.is_some() as usize,"icons":self.icon.is_some() as usize});
         Ok(result)
     }
 }
