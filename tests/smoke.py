@@ -91,6 +91,19 @@ try:
     assert chain[0]["parentTarget"]["definitionIndex"] == chain[1]["definitionIndex"], proc
     assert chain[1]["parentTarget"]["owner"] == "/datum/dm_mcp_probe", proc
     assert call(89, "dm_get_proc_context", dict(path="/datum/dm_mcp_reparented", name="probe_action", offset=1, limit=1))["implementations"]["items"] == [chain[1]]
+    calls = call(200, "dm_get_callees", dict(path="/datum/dm_mcp_call_probe", name="entry"))["calls"]["items"]
+    assert any(v["kind"] == "unqualified" and v["target"]["name"] == "helper" and v["resolution"] == "static_candidate" for v in calls), calls
+    assert any(v["kind"] == "global" and v["target"]["owner"] == "/" and v["resolution"] == "exact" for v in calls), calls
+    assert any(v["kind"] == "member" and v["target"] is None for v in calls), calls
+    assert any(v["kind"] == "dynamic" and v["target"] is None for v in calls), calls
+    parent_calls = call(201, "dm_get_callees", dict(path="/datum/dm_mcp_reparented", name="probe_action"))["calls"]["items"]
+    assert any(v["kind"] == "parent" and v["target"]["owner"] == "/datum/dm_mcp_reparented" and v["target"]["definitionIndex"] == 0 for v in parent_calls), parent_calls
+    callers = call(202, "dm_get_callers", dict(path="/datum/dm_mcp_call_probe", name="helper"))
+    assert callers["calls"]["total"] == 2, callers
+    candidates = call(203, "dm_get_callers", dict(path="/datum/dm_mcp_call_probe", name="helper", includeUnresolved=True))
+    assert candidates["calls"]["total"] == 3, candidates
+    graph = call(204, "dm_get_call_graph", dict(path="/datum/dm_mcp_call_probe", name="entry", depth=3))
+    assert len(graph["nodes"]) == 3 and not graph["truncated"], graph
     check = call(7, "dm_check_errors", dict(parseOnly=True))
     assert check["exitCode"] == 0, check
     denied = request(8, "tools/call", dict(name="dm_compile", arguments={}))

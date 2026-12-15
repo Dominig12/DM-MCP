@@ -97,7 +97,7 @@ public sealed class Workspace : IDisposable
         graph = null;
         graphRevision = -1;
     }
-    public async Task<string> Graph(string method, string path, string? name, bool direct, int offset, int limit, CancellationToken token)
+    public async Task<string> Graph(string method, string path, string? name, bool direct, int offset, int limit, CancellationToken token, int? definitionIndex = null, int depth = 2)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(300));
@@ -116,7 +116,7 @@ public sealed class Workspace : IDisposable
                     graphStartedUtc = DateTime.UtcNow;
                     graphStarts++;
                 }
-                var answer = await graph.Query(new { method, path, name, direct, offset = Math.Max(0, offset), limit = Math.Clamp(limit, 1, 100) }, timeout.Token);
+                var answer = await graph.Query(new { method, path, name, direct, definitionIndex, depth = Math.Clamp(depth, 1, 5), offset = Math.Max(0, offset), limit = Math.Clamp(limit, 1, 100) }, timeout.Token);
                 if (current != Interlocked.Read(ref revision)) continue;
                 if (answer.TryGetProperty("error", out var error))
                     return JsonSerializer.Serialize(new { error = error.GetString(), revision = current });

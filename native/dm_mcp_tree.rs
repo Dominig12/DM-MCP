@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Built as an example inside the pinned SpacemanDMM workspace.
+mod call_analysis;
 use dreammaker as dm;
 use dm::objtree::{ObjectTree, TypeRef};
 use serde_json::{Value, json};
@@ -52,12 +53,13 @@ fn member(ctx: &dm::Context, ty: TypeRef<'_>, name: &str, proc_kind: bool) -> Op
 }
 fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize) -> Result<Value,String> {
     let path=q["path"].as_str().ok_or("Missing path")?;
-    if path.is_empty() || !path.starts_with('/') { return Err("Expected absolute non-global DM type path".into()); }
-    let ty=tree.find(path).ok_or_else(||format!("Unknown type {path}"))?;
+    if path.is_empty() || !path.starts_with('/') { return Err("Expected absolute DM type path".into()); }
+    let ty=tree.find(if path=="/"{""}else{path}).ok_or_else(||format!("Unknown type {path}"))?;
     let method=q["method"].as_str().ok_or("Missing method")?;
     let offset=q["offset"].as_u64().unwrap_or(0).min(u32::MAX as u64) as usize;
     let limit=q["limit"].as_u64().unwrap_or(30).clamp(1,100) as usize;
     let mut result = match method {
+        "callees" | "callers" | "callgraph" => call_analysis::query(ctx,tree,q,offset,limit)?,
         "context" => {
             let ancestors=chain(ty)?;
             let ancestry:Vec<_>=ancestors.iter().map(|t|json!({

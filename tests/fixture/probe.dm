@@ -16,3 +16,20 @@
 
 /datum/dm_mcp_reparented/probe_action(amount = 2)
     return ..() + amount
+
+/proc/dm_mcp_global_helper()
+    return 3
+
+/datum/dm_mcp_call_probe
+    var/datum/dm_mcp_call_probe/other
+
+/datum/dm_mcp_call_probe/proc/helper()
+    return 1
+
+/datum/dm_mcp_call_probe/proc/entry()
+    if(helper())
+        src.helper()
+    ::dm_mcp_global_helper()
+    other.helper()
+    call(src, "helper")()
+    return .()

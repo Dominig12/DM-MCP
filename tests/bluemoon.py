@@ -61,6 +61,8 @@ try:
         assert context["members"]["total"] > 0, context
         proc = call(10, "dm_get_proc_context", dict(path="/datum/controller/subsystem", name="fire", limit=5))
         assert proc["implementations"]["total"] > 0, proc
+        calls = call(11, "dm_get_callees", dict(path="/datum/controller/subsystem", name="fire", limit=10))
+        assert "calls" in calls and "coverage" in calls, calls
         print("BlueMoon semantic queries passed:", status, flush=True)
 finally:
     p.stdin.close()

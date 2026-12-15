@@ -18,6 +18,7 @@ try {
     $examples = Join-Path $checkout 'crates/dreammaker/examples'
     New-Item -ItemType Directory -Force $examples | Out-Null
     Copy-Item (Join-Path $PSScriptRoot '../native/dm_mcp_tree.rs') (Join-Path $examples 'dm_mcp_tree.rs')
+    Copy-Item (Join-Path $PSScriptRoot '../native/call_analysis.rs') (Join-Path $examples 'call_analysis.rs')
     Push-Location $checkout
     try {
         rustup toolchain install 1.95.0 --profile minimal
