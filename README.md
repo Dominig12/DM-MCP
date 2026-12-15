@@ -31,7 +31,7 @@ Add to ~/.codex/config.toml (replace paths):
 [mcp_servers.dm]
 command = 'C:\Users\you\DM-MCP\app\dm-mcp.exe'
 startup_timeout_sec = 120
-tool_timeout_sec = 360
+tool_timeout_sec = 1800
 
 [mcp_servers.dm.env]
 DM_MCP_ROOT = 'C:\Projects\BlueMoon-Station'
@@ -60,9 +60,18 @@ If several .dme files exist, configure SpacemanDMM.toml's environment option for
 | dm_hover | type and documentation at a position |
 | dm_read_source | bounded source lines |
 | dm_check_errors | DreamChecker diagnostics / parse-only |
-| dm_compile | real BYOND compilation, explicitly enabled |
+| dm_build_info | inspect detected build backend, profiles and pinned versions without execution |
+| dm_compile | project-native or direct BYOND compilation, explicitly enabled |
 
 Source positions are one-based, columns count UTF-16 code units. LSP responses use standard zero-based coordinates and file URIs. Symbol search supports /type, proc/name, var/name and #macro queries. Results may be truncated; use offset and limit for arrays. The type object reports direct members, not a fully flattened inheritance graph.
+
+## SS13 / BlueMoon builds
+
+When the workspace contains tgstation.dme, dependencies.sh and the standard tools/build entry points, dm_compile defaults to the project-native low-memory DM build. For other projects it invokes DreamMaker directly. dm_build_info returns the exact allowlisted invocation and literal dependency versions (no shell evaluation).
+
+Profiles: auto, direct, dm, low-memory, full, tgui, test-hermetic, test-full-map. The last two build test artifacts only; they do not start a world. The native pipeline may download dependencies or generate files as documented by the project. DM_MCP_ALLOW_BUILD=1 authorizes running trusted local project code; it is disabled by default. DM_MCP_DREAMMAKER only applies to direct mode; project builds use the project's compiler discovery. The MCP client timeout should exceed the selected compilation timeout (up to 1800 seconds). For workspaces with additional generated DME files, set DM_MCP_DME=tgstation.dme explicitly. Compilation returns the exit code, elapsed time, and bounded stdout/stderr with both start and end preserved.
+
+An independent BlueMoon compatibility workflow checks out a pinned revision and runs the semantic tools and native DM build on Linux. It does not publish releases or modify BlueMoon. Normal releases still depend on the cross-platform core CI.
 
 ## Build and test
 
@@ -80,4 +89,4 @@ CI builds and integration-tests on Windows and Linux against real upstream Space
 
 ## Scope / limitations
 
-The semantic worker stays alive across requests. FileSystemWatcher invalidates the workspace on source/config changes, directory changes and watcher errors; the next semantic request restarts the worker and fully reparses the environment. A five-minute maximum index age and manual refresh provide fallback for missed events. The worker is discarded on query errors or timeouts. This is not incremental parsing, and external includes or unsaved IDE buffers are not monitored. Next: incremental indexing, diagnostics snapshots, symbol/reference caches, SS13 signal/component/subsystem analysis, DMM/DMI and TGUI tools, native compiler integration tests. Dynamic DM references are not guaranteed complete. BYOND compilation needs an installed compatible version; the CI smoke test intentionally checks the permission gate, not BYOND compilation itself. No DreamDaemon, arbitrary shell, or automatic code edits are exposed. Intended for trusted local source trees (not a filesystem sandbox; symlinks may resolve outside the root).
+The semantic worker stays alive across requests. FileSystemWatcher invalidates the workspace on source/config changes, directory changes and watcher errors; the next semantic request restarts the worker and fully reparses the environment. A five-minute maximum index age and manual refresh provide fallback for missed events. The worker is discarded on query errors or timeouts. This is not incremental parsing, and external includes or unsaved IDE buffers are not monitored. Workspace symbol and type responses are cached per worker with bounded memory (128 entries / 2 million characters). Invalidation discards the cache; index status exposes hit counts and entry counts. Next: incremental indexing, diagnostics snapshots, semantic references, SS13 signal/component/subsystem analysis, DMM/DMI and TGUI tools, native compiler integration tests. Dynamic DM references are not guaranteed complete. BYOND compilation needs an installed compatible version; the core CI smoke test checks the permission gate and build planning; the separate BlueMoon workflow attempts a real native compilation. No DreamDaemon, arbitrary shell, or automatic code edits are exposed. Intended for trusted local source trees (not a filesystem sandbox; symlinks may resolve outside the root).

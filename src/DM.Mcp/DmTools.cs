@@ -13,7 +13,8 @@ public sealed class DmTools(Workspace workspace)
         langserver = workspace.Tool("dm-langserver", "DM_MCP_LANGSERVER"),
         dreamchecker = workspace.Tool("dreamchecker", "DM_MCP_DREAMCHECKER"),
         dreammaker = workspace.Tool(OperatingSystem.IsWindows() ? "dm" : "DreamMaker", "DM_MCP_DREAMMAKER"),
-        buildEnabled = Environment.GetEnvironmentVariable("DM_MCP_ALLOW_BUILD") == "1"
+        buildEnabled = Environment.GetEnvironmentVariable("DM_MCP_ALLOW_BUILD") == "1",
+        buildBackend = ProjectBuild.HasSs13Pipeline(workspace) ? "ss13" : "dreammaker"
     });
 
     [McpServerTool(Name = "dm_index_status"), Description("Get persistent semantic worker status, source revision, process ID and worker start count. Does not start a worker.")]
@@ -79,10 +80,17 @@ public sealed class DmTools(Workspace workspace)
         return workspace.Run(workspace.Tool("dreamchecker", "DM_MCP_DREAMCHECKER"), args, timeoutSeconds, cancellationToken);
     }
 
-    [McpServerTool(Name = "dm_compile"), Description("Compile the configured DME with actual BYOND DreamMaker. Writes build artifacts. Requires DM_MCP_ALLOW_BUILD=1; trusted local projects only.")]
-    public Task<string> Compile(int timeoutSeconds = 600, CancellationToken cancellationToken = default)
+    [McpServerTool(Name = "dm_build_info"), Description("Inspect detected project build backend, pinned dependency versions, supported profiles and the exact command without executing it.")]
+    public string BuildInfo(string profile = "auto")
+        => JsonSerializer.Serialize(ProjectBuild.Plan(workspace, profile));
+
+    [McpServerTool(Name = "dm_compile"), Description("Compile via the project build pipeline or BYOND directly. Profiles: auto, direct, dm, low-memory, full, tgui, test-hermetic, test-full-map. Requires DM_MCP_ALLOW_BUILD=1; trusted projects only. Does not launch a game server.")]
+    public async Task<string> Compile(int timeoutSeconds = 600, string profile = "auto", CancellationToken cancellationToken = default)
     {
         if (Environment.GetEnvironmentVariable("DM_MCP_ALLOW_BUILD") != "1") throw new InvalidOperationException("Compilation disabled. Set DM_MCP_ALLOW_BUILD=1 explicitly.");
-        return workspace.Run(workspace.Tool(OperatingSystem.IsWindows() ? "dm" : "DreamMaker", "DM_MCP_DREAMMAKER"), [workspace.Dme()], timeoutSeconds, cancellationToken);
+        var plan = ProjectBuild.Plan(workspace, profile);
+        var output = await workspace.Run(plan.executable, plan.arguments, timeoutSeconds, cancellationToken);
+        using var result = JsonDocument.Parse(output);
+        return JsonSerializer.Serialize(new { plan.backend, plan.profile, result = result.RootElement, exitCode = result.RootElement.GetProperty("exitCode").GetInt32() });
     }
 }

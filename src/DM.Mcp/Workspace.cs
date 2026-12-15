@@ -12,6 +12,11 @@ public sealed class Workspace : IDisposable
     private long indexedRevision = -1;
     private int starts;
     private int requests;
+    private long cacheHits;
+    private int cacheChars;
+    private readonly Dictionary<string, (JsonElement Value, int Chars)> cache = new();
+    private const int CacheBudget = 2_000_000;
+    private const int CacheEntries = 128;
     private DateTime lastStartUtc;
     private static readonly TimeSpan MaxIndexAge = TimeSpan.FromMinutes(5);
 
@@ -40,7 +45,7 @@ public sealed class Workspace : IDisposable
             if (refresh) { Invalidate(); DropWorker(); }
             return JsonSerializer.Serialize(new {
                 revision = Interlocked.Read(ref revision), indexedRevision, workerStarts = starts,
-                semanticRequests = requests, workerPid = worker?.Pid, dirty = worker is null || !worker.IsAlive || indexedRevision != Interlocked.Read(ref revision) || DateTime.UtcNow - lastStartUtc >= MaxIndexAge,
+                semanticRequests = requests, cacheHits, cacheEntries = cache.Count, cacheChars, workerPid = worker?.Pid, dirty = worker is null || !worker.IsAlive || indexedRevision != Interlocked.Read(ref revision) || DateTime.UtcNow - lastStartUtc >= MaxIndexAge,
                 mode = "persistent-worker/full-reparse-on-invalidation"
             });
         }
@@ -51,6 +56,8 @@ public sealed class Workspace : IDisposable
         worker?.Dispose();
         worker = null;
         indexedRevision = -1;
+        cache.Clear();
+        cacheChars = 0;
     }
     public void Dispose()
     {
@@ -117,10 +124,11 @@ public sealed class Workspace : IDisposable
     public async Task<string> Run(string executable, IEnumerable<string> args, int timeout, CancellationToken token)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
-        limit.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(timeout, 1, 900)));
+        limit.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(timeout, 1, 1800)));
         await gate.WaitAsync(limit.Token);
         try
         {
+            var stopwatch = Stopwatch.StartNew();
             using var process = Process.Start(StartInfo(executable, args)) ?? throw new InvalidOperationException("Cannot start process.");
             try
             {
@@ -128,7 +136,7 @@ public sealed class Workspace : IDisposable
                 var stdout = Capture(process.StandardOutput, limit.Token);
                 var stderr = Capture(process.StandardError, limit.Token);
                 await process.WaitForExitAsync(limit.Token);
-                return JsonSerializer.Serialize(new { exitCode = process.ExitCode, stdout = await stdout, stderr = await stderr });
+                return JsonSerializer.Serialize(new { exitCode = process.ExitCode, elapsedMs = stopwatch.ElapsedMilliseconds, stdout = await stdout, stderr = await stderr });
             }
             finally { Kill(process); }
         }
@@ -142,17 +150,24 @@ public sealed class Workspace : IDisposable
     }
     private static async Task<string> Capture(StreamReader reader, CancellationToken token)
     {
-        var output = new StringBuilder();
+        const int half = 12000;
+        var head = new StringBuilder();
+        var tail = new StringBuilder();
         var buffer = new char[4096];
-        var truncated = false;
+        long total = 0;
         int n;
         while ((n = await reader.ReadAsync(buffer.AsMemory(), token)) > 0)
         {
-            var take = Math.Min(n, 24000 - output.Length);
-            if (take > 0) output.Append(buffer, 0, take);
-            if (take < n) truncated = true;
+            total += n;
+            var take = Math.Min(n, half - head.Length);
+            if (take > 0) head.Append(buffer, 0, take);
+            if (take < n)
+            {
+                tail.Append(buffer, take, n - take);
+                if (tail.Length > half) tail.Remove(0, tail.Length - half);
+            }
         }
-        return output.ToString() + (truncated ? "\n[output truncated]" : "");
+        return head.ToString() + (total > half * 2 ? "\n[output truncated; end follows]\n" : "") + tail.ToString();
     }
     public async Task<string> Semantic(string method, object parameters, string? document, int offset, int limit, CancellationToken token)
     {
@@ -165,6 +180,14 @@ public sealed class Workspace : IDisposable
             for (var attempt = 0; attempt < 2; attempt++)
             {
                 var lsp = await GetWorker(timeout.Token);
+                string? key = document is null && (method is "workspace/symbol" or "experimental/dreammaker/objectTree2")
+                    ? method + "\n" + JsonSerializer.Serialize(parameters) : null;
+                if (key is not null && cache.TryGetValue(key, out var cached) && indexedRevision == Interlocked.Read(ref revision))
+                {
+                    value = cached.Value;
+                    cacheHits++;
+                    break;
+                }
                 var uri = document is null ? null : new Uri(document).AbsoluteUri;
                 if (document is not null)
                 {
@@ -174,7 +197,27 @@ public sealed class Workspace : IDisposable
                 value = await lsp.Request(method, parameters, timeout.Token);
                 if (uri is not null)
                     await lsp.Notify("textDocument/didClose", new { textDocument = new { uri } }, timeout.Token);
-                if (indexedRevision == Interlocked.Read(ref revision)) break;
+                if (indexedRevision == Interlocked.Read(ref revision))
+                {
+                    if (key is not null)
+                    {
+                        var size = value.GetRawText().Length + key.Length;
+                        if (size <= CacheBudget / 4)
+                        {
+                            if (cache.Count >= CacheEntries || cacheChars + size > CacheBudget)
+                            {
+                                cache.Clear();
+                                cacheChars = 0;
+                            }
+                            if (!cache.ContainsKey(key))
+                            {
+                                cache.Add(key, (value, size));
+                                cacheChars += size;
+                            }
+                        }
+                    }
+                    break;
+                }
                 if (attempt == 1) throw new InvalidOperationException("Workspace changed during analysis; retry after edits settle.");
             }
             requests++;

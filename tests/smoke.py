@@ -42,6 +42,13 @@ try:
     status = call(60, "dm_index_status", {})
     assert status["workerStarts"] == 1 and not status["dirty"], status
     assert status["semanticRequests"] == 2, status
+    assert status["cacheEntries"] == 2, status
+    again = call(66, "dm_get_type", dict(path="/datum/dm_mcp_probe"))
+    assert again == tree
+    assert call(67, "dm_index_status", {})["cacheHits"] == 1
+    plan = call(68, "dm_build_info", {})
+    assert plan["backend"] == "dreammaker" and plan["profile"] == "direct", plan
+    assert not plan["enabled"], plan
     source_file = root / "probe.dm"
     with source_file.open("a", encoding="utf-8") as f:
         f.write("\n/datum/dm_mcp_added\n    var/added_value = 2\n")
@@ -53,6 +60,7 @@ try:
     assert status["dirty"], status
     updated = call(61, "dm_get_type", dict(path="/datum/dm_mcp_added"))
     assert any(v["name"] == "added_value" for v in updated["vars"]), updated
+    assert call(69, "dm_index_status", {})["cacheEntries"] == 1
     status = call(62, "dm_index_status", {})
     assert status["workerStarts"] >= 2 and not status["dirty"], status
     before = status["workerStarts"]
@@ -65,6 +73,21 @@ try:
     assert check["exitCode"] == 0, check
     denied = request(8, "tools/call", dict(name="dm_compile", arguments={}))
     assert denied.get("isError"), denied
+    # Exercise project detection and allowlisted plans without executing fixture scripts.
+    (root / "tgstation.dme").write_text("", encoding="utf-8")
+    (root / "dependencies.sh").write_text("export BYOND_MAJOR=516\nexport BYOND_MINOR=1689\nexport SPACEMAN_DMM_VERSION=suite-1.12\n", encoding="utf-8")
+    build_dir = root / "tools" / "build"
+    build_dir.mkdir(parents=True)
+    for name in ("build.js", "build", "build.bat"):
+        (build_dir / name).write_text("", encoding="utf-8")
+    plan = call(70, "dm_build_info", {})
+    assert plan["profile"] == "low-memory" and plan["backend"] == "ss13", plan
+    assert plan["arguments"][-2:] == ["dm", "-DLOWMEMORYMODE"], plan
+    assert plan["dependencies"]["BYOND"] == "516.1689", plan
+    plan = call(71, "dm_build_info", dict(profile="test-hermetic"))
+    assert "--unit-test-profile=hermetic" in plan["arguments"] and "-DLOWMEMORYMODE" not in plan["arguments"], plan
+    invalid = request(72, "tools/call", dict(name="dm_build_info", arguments=dict(profile="server")))
+    assert invalid.get("isError"), invalid
     print("MCP + real SpacemanDMM integration passed")
 finally:
     p.terminate()

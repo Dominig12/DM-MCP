@@ -1,0 +1,61 @@
+name: BlueMoon compatibility
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'scripts/install-deps.ps1'
+      - '.github/workflows/bluemoon.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: bluemoon-compat-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  native-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: toolkit
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: BlueMoon-Labs/BlueMoon-Station
+          ref: 5114c946b581d1d3e13f455f44e52dd680d65fc8
+          path: station
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.23.0'
+      - name: Install BYOND from BlueMoon's pinned setup
+        working-directory: station
+        env:
+          BYOND_ALLOW_STALE_CACHE: '0'
+        run: |
+          bash tools/ci/install_byond.sh
+          source "$HOME/BYOND/byond/bin/byondsetup"
+          echo "BYOND_SYSTEM=$BYOND_SYSTEM" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH" >> "$GITHUB_ENV"
+          echo "$BYOND_SYSTEM/bin" >> "$GITHUB_PATH"
+      - name: Build toolkit
+        run: dotnet publish toolkit/src/DM.Mcp/DM.Mcp.csproj -c Release -r linux-x64 --self-contained true -p:PublishSingleFile=true -o toolkit/dist/app
+      - name: Install semantic tools
+        shell: pwsh
+        run: ./toolkit/scripts/install-deps.ps1 -Destination (Join-Path $PWD 'toolkit/dist/tools')
+      - name: Native compile and semantic smoke test through MCP
+        run: python3 toolkit/tests/bluemoon.py "$PWD/station" "$PWD/toolkit/dist/app/dm-mcp"
+      - name: Upload compilation log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bluemoon-build-log
+          path: bluemoon-mcp-build.json
+          if-no-files-found: ignore
