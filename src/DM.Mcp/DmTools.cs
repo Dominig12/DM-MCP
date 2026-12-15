@@ -123,6 +123,10 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> Definition(string file, int line, int column, CancellationToken cancellationToken = default)
         => Position("textDocument/definition", file, line, column, 0, 30, cancellationToken);
 
+    [McpServerTool(Name = "dm_prepare_rename"), Description("Read-only reference-based rename preview at a source identifier. Shows exact-token candidate replacements, approximate locations for manual review, file SHA-256, revision and global name collision hints. Never applies edits or claims complete/safe rename. ASCII identifiers and source lines only.")]
+    public Task<string> PrepareRename(string file, int line, int column, string newName, int offset = 0, int limit = 30, long? expectedRevision = null, CancellationToken cancellationToken = default)
+        => workspace.PrepareRename(file, line, column, newName, offset, limit, expectedRevision, cancellationToken);
+
     [McpServerTool(Name = "dm_find_references"), Description("Find statically resolvable references at a source position; dynamic calls may be missing. One-based line and UTF-16 column.")]
     public Task<string> References(string file, int line, int column, int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
         => Position("textDocument/references", file, line, column, offset, limit, cancellationToken);

@@ -73,6 +73,7 @@ If several .dme files exist, configure SpacemanDMM.toml's environment option for
 | dm_find_overrides | descendant procedure definitions |
 | dm_document_symbols | symbols in a DM file |
 | dm_get_definition | source position to definition |
+| dm_prepare_rename | read-only rename candidates, source token checks and collision hints |
 | dm_find_references | statically resolvable references |
 | dm_find_implementations | implementation navigation |
 | dm_hover | type and documentation at a position |
@@ -107,6 +108,10 @@ The native parser captures SpacemanDMM preprocessor annotations and definition h
 ## Virtual dispatch
 
 `dm_get_dispatch_targets` performs class hierarchy analysis using semantic parents, grouping possible effective implementations by definition and counting receiver types. `dm_get_virtual_callers` uses the existing reverse index to find additional potential calls through typed ancestor receivers; explicit parent calls, constructors, unresolved dynamic calls and old same-type definitions are not expanded. `dm_get_callers` can return a separate `virtualCalls` page with `includeVirtual: true`; both pages use the supplied offset and limit, or query the virtual page independently. `dm_get_change_impact` can optionally traverse virtual candidates (`includeVirtual: true`, requires `includeStaticCandidates: true`). The `virtual_candidate` confidence propagates through a witness path. These results are conservative class-hierarchy candidates, not allocation-sensitive or runtime-observed edges. The outgoing call graph remains static by default. Virtual reverse queries cap scanning at 200,000 sites and report lower-bound totals if truncated; impact traversal retains its global edge budget. No expanded virtual edge set is retained in memory.
+
+## Rename preview
+
+`dm_prepare_rename` is a read-only candidate planner over LSP definition, reference and implementation locations. It extracts the ASCII identifier at a one-based cursor and checks each point against the current source text. Only an exact token match yields a candidate replacement range (one-based, end exclusive), with expected text and SHA-256 of the file. Approximate locations are review hints, never guessed edits. Non-ASCII lines, unavailable/external files and linked paths are excluded from replacement candidates. Results are paginated; pass expectedRevision for subsequent pages. Global workspace symbol matches are collision hints, not scope-aware conflict checks. SpacemanDMM references may be incomplete or still building; dynamic references, macro expansions and certain declarations/locals need manual inspection. The tool always reports safeToApply=false and never writes files. This is not a full rename engine.
 
 ## Native semantic graph
 

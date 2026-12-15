@@ -203,6 +203,30 @@ try:
     assert deps["dm_mcp_dispatch_top"]["distance"] == 2 and deps["dm_mcp_dispatch_top"]["witnessResolution"] == "virtual_candidate", virtual_impact
     no_virtual = call(255, "dm_get_change_impact", dict(path=child_path, name="dispatch_ping"))
     assert not no_virtual["impact"]["affected"], no_virtual
+    # Preview is non-mutating and never converts a mismatched point to an edit.
+    original = source_file.read_bytes()
+    source_lines = source_file.read_text(encoding="utf-8").splitlines()
+    rename_line = next(i+1 for i, line in enumerate(source_lines) if line.strip() == "dm_mcp_rename_target()")
+    rename = call(260, "dm_prepare_rename", dict(file="probe.dm", line=rename_line, column=5, newName="dm_mcp_rename_collision", limit=100))
+    assert rename["resolved"] and not rename["safeToApply"] and not rename["writesPerformed"], rename
+    assert rename["oldName"] == "dm_mcp_rename_target" and rename["collisionHints"]["total"] >= 1, rename
+    assert rename["locations"]["total"] >= 2, rename
+    assert any(v["status"] == "exact_token_candidate" and v["replacement"]["line"] == rename_line for v in rename["locations"]["items"]), rename
+    for v in rename["locations"]["items"]:
+        if v["replacement"] is not None:
+            e = v["replacement"]
+            assert source_lines[e["line"]-1][e["startColumn"]-1:e["endColumnExclusive"]-1] == e["expectedText"], v
+            assert e["newText"] == "dm_mcp_rename_collision" and len(v["sha256"]) == 64, v
+        else:
+            assert v["status"] != "exact_token_candidate", v
+    assert source_file.read_bytes() == original
+    first = call(261, "dm_prepare_rename", dict(file="probe.dm", line=rename_line, column=5, newName="dm_mcp_rename_collision", limit=1, expectedRevision=rename["revision"]))
+    assert first["locations"]["nextOffset"] == 1 and first["locations"]["items"] == rename["locations"]["items"][:1], first
+    invalid_name = request(262, "tools/call", dict(name="dm_prepare_rename", arguments=dict(file="probe.dm", line=rename_line, column=5, newName="bad/name")))
+    assert invalid_name.get("isError"), invalid_name
+    call(263, "dm_refresh_index", {})
+    stale_rename = call(264, "dm_prepare_rename", dict(file="probe.dm", line=rename_line, column=5, newName="dm_mcp_rename_collision", expectedRevision=rename["revision"]))
+    assert "error" in stale_rename, stale_rename
     check = call(7, "dm_check_errors", dict(parseOnly=True))
     assert check["exitCode"] == 0 and "Found " in check["stdout"], check
     assert "unknown argument" not in check["stderr"], check

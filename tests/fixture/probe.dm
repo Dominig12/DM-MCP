@@ -112,3 +112,16 @@ var/const/dm_mcp_global_mask = (1 << 4) | 3
 
 /proc/dm_mcp_dispatch_top(datum/dm_mcp_dispatch_base/receiver)
     return dm_mcp_dispatch_call(receiver)
+
+
+/proc/dm_mcp_rename_target()
+    return 17
+
+/proc/dm_mcp_rename_collision()
+    return 23
+
+/proc/dm_mcp_rename_probe()
+    dm_mcp_rename_target()
+    dm_mcp_rename_target()
+    var/text = "dm_mcp_rename_target"
+    return text

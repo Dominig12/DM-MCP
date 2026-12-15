@@ -219,6 +219,53 @@ public sealed class Workspace : IDisposable
         }
         return head.ToString() + (total > half * 2 ? "\n[output truncated; end follows]\n" : "") + tail.ToString();
     }
+    public async Task<string> PrepareRename(string file, int line, int column, string newName, int offset, int limit, long? expectedRevision, CancellationToken token)
+    {
+        RenamePreview.ValidateName(newName);
+        if (line < 1 || column < 1) throw new ArgumentException("Line and column are one-based.");
+        var full = FileInRoot(file, ".dm");
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(300));
+        await gate.WaitAsync(timeout.Token);
+        try
+        {
+            var lsp = await GetWorker(timeout.Token);
+            var current = indexedRevision;
+            if (expectedRevision.HasValue && expectedRevision.Value != current)
+                return JsonSerializer.Serialize(new { error = "Index changed; restart rename preview.", revision = current });
+            var planner = new RenamePreview(this);
+            var source = planner.Load(full);
+            var (oldName, start) = planner.Origin(source, line, column);
+            if (oldName == newName) throw new ArgumentException("New name equals old name.");
+            var uri = new Uri(full).AbsoluteUri;
+            var parameters = new { textDocument = new { uri }, position = new { line = line - 1, character = start }, context = new { includeDeclaration = true } };
+            await lsp.Notify("textDocument/didOpen", new { textDocument = new { uri, languageId = "dm", version = 1, text = source.text } }, timeout.Token);
+            JsonElement definitions, references, implementations, symbols;
+            try
+            {
+                definitions = await lsp.Request("textDocument/definition", parameters, timeout.Token);
+                references = await lsp.Request("textDocument/references", parameters, timeout.Token);
+                implementations = await lsp.Request("textDocument/implementation", parameters, timeout.Token);
+                // The pinned LSP builds its reference table asynchronously.
+                // Retry a bounded number of times; empty is never proof of absence.
+                for (int i = 0; i < 3 && references.ValueKind == JsonValueKind.Null && implementations.ValueKind == JsonValueKind.Null; i++)
+                {
+                    await Task.Delay(150 * (i + 1), timeout.Token);
+                    references = await lsp.Request("textDocument/references", parameters, timeout.Token);
+                    implementations = await lsp.Request("textDocument/implementation", parameters, timeout.Token);
+                }
+                symbols = await lsp.Request("workspace/symbol", new { query = newName }, timeout.Token);
+            }
+            finally { await lsp.Notify("textDocument/didClose", new { textDocument = new { uri } }, timeout.Token); }
+            var result = planner.Build(source, new RenamePreview.Point(uri, line - 1, start), oldName, newName,
+                definitions, references, implementations, symbols, offset, limit, current);
+            if (current != Interlocked.Read(ref revision))
+                return JsonSerializer.Serialize(new { error = "Workspace changed during rename preview; retry.", revision = Interlocked.Read(ref revision) });
+            return result;
+        }
+        catch { DropWorker(); throw; }
+        finally { gate.Release(); }
+    }
     public async Task<string> Semantic(string method, object parameters, string? document, int offset, int limit, CancellationToken token, int childrenOffset = 0, int varsOffset = 0, int procsOffset = 0, long? expectedRevision = null)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
