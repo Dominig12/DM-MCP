@@ -13,5 +13,6 @@ var builder = Host.CreateApplicationBuilder();
 builder.Logging.ClearProviders();
 builder.Logging.AddConsole(o => o.LogToStandardErrorThreshold = LogLevel.Trace);
 builder.Services.AddSingleton<Workspace>();
-builder.Services.AddMcpServer().WithStdioServerTransport().WithToolsFromAssembly();
+builder.Services.AddMcpServer().WithStdioServerTransport();
+ToolGroups.Register(builder.Services);
 await builder.Build().RunAsync();

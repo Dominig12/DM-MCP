@@ -14,7 +14,7 @@ png += chunk(b'IDAT', zlib.compress((b'\0' + b'\0'*16)*2)) + chunk(b'IEND', b'')
 (root / "probe.dmi").write_bytes(png)
 config_file = Path(temp.name) / "dm-mcp.json"
 config_file.write_text(json.dumps(dict(root="fixture", dme="probe.dme", maxIndexAgeSeconds=900, editSettleMilliseconds=80, defaultBuildProfile="auto")), encoding="utf-8")
-env = dict(os.environ, DM_MCP_CONFIG=str(config_file), DM_MCP_INDEX_MAX_AGE_SECONDS="600")
+env = dict(os.environ, DM_MCP_CONFIG=str(config_file), DM_MCP_INDEX_MAX_AGE_SECONDS="600", DM_MCP_TOOL_GROUPS="all")
 for key in ("DM_MCP_ROOT","DM_MCP_DME","DM_MCP_EDIT_SETTLE_MS","DM_MCP_BUILD_PROFILE","DM_MCP_ALLOW_BUILD","DM_MCP_ALLOW_RUNTIME","DM_MCP_ALLOW_TRUSTED_RUNTIME","DM_MCP_ALLOW_DEBUG","DM_MCP_DEBUG_PORT"):
     env.pop(key, None)
 p = subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8", env=env)
@@ -370,6 +370,32 @@ try:
         assert result.get("isError"),result
     (root/"bad_profile.json").write_text(json.dumps([dict(name="sendmaps",value=10,calls=1)]),encoding="utf-8")
     assert request(344,"tools/call",dict(name="dm_profile_read",arguments=dict(file="bad_profile.json"))).get("isError")
+    inventory=call(350,"dm_list_procedures",dict(scope="/",descendants=False,query="dm_mcp_rename"))
+    assert inventory["summary"]["groups"]>=2,inventory
+    observed=call(351,"dm_profile_coverage",dict(file="profile.json",scope="/",descendants=False,query="dm_mcp_rename"))
+    coverage=observed["analysis"]
+    assert coverage["summary"]["observed"]==1 and coverage["summary"]["notObserved"]>=1,coverage
+    assert coverage["summary"]["groups"]==inventory["summary"]["groups"],coverage
+    assert not observed["sourceIdentityVerified"],observed
+    only=call(352,"dm_profile_coverage",dict(file="profile.json",scope="/",descendants=False,query="dm_mcp_rename",status="observed",expectedRevision=coverage["revision"],expectedSha256=observed["profile"]["sha256"]))
+    assert only["analysis"]["procedures"]["total"]==1,only
+    assert only["analysis"]["procedures"]["items"][0]["calls"]==6,only
+    assert only["analysis"]["summary"]==coverage["summary"],only
+    assert coverage["summary"]["profileNamesOutsideScopeOrUnmatched"]==1,coverage
+    special=[dict(name="/datum/dm_mcp_reparented/proc/probe_action",self=1,total=1,real=1,over=0,calls=2),
+        dict(name="/datum/dm_mcp_reparented/probe_action",self=1,total=1,real=1,over=0,calls=3),
+        dict(name="/datum/dm_mcp_probe/proc/probe_action",self=0,total=0,real=0,over=0,calls=0),
+        dict(name="/datum/dm_mcp_dispatch_base/child/leaf/dispatch_ping",self=1,total=1,real=1,over=0,calls=1),
+        dict(name="unqualified",self=1,total=1,real=1,over=0,calls=1)]
+    (root/"coverage_special.json").write_text(json.dumps(special),encoding="utf-8")
+    alias=call(354,"dm_profile_coverage",dict(file="coverage_special.json",scope="/datum/dm_mcp_reparented",descendants=False))
+    item=alias["analysis"]["procedures"]["items"][0]
+    assert item["ambiguousIdentity"] and item["profileNameCount"]==2 and item["definitionCount"]==2 and item["calls"]==5,item
+    zero=call(355,"dm_profile_coverage",dict(file="coverage_special.json",scope="/datum/dm_mcp_probe",descendants=False))
+    assert zero["analysis"]["summary"]["zeroCalls"]==1 and zero["analysis"]["summary"]["unrecognizedProfileNames"]==1,zero
+    inherited=call(356,"dm_profile_coverage",dict(file="coverage_special.json",scope="/datum/dm_mcp_dispatch_base/child",descendants=True))
+    assert inherited["analysis"]["summary"]["observed"]==0 and inherited["analysis"]["summary"]["notObserved"]==1,inherited
+    assert request(353,"tools/call",dict(name="dm_profile_coverage",arguments=dict(file="profile.json",expectedSha256="bad"))).get("isError")
     check = call(7, "dm_check_errors", dict(parseOnly=True))
     assert check["exitCode"] == 0 and "Found " in check["stdout"], check
     assert "unknown argument" not in check["stderr"], check

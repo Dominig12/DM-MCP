@@ -14,6 +14,7 @@ public sealed class DmTools(Workspace workspace)
         dreamchecker = workspace.Tool("dreamchecker", "DM_MCP_DREAMCHECKER"),
         dreammaker = workspace.Tool(OperatingSystem.IsWindows() ? "dm" : "DreamMaker", "DM_MCP_DREAMMAKER"),
         buildEnabled = Environment.GetEnvironmentVariable("DM_MCP_ALLOW_BUILD") == "1",
+        toolGroups = ToolGroups.Info(),
         buildBackend = ProjectBuild.HasSs13Pipeline(workspace) ? "ss13" : "dreammaker"
     });
 
@@ -256,6 +257,14 @@ public sealed class DmTools(Workspace workspace)
 
     [McpServerTool(Name = "dm_debug_close"), Description("Close owned adapter; request disconnect without terminating the externally managed debuggee.")]
     public Task<string> DebugClose(string sessionId,CancellationToken cancellationToken=default)=>workspace.Debugger.Close(sessionId,cancellationToken);
+
+    [McpServerTool(Name = "dm_list_procedures"), Description("Inventory source-defined procedure groups with parsed bodies, by lexical owner scope and optional case-sensitive name substring. Excludes builtins; paginated per revision.")]
+    public Task<string> ListProcedures(string scope="/",bool descendants=true,string query="",int offset=0,int limit=30,long? expectedRevision=null,CancellationToken cancellationToken=default)
+        => workspace.Graph("procedure_inventory",scope,JsonSerializer.Serialize(new {query,status="all"}),descendants,offset,limit,cancellationToken,expectedRevision:expectedRevision);
+
+    [McpServerTool(Name = "dm_profile_coverage"), Description("Compare cumulative profile call observations to current source-defined procedure groups. Counts observed, zero-call and absent names; no line/branch coverage or proof of artifact identity.")]
+    public Task<string> ProfileCoverage(string file,string scope="/",bool descendants=true,string query="",string status="all",int offset=0,int limit=30,string? expectedSha256=null,long? expectedRevision=null,string timeMode="total",CancellationToken cancellationToken=default)
+        => ProfileAnalysis.Coverage(workspace,file,scope,descendants,query,status,offset,limit,expectedSha256,expectedRevision,timeMode,cancellationToken);
 
     [McpServerTool(Name = "dm_profile_read"), Description("Read a workspace JSON export of cumulative BYOND procedure profiling (name/self/total/real/over/calls). Rank by self/total/real/over/calls/selfPerCall/totalPerCall; optional current-DME resolution of up to 16 page entries. No active profiling or average-mode imports.")]
     public Task<string> ProfileRead(string file,string sort="self",string query="",int offset=0,int limit=30,string? expectedSha256=null,string timeMode="total",bool resolve=false,long? expectedRevision=null,CancellationToken cancellationToken=default)

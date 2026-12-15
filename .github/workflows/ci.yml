@@ -52,6 +52,8 @@ jobs:
           if ($LASTEXITCODE) { throw 'Runtime smoke test failed' }
           python tests/debug.py (Join-Path $PWD 'dist/app/${{ matrix.exe }}')
           if ($LASTEXITCODE) { throw 'DAP smoke test failed' }
+          python tests/tool_groups.py (Join-Path $PWD 'dist/app/${{ matrix.exe }}')
+          if ($LASTEXITCODE) { throw 'Tool groups smoke test failed' }
       - name: Package
         shell: pwsh
         run: |

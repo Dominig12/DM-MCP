@@ -1,0 +1,55 @@
+using System.Reflection;
+using Microsoft.Extensions.DependencyInjection;
+using ModelContextProtocol.Server;
+
+internal static class ToolGroups
+{
+    private static readonly Dictionary<string,string[]> Groups=new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["core"]=["dm_workspace_info","dm_get_project_config","dm_get_performance","dm_index_status","dm_refresh_index","dm_read_source"],
+        ["dependencies"]=["dm_list_project_files","dm_get_file_dependencies","dm_preprocessor_info","dm_find_macros","dm_get_macro","dm_find_macro_uses","dm_get_includes"],
+        ["resources"]=["dm_get_map_info","dm_find_map_objects","dm_get_tile","dm_get_icon_states","dm_find_resource_references","dm_validate_map_types","dm_validate_resource_paths","dm_validate_icon_state"],
+        ["build"]=["dm_get_diagnostics","dm_check_errors","dm_build_info","dm_compile"],
+        ["debug"]=["dm_debug_info","dm_debug_open","dm_debug_attach","dm_debug_status","dm_debug_events","dm_debug_set_breakpoints","dm_debug_configure","dm_debug_threads","dm_debug_stack","dm_debug_scopes","dm_debug_variables","dm_debug_control","dm_debug_close","dm_debug_exception_info"],
+        ["runtime"]=["dm_resolve_runtime_procedures","dm_runtime_incidents","dm_runtime_analyze","dm_runtime_info","dm_runtime_start","dm_runtime_status","dm_runtime_stop","dm_runtime_restart","dm_runtime_logs","dm_runtime_errors"],
+        ["profile"]=["dm_profile_coverage","dm_profile_read","dm_profile_compare"],
+        ["semantic"]=["dm_search_symbols","dm_get_type","dm_get_var_context","dm_list_variables","dm_evaluate_constant","dm_get_type_context","dm_get_proc_context","dm_get_dispatch_targets","dm_get_virtual_callers","dm_get_callees","dm_get_callers","dm_get_call_graph","dm_get_change_impact","dm_find_subtypes","dm_find_overrides","dm_document_symbols","dm_get_definition","dm_prepare_rename","dm_find_references","dm_hover","dm_find_implementations","dm_list_procedures"],
+    };
+    private static string[] Selection()
+    {
+        var raw=Environment.GetEnvironmentVariable("DM_MCP_TOOL_GROUPS");
+        var selected=string.IsNullOrWhiteSpace(raw)?new[]{"all"}:raw.Split(',',StringSplitOptions.RemoveEmptyEntries|StringSplitOptions.TrimEntries);
+        if(selected.Length==0||selected.Any(n=>!n.Equals("all",StringComparison.OrdinalIgnoreCase)&&!Groups.ContainsKey(n)))
+            throw new ArgumentException("DM_MCP_TOOL_GROUPS: use all or comma-separated "+string.Join(", ",Groups.Keys));
+        return selected;
+    }
+    internal static object Info()
+    {
+        var selected=Selection();
+        var all=selected.Contains("all",StringComparer.OrdinalIgnoreCase);
+        return Groups.Select(g=>new {group=g.Key,tools=g.Value.Length,enabled=all||g.Key=="core"||selected.Contains(g.Key,StringComparer.OrdinalIgnoreCase)}).ToArray();
+    }
+    internal static void Register(IServiceCollection services)
+    {
+        var methods=typeof(DmTools).GetMethods(BindingFlags.Public|BindingFlags.Instance)
+            .Select(m=>(method:m,attribute:m.GetCustomAttribute<McpServerToolAttribute>()))
+            .Where(m=>m.attribute is not null).ToArray();
+        var declared=Groups.Values.SelectMany(n=>n).ToArray();
+        var actual=methods.Select(m=>m.attribute!.Name!).ToArray();
+        if(declared.Length!=actual.Length||!declared.ToHashSet(StringComparer.Ordinal).SetEquals(actual))
+            throw new InvalidOperationException("DM-MCP tool grouping must cover every tool exactly once.");
+        var selected=Selection();
+        var enabled=new HashSet<string>(Groups["core"],StringComparer.Ordinal);
+        foreach(var group in selected)
+        {
+            if(group.Equals("all",StringComparison.OrdinalIgnoreCase))enabled.UnionWith(declared);
+            else enabled.UnionWith(Groups[group]);
+        }
+        foreach(var entry in methods.Where(m=>enabled.Contains(m.attribute!.Name!)))
+        {
+            var method=entry.method;
+            services.AddSingleton<McpServerTool>(provider=>McpServerTool.Create(method,
+                new DmTools(provider.GetRequiredService<Workspace>()),new(){Services=provider}));
+        }
+    }
+}

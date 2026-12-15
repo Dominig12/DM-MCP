@@ -71,6 +71,8 @@ with tempfile.TemporaryDirectory() as temp:
             native_profile=call("dm_profile_read",file="native_profile.json",query="profile_probe")
             assert native_profile["procedures"]["total"]>0,native_profile
             print("Native BYOND profile format:",native_profile["profile"]["format"],flush=True)
+            observed=call("dm_profile_coverage",file="native_profile.json",scope="/",descendants=False,query="profile_probe")
+            assert observed["analysis"]["summary"]["observed"]==1,observed
             for _ in range(150):
                 errors=call("dm_runtime_errors",expectedSession=sid)
                 if errors["items"]:break

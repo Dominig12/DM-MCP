@@ -74,6 +74,99 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse
         result["partial"]=json!(errors>0||result["index"]["partial"].as_bool().unwrap_or(false));
         return Ok(result);
     }
+    if matches!(method,"procedure_inventory"|"profile_coverage"){
+        let scope=q["path"].as_str().unwrap_or("/");
+        if !scope.starts_with('/')||(scope!="/"&&scope.ends_with('/'))||scope.len()>1024{
+            return Err("Expected absolute lexical type scope".into());
+        }
+        let payload=q["name"].as_str().unwrap_or("{}");
+        if payload.len()>8*1024*1024{return Err("Procedure query exceeds 8 MiB".into());}
+        let input:Value=serde_json::from_str(payload).map_err(|e|e.to_string())?;
+        let filter=input["query"].as_str().unwrap_or("");
+        let state=input["status"].as_str().unwrap_or("all");
+        if !matches!(state,"all"|"observed"|"zero_calls"|"not_observed"){
+            return Err("Invalid observation filter".into());
+        }
+        let coverage=method=="profile_coverage";
+        let descendants=q["direct"].as_bool().unwrap_or(true);
+        // No guessed bare names or propagation of an observation to an inherited
+        // implementation. The canonical key is (declaring owner, proc name).
+        let canonical=|raw:&str|->Option<(String,String)>{
+            if !raw.starts_with('/')||raw.len()>1024{return None;}
+            let mut parts:Vec<&str>=raw[1..].split('/').collect();
+            let name=parts.pop()?;
+            if matches!(parts.last().copied(),Some("proc"|"verb")){parts.pop();}
+            let ident=|v:&str|v.as_bytes().first().is_some_and(|c|c.is_ascii_alphabetic()||*c==b'_');
+            let valid=|v:&str|ident(v)&&v.bytes().all(|c|c.is_ascii_alphanumeric()||c==b'_');
+            if !valid(name)||parts.iter().any(|v|!valid(v)){return None;}
+            let owner=if parts.is_empty(){"/".to_owned()}else{format!("/{}",parts.join("/"))};
+            Some((owner,name.to_owned()))
+        };
+        let mut observed=BTreeMap::<(String,String),(u64,usize)>::new();
+        let mut unrecognized=0usize;
+        if coverage{
+            let entries=input["entries"].as_array().ok_or("Missing profile entries")?;
+            if entries.len()>250_000{return Err("Profile entry capacity exceeded".into());}
+            for entry in entries{
+                let raw=entry["name"].as_str().ok_or("Missing profile name")?;
+                let calls=entry["calls"].as_u64().ok_or("Invalid profile calls")?;
+                let Some(key)=canonical(raw)else{unrecognized+=1;continue;};
+                let item=observed.entry(key).or_default();
+                item.0=item.0.checked_add(calls).ok_or("Call count overflow")?;
+                item.1+=1;
+            }
+        }
+        let mut groups=BTreeMap::<(String,String),(usize,Vec<dm::Location>)>::new();
+        for ty in tree.iter_types(){
+            let owner=if ty.is_root(){"/"}else{ty.path.as_str()};
+            let in_scope=owner==scope||(descendants&&(scope=="/"||owner.strip_prefix(scope).is_some_and(|s|s.starts_with('/'))));
+            if !in_scope{continue;}
+            for p in ty.iter_self_procs(){
+                if p.is_builtin()||p.get().code.is_none()||!p.name().contains(filter){continue;}
+                let key=(owner.to_owned(),p.name().to_owned());
+                let (count,locations)=groups.entry(key).or_default();
+                *count+=1;
+                if locations.len()<8{locations.push(p.get().location);}
+            }
+        }
+        let total=groups.len();
+        let mut positive=0usize;let mut zero=0usize;let mut absent=0usize;
+        let mut ambiguous=0usize;let mut definitions=0usize;let mut matched_names=0usize;
+        let offset=q["offset"].as_u64().unwrap_or(0).min(u32::MAX as u64) as usize;
+        let limit=q["limit"].as_u64().unwrap_or(30).clamp(1,100) as usize;
+        let mut filtered=0usize;let mut bytes=0usize;let mut items=Vec::new();let mut capped=false;
+        for ((owner,name),(count,locations)) in groups{
+            definitions+=count;
+            let key=(owner.clone(),name.clone());
+            let evidence=observed.get(&key);
+            let status=if !coverage{"not_checked"}else{match evidence{
+                Some((calls,names))=>{matched_names+=*names;if *calls>0{positive+=1;"observed"}else{zero+=1;"zero_calls"}},
+                None=>{absent+=1;"not_observed"}
+            }};
+            let ambiguous_identity=count>1||evidence.is_some_and(|(_,names)|*names>1);
+            if ambiguous_identity{ambiguous+=1;}
+            if state!="all"&&state!=status{continue;}
+            let index=filtered;filtered+=1;
+            if index<offset||items.len()>=limit||capped{continue;}
+            let v=json!({"owner":owner,"name":name,"status":status,"calls":evidence.map(|(calls,_)|*calls),
+                "profileNameCount":evidence.map_or(0,|(_,n)|*n),"definitionCount":count,
+                "ambiguousIdentity":ambiguous_identity,
+                "locations":locations.iter().take(8).map(|&l|loc(ctx,l)).collect::<Vec<_>>(),
+                "locationsTruncated":count>locations.len()});
+            bytes+=v.to_string().len();if bytes>100_000{capped=true;continue;}items.push(v);
+        }
+        let start=offset.min(filtered);let end=start+items.len();
+        let summary=if coverage{json!({"groups":total,"definitions":definitions,"observed":positive,"zeroCalls":zero,"notObserved":absent,
+            "ambiguousGroups":ambiguous,"matchedProfileNames":matched_names,
+            "unrecognizedProfileNames":unrecognized,"profileNamesOutsideScopeOrUnmatched":observed.values().map(|(_,n)|*n).sum::<usize>()-matched_names,
+            "observedFraction":if total>0{Some(positive as f64/total as f64)}else{None}})}
+            else{json!({"groups":total,"definitions":definitions,"ambiguousGroups":ambiguous})};
+        return Ok(json!({"scope":scope,"lexicalDescendants":descendants,"query":filter,"statusFilter":state,"summary":summary,
+            "procedures":{"total":filtered,"offset":start,"returned":items.len(),"nextOffset":if end<filtered&&end>start{Some(end)}else{None},
+                "oversizedItem":end==start&&start<filtered,"items":items},
+            "parseErrors":errors,"partial":errors>0,
+            "coverage":"Source-defined procedure groups with parsed bodies, excluding builtins. Lexical owner scope; /proc/ and /verb/ markers normalized. No inherited attribution, override-index inference, statement coverage or proof of artifact identity. Missing profile names are not evidence of non-execution."}));
+    }
     if method=="runtime_procs"{
         let raw=q["name"].as_str().ok_or("Missing procedure list")?;
         let inputs:Vec<String>=serde_json::from_str(raw).map_err(|e|e.to_string())?;

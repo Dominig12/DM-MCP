@@ -166,6 +166,18 @@ internal static class ProfileAnalysis
             calls=p.rows.Values.Sum(r=>r.calls),procedures=p.rows.Count},procedures=Page(rows,offset,limit),semantic,
             coverage="Cumulative procedure profile; time fields are seconds. Self share uses sum of recorded self times, not wall-clock utilization. Inclusive total/real times overlap and must not be summed as world runtime. Duplicate raw names are aggregated; source resolution is a current-DME candidate only."});
     }
+    internal static async Task<string> Coverage(Workspace workspace,string file,string scope,bool descendants,string query,string status,int offset,int limit,
+        string? expectedSha256,long? expectedRevision,string timeMode,CancellationToken token)
+    {
+        ValidateMode(timeMode);
+        if(scope.Length>1024||query.Length>1024)throw new ArgumentException("Scope/query too long.");
+        var p=await Load(workspace,file,expectedSha256,token);
+        var payload=JsonSerializer.Serialize(new {query,status,entries=p.rows.Values.Select(r=>new {r.name,r.calls})});
+        if(System.Text.Encoding.UTF8.GetByteCount(payload)>8*1024*1024)throw new ArgumentException("Profile observation payload exceeds 8 MiB.");
+        using var answer=JsonDocument.Parse(await workspace.Graph("profile_coverage",scope,payload,descendants,offset,limit,token,expectedRevision:expectedRevision));
+        return JsonSerializer.Serialize(new {profile=Identity(p),timeMode,analysis=answer.RootElement,
+            sourceIdentityVerified=false,coverage="Observed procedure-group fraction in the selected current source scope, not line or branch coverage. No source-to-DMB identity proof; do not treat notObserved as unexecuted."});
+    }
     private static decimal? Duration(decimal? d)
     {
         if(d.HasValue&&(d.Value<0.000001m||d.Value>1_000_000_000_000m))throw new ArgumentException("Capture duration must be between 0.000001 and 10^12 seconds.");

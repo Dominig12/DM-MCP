@@ -105,6 +105,8 @@ If several .dme files exist, configure SpacemanDMM.toml's environment option for
 | dm_debug_variables | inspect variables at stopped epoch |
 | dm_debug_control | pause, continue and step |
 | dm_debug_close | detach and close owned adapter |
+| dm_list_procedures | inventory source procedure groups by lexical owner scope |
+| dm_profile_coverage | observed procedure groups compared to cumulative profile |
 | dm_profile_read | import cumulative BYOND procedure profiles and rank hotspots |
 | dm_profile_compare | compare snapshots with optional duration normalization |
 | dm_runtime_incidents | retained runtime error groups and heuristic stack candidates |
@@ -186,6 +188,14 @@ dm_runtime_incidents groups recognized runtime error headers with up to 32 subse
 Use the built-in BYOND profiler, e.g. world.Profile(PROFILE_START) then world.Profile(PROFILE_STOP, format="json"), and save the exported JSON in the workspace. Do not use PROFILE_AVERAGE for these tools. The MCP host does not enable profiling, inject code or connect to a production world. The format is based on the six columns documented at https://ref.dm-lang.org/world/proc/Profile. dm_profile_read accepts arrays of named records, row arrays, headered flat arrays and recognized array containers (procs, procedures, data, rows, profile). It rejects unsupported schemas including sendmaps. Rank by self, total, real, over, calls, selfPerCall, totalPerCall. Time values are interpreted as seconds; per-call values are milliseconds. Duplicate raw names are aggregated, with occurrences reported. Optional resolve maps up to 16 entries on the requested page to current semantic definitions. File SHA-256 supports stable pagination.
 
 dm_profile_compare matches raw names, returns signed deltas and optional duration-normalized rates when both capture durations are provided. New/absent names and undefined per-call metrics have null deltas; zero baseline has null percent. Only matched rows are ranked by delta (descending); compare equivalent workloads. Inclusive timings overlap, so their sum is not total runtime. No line coverage or active profiler control. The caller must attest cumulative mode; an exported file may not encode whether PROFILE_AVERAGE was used. Maximum 32 MiB and 250,000 rows per input. The native runtime smoke exports a real BYOND profile for validation.
+
+## Procedure inventory and observed coverage
+
+dm_list_procedures inventories groups of source-defined procedures with parsed bodies, excluding builtins, using a lexical owner scope ("/" with descendants=false means global procedures only). dm_profile_coverage joins the same inventory with a cumulative profile, matching exact owner and procedure name after normalization of /proc/ and /verb/ markers. Positive calls indicate an observed group, zero-call rows are distinguished from absent rows. Same-owner overrides are grouped; multiple profile names or definitions mark ambiguous identity. No attribution to inherited procedures, no line/branch coverage or proof of source-to-DMB identity. Summary counts cover the scope before applying the observation status filter; pages include source locations, revision and profile SHA-256. Payload bound 8 MiB; oversized inputs fail explicitly.
+
+## Tool groups
+
+By default all tools remain registered. Set DM_MCP_TOOL_GROUPS to a comma-separated selection (core, semantic, dependencies, resources, build, runtime, debug, profile), or all. Core tools are always included. Example: DM_MCP_TOOL_GROUPS=semantic,dependencies exposes only core, semantic and dependency tools; DM_MCP_TOOL_GROUPS=profile exposes only core plus profiler tools. Tools outside the selection are not registered or callable; this reduces schemas advertised by tools/list, not just descriptions. Restart the host after changing groups. dm_get_project_config reports enabled groups and their tool counts. Group selection is not authorization: build/runtime/debug environment permissions still apply. The registration checks that every attributed tool belongs to exactly one group, so newly added tools must be classified.
 
 ## Native semantic graph
 

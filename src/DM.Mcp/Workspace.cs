@@ -236,7 +236,7 @@ public sealed class Workspace : IDisposable
                 if (current != Interlocked.Read(ref revision)) continue;
                 if (answer.TryGetProperty("error", out var error))
                     return JsonSerializer.Serialize(new { error = error.GetString(), revision = current });
-                if (method is "diagnostics" or "var_context" or "var_list" or "resource_refs" or "resource_types" or "resource_names" or "pp_dependencies" or "pp_membership" or "runtime_procs")
+                if (method is "diagnostics" or "var_context" or "var_list" or "resource_refs" or "resource_types" or "resource_names" or "pp_dependencies" or "pp_membership" or "runtime_procs" or "procedure_inventory" or "profile_coverage")
                 {
                     var data = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(answer.GetProperty("result").GetRawText())!;
                     data["revision"] = JsonSerializer.SerializeToElement(current);
