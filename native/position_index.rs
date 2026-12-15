@@ -152,6 +152,17 @@ fn resolve_point(f:&FileAnnotations,tree:&ObjectTree,location:dm::Location,hover
                         else{resolve_var(r,name.as_str()).map(|(t,l)|var_value(ctx,t,name.as_str(),l,"static_candidate"))});
                     break;
                 }
+                // The parser preserves explicit type qualification independently
+                // of receiver-chain annotations. Resolve only absolute paths.
+                Annotation::TypePathVar(parts,name)=>{
+                    recognized=true;
+                    if parts.iter().all(|(op,_)|*op==PathOp::Slash){
+                        target=tree.type_by_path(parts.iter().map(|(_,n)|n.as_str()))
+                            .and_then(|r|resolve_var(r,name.as_str()))
+                            .map(|(t,l)|var_value(ctx,t,name.as_str(),l,"absolute_type_field"));
+                    }
+                    break;
+                }
                 Annotation::ParentCall=>{
                     recognized=true;target=active_proc.and_then(|p|p.parent_proc()).map(|p|proc_value(ctx,p,"parent_definition"));break;
                 }
@@ -257,6 +268,7 @@ impl PositionIndex{
                 let relevant=match a{
                     Annotation::UnscopedVar(n) if kind!="type"=>n.as_str()==name,
                     Annotation::ScopedVar(_,n) if kind=="var"=>n.as_str()==name,
+                    Annotation::TypePathVar(_,n) if kind=="var"=>n.as_str()==name,
                     Annotation::TypePath(parts) if kind=="type"=>parts.iter().all(|(op,_)|*op==PathOp::Slash)
                         &&parts.nameof()==Some(name),
                     _=>false,
