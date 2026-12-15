@@ -261,6 +261,8 @@ internal sealed class SourceSnapshots(Workspace workspace)
                 bundleRowsMatch=rowsMatch,retainedShards=retained,canAdoptVerifiedWorker=canAdopt,
                 observedDirectoryEntries=directoryEntries,
                 capturedShards=shardFiles is null?(JsonElement?)null:graph.GetProperty("capturedShards"),
+                captureManifest=shardFiles is null?null:new {files=after.files,includes,macroUses=macros,
+                    externalEdges,unknownMacroLocations=unknownMacros,after.skippedLinks,after.skippedVcs},
                 semanticReuseAllowed=false,elapsedMs=Stopwatch.GetElapsedTime(started).TotalMilliseconds,
                 coverage="Fresh parse between two bounded workspace source/config SHA-256 scans. Observed file inventory and include/macro edges participate in the fingerprint. External/untracked files are not hashed; parser observations may omit other inputs. This is not a transactional snapshot or permission to reuse resolved semantic shards. Each page performs a fresh observation."});
             }
@@ -274,6 +276,21 @@ internal sealed class SourceSnapshots(Workspace workspace)
             var graph=await workspace.ExportSnapshotDependencies(analyzer,revision,token,environment:true,shardFiles:shardFiles,
                 acceptWorker:expectedShards.HasValue?Accept:null);
             return verifiedObservation??await Finish(graph,token);
+        }
+        finally{control.Release();}
+    }
+    internal async Task<(Entry[] files,string fingerprint,long revision,string analyzerSha256,int skippedLinks,int skippedVcs)> ObserveManifest(CancellationToken token)
+    {
+        await control.WaitAsync(token);
+        try
+        {
+            var revision=workspace.CurrentRevision;
+            var analyzer=Analyzer();
+            var hash=await HashFile(analyzer,token);
+            var scan=await ScanFiles(token);
+            if(revision!=workspace.CurrentRevision||hash!=await HashFile(analyzer,token))
+                throw new InvalidOperationException("Workspace or analyzer changed during manifest scan; retry.");
+            return(scan.files,Fingerprint(scan.files),revision,hash,scan.skippedLinks,scan.skippedVcs);
         }
         finally{control.Release();}
     }

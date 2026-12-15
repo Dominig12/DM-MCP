@@ -55,6 +55,11 @@ with tempfile.TemporaryDirectory() as temp:
         bundle=h.call("dm_reference_cache_capture",files=["nested.dm"])["bundle"]
         assert bundle["fingerprint"]==fingerprint["fingerprint"] and not bundle["semanticReuseAllowed"],bundle
         assert bundle["shards"][0]["file"]=="nested.dm" and bundle["shards"][0]["uses"]>=1,bundle
+        assert bundle["schema"]==2 and bundle["hasDependencyManifest"],bundle
+        plan=h.call("dm_reference_cache_plan",expectedBundleId=bundle["id"])
+        assert plan["status"]=="planned" and plan["changedFiles"]["total"]==0 and not plan["semanticReuseAllowed"],plan
+        assert plan["shards"][0]["status"] in ("unchanged_candidate","revalidation_required"),plan
+        assert h.call("dm_index_status")["graphStarts"]==0,plan
         assert h.call("dm_reference_cache_info")["bundle"]["id"]==bundle["id"]
         h.deny("dm_reference_cache_capture",files=["nested.dm"])
         saved=h.call("dm_snapshot_capture")["snapshot"]
@@ -81,6 +86,16 @@ with tempfile.TemporaryDirectory() as temp:
     with Host() as h:
         assert h.call("dm_snapshot_info")["snapshot"]["id"]==saved["id"]
         assert h.call("dm_reference_cache_info")["bundle"]["id"]==bundle["id"]
+        plan=h.call("dm_reference_cache_plan",expectedBundleId=bundle["id"],limit=1)
+        assert plan["changedFiles"]["total"]==3 and plan["summary"]["rebuildRequired"]==1,plan
+        shard=plan["shards"][0]
+        assert shard["file"]=="nested.dm" and "historical_dependency_changed" in shard["reasons"],plan
+        assert shard["previousSha256"]==shard["currentSha256"] and not shard["semanticReuseAllowed"],plan
+        next_plan=h.call("dm_reference_cache_plan",expectedBundleId=bundle["id"],
+            expectedSourceFingerprint=plan["sourceFingerprint"],offset=1,limit=1)
+        assert next_plan["changedFiles"]["offset"]==1 and next_plan["shards"]==plan["shards"],next_plan
+        stale_plan=h.call("dm_reference_cache_plan",expectedBundleId=bundle["id"],expectedSourceFingerprint="bad")
+        assert stale_plan["status"]=="source_fingerprint_mismatch",stale_plan
         diff=h.call("dm_snapshot_compare",expectedSnapshot=saved["id"])
         assert diff["summary"]["modified"]==1 and diff["summary"]["removed"]==1 and diff["summary"]["added"]==1,diff
         rows={v["file"].lower():v for v in diff["files"]["items"]}
@@ -102,6 +117,13 @@ with tempfile.TemporaryDirectory() as temp:
         assert h.call("dm_snapshot_compare")["files"]["total"]==0
         replacement=h.call("dm_reference_cache_capture",files=["nested.dm"],expectedBundleId=bundle["id"])["bundle"]
         assert replacement["fingerprint"]!=bundle["fingerprint"] and replacement["id"]!=bundle["id"],replacement
+        # A newly added unrelated file has no historical edge. It is still
+        # not safe to reuse the existing shard without semantic validation.
+        (root/"unobserved.dm").write_text("// new candidate source\\n",encoding="utf-8")
+        time.sleep(.3)
+        uncertain=h.call("dm_reference_cache_plan",expectedBundleId=replacement["id"])
+        assert uncertain["changedFiles"]["total"]==1 and uncertain["summary"]["rebuildRequired"]==0,uncertain
+        assert uncertain["shards"][0]["status"]=="revalidation_required" and not uncertain["semanticReuseAllowed"],uncertain
         stored=next(cache.glob("dm-mcp-references-*.json"))
         tampered=json.loads(stored.read_text(encoding="utf-8"))
         tampered["payload"]["fingerprint"]="corrupt"

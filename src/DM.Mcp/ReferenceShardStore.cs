@@ -4,7 +4,7 @@ using System.Text.Json;
 
 internal sealed class ReferenceShardStore(Workspace workspace)
 {
-    private const int Schema=1, MaxBytes=16*1024*1024, MaxFiles=8;
+    private const int Schema=2, MaxBytes=16*1024*1024, MaxFiles=8;
     private readonly SemaphoreSlim control=new(1,1);
     private static StringComparer Paths=>OperatingSystem.IsWindows()?StringComparer.OrdinalIgnoreCase:StringComparer.Ordinal;
     private static string Hash(byte[] bytes)=>Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
@@ -47,7 +47,7 @@ internal sealed class ReferenceShardStore(Workspace workspace)
         var payload=envelope.GetProperty("payload");
         var id=envelope.GetProperty("sha256").GetString();
         if(id!=Hash(JsonSerializer.SerializeToUtf8Bytes(payload))||
-            payload.GetProperty("schema").GetInt32()!=Schema||
+            payload.GetProperty("schema").GetInt32() is not (1 or Schema)||
             !Paths.Equals(payload.GetProperty("root").GetString(),Path.TrimEndingDirectorySeparator(workspace.Root))||
             !Paths.Equals(payload.GetProperty("dme").GetString(),dme)||
             payload.GetProperty("shards").GetArrayLength()>MaxFiles)
@@ -59,6 +59,8 @@ internal sealed class ReferenceShardStore(Workspace workspace)
         fingerprint=stored.payload.GetProperty("fingerprint").GetString(),
         createdUtc=stored.payload.GetProperty("createdUtc").GetString(),
         allObservedFilesHashed=stored.payload.GetProperty("allObservedFilesHashed").GetBoolean(),
+        schema=stored.payload.GetProperty("schema").GetInt32(),
+        hasDependencyManifest=stored.payload.TryGetProperty("manifest",out _),
         shards=stored.payload.GetProperty("shards").EnumerateArray().Select(s=>new {
             file=s.GetProperty("file").GetString(),uses=s.GetProperty("uses").GetArrayLength(),
             candidateCounts=s.GetProperty("counts").GetArrayLength()
@@ -84,6 +86,92 @@ internal sealed class ReferenceShardStore(Workspace workspace)
             for(FileSystemInfo? item=new FileInfo(file);item is not null;item=item is FileInfo fi?fi.Directory:((DirectoryInfo)item).Parent)
                 if((item.Attributes&FileAttributes.ReparsePoint)!=0)throw new ArgumentException("Linked capture inputs are unsupported.");
         return selected;
+    }
+    // Historical dependency candidates only. A negative edge test never
+    // proves that a DM declaration or macro cannot affect another file.
+    internal async Task<string> PlanInvalidation(string expectedBundleId,string? expectedSourceFingerprint,int offset,int limit,CancellationToken token)
+    {
+        if(string.IsNullOrWhiteSpace(expectedBundleId))throw new ArgumentException("Supply the saved bundle ID.");
+        await control.WaitAsync(token);
+        try
+        {
+            var (path,dme)=Location();
+            var stored=await Load(path,dme,token)??throw new InvalidOperationException("No saved reference bundle.");
+            if(stored.id!=expectedBundleId)throw new InvalidOperationException("Bundle differs; inspect its current ID.");
+            if(!stored.payload.TryGetProperty("manifest",out var manifest))
+                return JsonSerializer.Serialize(new {status="manifest_missing",bundleId=stored.id,semanticReuseAllowed=false,
+                    coverage="Version 1 bundles require recapture for file-level invalidation planning."});
+            var now=await workspace.Snapshots.ObserveManifest(token);
+            if(expectedSourceFingerprint is not null&&expectedSourceFingerprint!=now.fingerprint)
+                return JsonSerializer.Serialize(new {status="source_fingerprint_mismatch",bundleId=stored.id,
+                    sourceFingerprint=now.fingerprint,revision=now.revision,semanticReuseAllowed=false});
+            var entries=manifest.GetProperty("files").Deserialize<SourceSnapshots.Entry[]>()??throw new InvalidOperationException("Missing manifest files.");
+            var includes=manifest.GetProperty("includes").Deserialize<SourceSnapshots.Edge[]>()??throw new InvalidOperationException("Missing include edges.");
+            var macros=manifest.GetProperty("macroUses").Deserialize<SourceSnapshots.Edge[]>()??throw new InvalidOperationException("Missing macro edges.");
+            if(entries.Length>50_000||includes.Length>100_000||macros.Length>100_000||
+                Hash(JsonSerializer.SerializeToUtf8Bytes(entries))!=stored.payload.GetProperty("sourceFingerprint").GetString())
+                throw new InvalidOperationException("Dependency manifest exceeds bounds or differs from source fingerprint.");
+            var old=entries.ToDictionary(e=>e.file,Paths);var current=now.files.ToDictionary(e=>e.file,Paths);
+            var changed=old.Keys.Union(current.Keys,Paths).Where(file=>!old.TryGetValue(file,out var a)||
+                !current.TryGetValue(file,out var b)||a.sha256!=b.sha256).ToHashSet(Paths);
+            var reverse=includes.GroupBy(e=>e.to,Paths).ToDictionary(g=>g.Key,g=>g.Select(e=>e.from).Distinct(Paths).ToArray(),Paths);
+            var macroForward=macros.GroupBy(e=>e.from,Paths).ToDictionary(g=>g.Key,g=>g.Select(e=>e.to).Distinct(Paths).ToArray(),Paths);
+            var reached=new Dictionary<string,int>(Paths);var seen=new HashSet<string>(changed,Paths);
+            var pending=new Queue<(string file,int distance)>(changed.Select(f=>(f,0)));
+            int work=0;bool capped=false;
+            while(pending.TryDequeue(out var item)&&!capped)
+            {
+                foreach(var next in reverse.GetValueOrDefault(item.file,Array.Empty<string>()).Concat(
+                    macroForward.GetValueOrDefault(item.file,Array.Empty<string>())))
+                {
+                    if(++work>200_000||seen.Count>=100_000){capped=true;break;}
+                    if(seen.Add(next)){reached[next]=item.distance+1;pending.Enqueue((next,item.distance+1));}
+                }
+            }
+            bool analyzerChanged=now.analyzerSha256!=stored.payload.GetProperty("analyzerSha256").GetString();
+            bool coverageLimited=!stored.payload.GetProperty("allObservedFilesHashed").GetBoolean()||
+                manifest.GetProperty("externalEdges").GetInt32()!=0||manifest.GetProperty("unknownMacroLocations").GetInt32()!=0||
+                manifest.GetProperty("skippedLinks").GetInt32()!=0||now.skippedLinks!=0||capped;
+            var rows=stored.payload.GetProperty("shards").EnumerateArray().Select(shard=>{
+                var file=shard.GetProperty("file").GetString()!;
+                old.TryGetValue(file,out var previous);current.TryGetValue(file,out var next);
+                var reasons=new List<string>();
+                if(!current.ContainsKey(file))reasons.Add("source_missing");
+                else if(changed.Contains(file))reasons.Add("source_changed");
+                if(reached.ContainsKey(file))reasons.Add("historical_dependency_changed");
+                if(analyzerChanged)reasons.Add("analyzer_changed");
+                if(coverageLimited)reasons.Add("coverage_incomplete");
+                // Even with no historical path, changes elsewhere can add
+                // declarations, override inherited members or alter macros.
+                if(changed.Count>0&&reasons.Count==0)reasons.Add("unmodeled_semantic_dependencies");
+                var status=reasons.Count==0?"unchanged_candidate":
+                    reasons.Any(r=>r is "source_missing" or "source_changed" or "historical_dependency_changed" or "analyzer_changed")?
+                    "rebuild_required":"revalidation_required";
+                return new {file,status,reasons,previousSha256=previous?.sha256,currentSha256=next?.sha256,
+                    historicalDistance=reached.TryGetValue(file,out var distance)?(int?)distance:null,semanticReuseAllowed=false};
+            }).ToArray();
+            var changes=changed.OrderBy(f=>f,StringComparer.Ordinal).Select(file=>new {
+                file,status=!old.ContainsKey(file)?"added":!current.ContainsKey(file)?"removed":"modified",
+                previousSha256=old.GetValueOrDefault(file)?.sha256,currentSha256=current.GetValueOrDefault(file)?.sha256
+            }).ToArray();
+            int start=Math.Clamp(offset,0,changes.Length);var page=new List<object>();int chars=0;
+            foreach(var row in changes.Skip(start).Take(Math.Clamp(limit,1,100)))
+            {
+                chars+=JsonSerializer.Serialize(row).Length;if(chars>80_000)break;page.Add(row);
+            }
+            var end=start+page.Count;
+            if(workspace.CurrentRevision!=now.revision)throw new InvalidOperationException("Workspace changed during invalidation planning.");
+            return JsonSerializer.Serialize(new {status="planned",bundleId=stored.id,revision=now.revision,
+                sourceFingerprint=now.fingerprint,analyzerChanged,coverageLimited,traversalTruncated=capped,
+                changedFiles=new {total=changes.Length,offset=start,returned=page.Count,
+                    nextOffset=end<changes.Length&&end>start?(int?)end:null,oversizedItem=end==start&&start<changes.Length,items=page},
+                shards=rows,summary=new {rebuildRequired=rows.Count(r=>r.status=="rebuild_required"),
+                    revalidationRequired=rows.Count(r=>r.status=="revalidation_required"),
+                    unchangedCandidates=rows.Count(r=>r.status=="unchanged_candidate")},
+                semanticReuseAllowed=false,
+                coverage="Historical include reverse edges and macro definition-to-use edges, combined transitively; no fresh parse. Unmodeled inheritance, new declarations, inactive branches, configuration and external inputs can change resolution anywhere. Candidates are not safe-to-reuse proofs. No disk writes or index mutation."});
+        }
+        finally{control.Release();}
     }
     internal async Task<string> ValidateAndWarm(string expectedBundleId,CancellationToken token)
     {
@@ -142,7 +230,8 @@ internal sealed class ReferenceShardStore(Workspace workspace)
                 externalObservedFiles=observed.GetProperty("externalObservedFiles").GetInt32(),
                 untrackedObservedFiles=observed.GetProperty("untrackedObservedFiles").GetInt32(),
                 unresolvedObservedFiles=observed.GetProperty("unresolvedObservedFiles").GetInt32(),
-                shards=observed.GetProperty("capturedShards"),semanticReuseAllowed=false});
+                shards=observed.GetProperty("capturedShards"),
+                manifest=observed.GetProperty("captureManifest"),semanticReuseAllowed=false});
             var id=Hash(JsonSerializer.SerializeToUtf8Bytes(payload));
             var bytes=JsonSerializer.SerializeToUtf8Bytes(new {sha256=id,payload});
             if(bytes.Length>MaxBytes)throw new InvalidOperationException("Reference bundle exceeds 16 MiB.");
