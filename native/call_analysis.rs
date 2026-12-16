@@ -1604,6 +1604,8 @@ impl<'a> SummaryAnalysis<'a>{
                         }
                     }
                 }
+                Statement::Label{..}|Statement::Break(Some(_))|Statement::Continue(Some(_))=>return Err("labeled_control_flow"),
+                Statement::Goto(_)=>return Err("goto"),
                 _=>return Err("unsupported_statement"),
             }
         }

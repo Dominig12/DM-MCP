@@ -16,28 +16,29 @@ const UNKNOWN:usize=2;
 struct LoopTargets{break_to:usize,continue_to:usize}
 #[derive(Clone,Copy)]
 struct ThrowScope{catch_entry:usize}
+struct LabelScope{name:String,break_to:usize,continue_to:Option<usize>}
 struct Edge{target:usize,kind:&'static str}
 #[derive(Clone,Copy,Default)]
 struct Effect{reads:bool,writes:bool}
-struct Node{kind:&'static str,location:Option<dm::Location>,edges:Vec<Edge>,effect:Effect,declared_name:Option<String>,visible:bool}
+struct Node{kind:&'static str,location:Option<dm::Location>,edges:Vec<Edge>,effect:Effect,declared_name:Option<String>,label_name:Option<String>,visible:bool}
 struct Builder{
     nodes:Vec<Node>,unsupported:BTreeSet<&'static str>,binding:Option<String>,
     selected_declaration:Option<dm::Location>,visible:bool,analysis_issues:BTreeSet<&'static str>,
-    throw_scopes:Vec<ThrowScope>
+    throw_scopes:Vec<ThrowScope>,label_scopes:Vec<LabelScope>
 }
 impl Builder{
     fn new(binding:Option<&str>,selected_declaration:Option<dm::Location>,visible:bool)->Self{
         Self{nodes:vec![
-            Node{kind:"entry",location:None,edges:vec![],effect:Effect::default(),declared_name:None,visible},
-            Node{kind:"exit",location:None,edges:vec![],effect:Effect::default(),declared_name:None,visible},
-            Node{kind:"unknown",location:None,edges:vec![],effect:Effect::default(),declared_name:None,visible},
+            Node{kind:"entry",location:None,edges:vec![],effect:Effect::default(),declared_name:None,label_name:None,visible},
+            Node{kind:"exit",location:None,edges:vec![],effect:Effect::default(),declared_name:None,label_name:None,visible},
+            Node{kind:"unknown",location:None,edges:vec![],effect:Effect::default(),declared_name:None,label_name:None,visible},
         ],unsupported:BTreeSet::new(),binding:binding.map(str::to_owned),selected_declaration,visible,
-            analysis_issues:BTreeSet::new(),throw_scopes:Vec::new()}
+            analysis_issues:BTreeSet::new(),throw_scopes:Vec::new(),label_scopes:Vec::new()}
     }
     fn node(&mut self,kind:&'static str,at:dm::Location)->Result<usize,String>{
         if self.nodes.len()>=MAX_NODES{return Err("Control-flow node capacity exceeded".into());}
         let id=self.nodes.len();
-        self.nodes.push(Node{kind,location:Some(at),edges:vec![],effect:Effect::default(),declared_name:None,visible:self.visible});
+        self.nodes.push(Node{kind,location:Some(at),edges:vec![],effect:Effect::default(),declared_name:None,label_name:None,visible:self.visible});
         Ok(id)
     }
     fn edge(&mut self,from:usize,to:usize,kind:&'static str){
@@ -114,7 +115,10 @@ impl Builder{
     fn unsupported_analysis(&mut self,reason:&'static str){
         if self.binding.is_some(){self.analysis_issues.insert(reason);}
     }
-    fn block(&mut self,b:&Block,mut next:usize,loop_targets:Option<LoopTargets>,depth:usize)->Result<usize,String>{
+    fn block(&mut self,b:&Block,next:usize,loop_targets:Option<LoopTargets>,depth:usize)->Result<usize,String>{
+        self.block_with_label(b,next,loop_targets,depth,None)
+    }
+    fn block_with_label(&mut self,b:&Block,mut next:usize,loop_targets:Option<LoopTargets>,depth:usize,loop_label:Option<usize>)->Result<usize,String>{
         if depth>=MAX_DEPTH{return Err("Control-flow nesting limit exceeded".into());}
         let inherited=self.visible;
         // Build edges backwards, but use lexical visibility from the
@@ -131,12 +135,34 @@ impl Builder{
         if let Some(at)=declaration{self.visible=self.selected_declaration==Some(at);}
         for s in b.iter().rev(){
             if declaration==Some(s.location){self.visible=inherited;}
-            next=self.statement(&s.elem,s.location,next,loop_targets,depth+1)?;
+            next=self.statement(&s.elem,s.location,next,loop_targets,depth+1,loop_label)?;
         }
         self.visible=inherited;
         Ok(next)
     }
-    fn statement(&mut self,s:&Statement,at:dm::Location,next:usize,loop_targets:Option<LoopTargets>,depth:usize)->Result<usize,String>{
+    fn set_label_continue(&mut self,label:Option<usize>,target:usize){
+        if let Some(label)=label{self.label_scopes[label].continue_to=Some(target);}
+    }
+    fn labeled_jump(&mut self,name:&str,at:dm::Location,next:usize,is_break:bool)->Result<usize,String>{
+        let kind=if is_break{"labeled_break"}else{"labeled_continue"};
+        // BYOND permits nested labels with the same spelling. The
+        // nearest enclosing one wins, independently of inner loops.
+        let target=match self.label_scopes.iter().rev().find(|scope|scope.name==name){
+            Some(scope)=>if is_break{Some(scope.break_to)}else{scope.continue_to},
+            None=>{self.unsupported.insert("unresolved_label");None},
+        };
+        let id=if let Some(target)=target{
+            let id=self.node(kind,at)?;
+            self.edge(id,target,if is_break{"break"}else{"continue"});
+            id
+        }else{
+            if !is_break{self.unsupported.insert("labeled_continue_target");}
+            self.opaque(kind,at,next,false)?
+        };
+        self.nodes[id].label_name=Some(name.to_owned());
+        Ok(id)
+    }
+    fn statement(&mut self,s:&Statement,at:dm::Location,next:usize,loop_targets:Option<LoopTargets>,depth:usize,loop_label:Option<usize>)->Result<usize,String>{
         if depth>=MAX_DEPTH{return Err("Control-flow nesting limit exceeded".into());}
         match s{
             Statement::Expr(e)=>{let id=self.simple("expression",at,next)?;self.effect(id,e,true);Ok(id)}
@@ -182,12 +208,14 @@ impl Builder{
             Statement::While{condition,block}|Statement::DoWhile{condition,block}=>{
                 let id=self.node("loop_condition",condition.location)?;
                 self.effect(id,&condition.elem,false);
+                self.set_label_continue(loop_label,id);
                 let body=self.block(block,id,Some(LoopTargets{break_to:next,continue_to:id}),depth)?;
                 self.edge(id,body,"true");self.edge(id,next,"false");
                 Ok(if matches!(s,Statement::DoWhile{..}){body}else{id})
             }
             Statement::ForInfinite{block}=>{
                 let id=self.node("loop_header",at)?;
+                self.set_label_continue(loop_label,id);
                 let body=self.block(block,id,Some(LoopTargets{break_to:next,continue_to:id}),depth)?;
                 self.edge(id,body,"iterate");Ok(id)
             }
@@ -202,32 +230,33 @@ impl Builder{
                 // span. Their locations are explicitly the header point.
                 if let Some(e)=test{self.add_effect(condition,e,false);}
                 let increment=if let Some(s)=inc{
-                    self.statement(s,at,condition,Some(LoopTargets{break_to:next,continue_to:condition}),depth+1)?
+                    self.statement(s,at,condition,Some(LoopTargets{break_to:next,continue_to:condition}),depth+1,None)?
                 }else{condition};
+                self.set_label_continue(loop_label,increment);
                 let body=self.block(block,increment,Some(LoopTargets{break_to:next,continue_to:increment}),depth)?;
                 self.edge(condition,body,if test.is_some(){"true"}else{"iterate"});
                 if test.is_some(){self.edge(condition,next,"false");}
                 let result=if let Some(s)=init{
                     self.visible=outer_visible;
-                    self.statement(s,at,condition,loop_targets,depth+1)?
+                    self.statement(s,at,condition,loop_targets,depth+1,None)?
                 }else{condition};
                 self.visible=outer_visible;
                 Ok(result)
             }
             Statement::ForList(s)=>{
                 let inputs:Vec<&Expression>=s.in_list.iter().collect();
-                self.iterator(at,next,&s.block,&[(s.name.as_str(),s.var_type.as_ref())],&inputs,depth)
+                self.iterator(at,next,&s.block,&[(s.name.as_str(),s.var_type.as_ref())],&inputs,depth,loop_label)
             }
             Statement::ForKeyValue(s)=>{
                 let inputs:Vec<&Expression>=s.in_list.iter().collect();
                 self.iterator(at,next,&s.block,
-                    &[(s.key.as_str(),s.var_type.as_ref()),(s.value.as_str(),s.var_type.as_ref())],&inputs,depth)
+                    &[(s.key.as_str(),s.var_type.as_ref()),(s.value.as_str(),s.var_type.as_ref())],&inputs,depth,loop_label)
             }
             Statement::ForRange(s)=>{
                 let inputs=[&s.start,&s.end];
                 let mut all:Vec<&Expression>=inputs.to_vec();
                 if let Some(step)=&s.step{all.push(step);}
-                self.iterator(at,next,&s.block,&[(s.name.as_str(),s.var_type.as_ref())],&all,depth)
+                self.iterator(at,next,&s.block,&[(s.name.as_str(),s.var_type.as_ref())],&all,depth,loop_label)
             }
             Statement::Break(None)|Statement::Continue(None)=>{
                 let is_break=matches!(s,Statement::Break(_));
@@ -238,10 +267,31 @@ impl Builder{
                     Ok(id)
                 }else{self.opaque(kind,at,next,false)}
             }
-            Statement::Break(Some(_))=>self.opaque("labeled_break",at,next,false),
-            Statement::Continue(Some(_))=>self.opaque("labeled_continue",at,next,false),
-            Statement::Goto(_)=>self.opaque("goto",at,next,false),
-            Statement::Label{..}=>self.opaque("label",at,next,true),
+            Statement::Break(Some(name))=>self.labeled_jump(name.as_str(),at,next,true),
+            Statement::Continue(Some(name))=>self.labeled_jump(name.as_str(),at,next,false),
+            Statement::Goto(name)=>{
+                let id=self.opaque("goto",at,next,false)?;
+                self.nodes[id].label_name=Some(name.to_string());
+                Ok(id)
+            }
+            Statement::Label{name,block}=>{
+                let id=self.node("label",at)?;
+                self.nodes[id].label_name=Some(name.to_string());
+                let label=self.label_scopes.len();
+                self.label_scopes.push(LabelScope{name:name.to_string(),break_to:next,continue_to:None});
+                // Only a single directly contained loop has an unambiguous
+                // continue target in this subset. Never attach a label to
+                // an incidental loop nested under an if, switch or label.
+                let direct_loop=(block.len()==1&&matches!(&block[0].elem,
+                    Statement::While{..}|Statement::DoWhile{..}|Statement::ForInfinite{..}|
+                    Statement::ForLoop{..}|Statement::ForList(_)|Statement::ForKeyValue(_)|Statement::ForRange(_)))
+                    .then_some(label);
+                let result=self.block_with_label(block,next,loop_targets,depth,direct_loop);
+                self.label_scopes.pop();
+                let first=result?;
+                self.edge(id,first,"next");
+                Ok(id)
+            }
             Statement::Spawn{..}=>self.opaque("spawn",at,next,true),
             Statement::Switch{input,cases,default}=>{
                 let input_id=self.node("switch_input",at)?;
@@ -311,7 +361,7 @@ impl Builder{
         }
     }
     fn iterator(&mut self,at:dm::Location,next:usize,b:&Block,
-        bindings:&[(&str,Option<&dm::ast::VarType>)],inputs:&[&Expression],depth:usize)->Result<usize,String>{
+        bindings:&[(&str,Option<&dm::ast::VarType>)],inputs:&[&Expression],depth:usize,loop_label:Option<usize>)->Result<usize,String>{
         let outer_visible=self.visible;
         let declares_selected=bindings.iter().any(|(name,var_type)|
             var_type.is_some()&&self.binding.as_deref()==Some(*name));
@@ -325,6 +375,9 @@ impl Builder{
         self.visible=outer_visible;
         let input=self.node("iterator_input",at)?;
         for e in inputs{self.add_effect(input,e,false);}
+        // Evaluate inputs once, then test availability before *every*
+        // binding, including iterations reached through continue.
+        let header=self.node("iterator_next",at)?;
         let mut binding_ids=Vec::with_capacity(bindings.len());
         for (name,var_type) in bindings{
             let id=self.node("iterator_binding",at)?;
@@ -345,14 +398,16 @@ impl Builder{
             binding_ids.push(id);
         }
         let Some(&first)=binding_ids.first()else{return Err("Iterator loop has no bindings".into());};
+        self.set_label_continue(loop_label,header);
         self.visible=inner_visible;
-        let body=self.block(b,first,Some(LoopTargets{break_to:next,continue_to:first}),depth)?;
+        let body=self.block(b,header,Some(LoopTargets{break_to:next,continue_to:header}),depth)?;
         for (i,&id) in binding_ids.iter().enumerate(){
             let target=binding_ids.get(i+1).copied().unwrap_or(body);
             self.edge(id,target,"next");
         }
-        self.edge(input,first,"next_item");
-        self.edge(input,next,"exhausted");
+        self.edge(input,header,"next");
+        self.edge(header,first,"next_item");
+        self.edge(header,next,"exhausted");
         self.visible=outer_visible;
         Ok(input)
     }
@@ -377,7 +432,7 @@ pub(super) fn query(ctx:&dm::Context,p:ProcRef,offset:usize,limit:usize)->Result
     let edge_count:usize=b.nodes.iter().map(|n|n.edges.len()).sum();
     let rows=b.nodes.iter().enumerate().map(|(id,n)|json!({
         "id":id,"kind":n.kind,"location":n.location.map(|l|loc(ctx,l)),
-        "declaredName":n.declared_name,
+        "declaredName":n.declared_name,"labelName":n.label_name,
         "reachableInGraph":reachable.contains(&id),
         "successors":n.edges.iter().map(|e|json!({"target":e.target,"kind":e.kind})).collect::<Vec<_>>()
     })).collect();
@@ -387,7 +442,7 @@ pub(super) fn query(ctx:&dm::Context,p:ProcRef,offset:usize,limit:usize)->Result
         "nodes":page(rows,offset,limit),"unsupportedConstructs":b.unsupported,
         "allStatementKindsModeled":has_body&&b.unsupported.is_empty(),"complete":false,
         "maxNodes":MAX_NODES,"maxDepth":MAX_DEPTH,
-        "coverage":"Statement-level structural edges only. Conditions are not evaluated. DM-syntax switch statements model one selector input and ordered non-fallthrough case/default branches; C-like case/fallthrough syntax, expression-level short circuiting, implicit runtime exceptions from expressions and calls, runtime scheduling and opaque subtrees are not modeled. Structured for loops model init/test/increment, iterator input plus per-variable binding nodes, and break/continue targets; initializer/increment and iterator locations refer to their header. Try/catch models try and catch entry nodes, catch parameter binding nodes, and explicit throw edges to the nearest enclosing catch; catch clauses are entered only by explicit throws in the modeled CFG, throw edges in a catch block propagate to the next enclosing catch or EXIT, and CRASH always exits without being catchable. Catch parameter type paths are declarations, not exception filters; multiple catch parameters are unsupported. Unreached nodes are not proof of dead code. Node IDs are deterministic within a procedure revision."
+        "coverage":"Statement-level structural edges only. Conditions are not evaluated. DM-syntax switch statements model one selector input and ordered non-fallthrough case/default branches; C-like case/fallthrough syntax, expression-level short circuiting, implicit runtime exceptions from expressions and calls, runtime scheduling and opaque subtrees are not modeled. Structured for loops model init/test/increment, one-time iterator input, a per-iteration next/exhausted header, per-variable binding nodes, and break/continue targets; initializer/increment and iterator locations refer to their header. Label nodes expand lexical bodies; labelName records label and jump names. Labeled break exits the nearest enclosing same-name block. Labeled continue targets the next-iteration point only when that label contains exactly one direct loop (including its increment/test or iterator-next header). Nonenclosing labels and other labeled continue shapes remain unsupported with unmodeled edges. Goto retains its name and an unmodeled edge; no target edge is inferred. Try/catch models try and catch entry nodes, catch parameter binding nodes, and explicit throw edges to the nearest enclosing catch; catch clauses are entered only by explicit throws in the modeled CFG, throw edges in a catch block propagate to the next enclosing catch or EXIT, and CRASH always exits without being catchable. Catch parameter type paths are declarations, not exception filters; multiple catch parameters are unsupported. Unreached nodes are not proof of dead code. Node IDs are deterministic within a procedure revision."
     }))
 }
 
