@@ -142,11 +142,13 @@ fn map_query(map:&Map,q:&Value,offset:usize,limit:usize)->Result<Value,String>{
                         work+=initial-budget;
                         if cut{truncated+=1;limited=true;}
                         if !paths.is_empty(){affected+=1;}
+                        let literal_shape=if paths.is_empty(){None}else{type_constant_paths::literal_path_shape(value,0,&mut 32usize)};
                         for (kind,path) in paths{
                             total+=1;
                             let projected=format!("{}{}",destination,&path[source.len()..]);
                             let row=json!({"kind":kind,"key":map.format_key(key).to_string(),"prefabIndex":index,
-                                "prefabPath":p.path,"overrideName":name.as_str(),"path":path,"projectedPath":projected,
+                                "prefabPath":p.path,"prefabsInEntry":objects.len(),"overrideCount":p.vars.len(),
+                                "literalPathShape":literal_shape,"overrideName":name.as_str(),"path":path,"projectedPath":projected,
                                 "placementCount":uses,"unused":uses==0,"externalPrefab":!matches(&p.path,source,true),
                                 "requiresReview":true,"sourceSpellingVerified":false});
                             let size=row.to_string().len();

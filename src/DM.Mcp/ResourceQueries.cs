@@ -85,9 +85,7 @@ internal static class ResourceQueries
         output["unknownTypesOnPage"]=JsonSerializer.SerializeToElement(rows.Count(row=>!types[row.GetProperty("path").GetString()!]));
         if(includeSourceRanges||semanticCheck)
         {
-            output["sourceRanges"]=JsonSerializer.SerializeToElement(overrideValues?
-                MapTypeMoveRanges.Review("override_ranges_not_supported",rows.Length):
-                await MapTypeMoveRanges.Inspect(full,hash!,map,types,token));
+            output["sourceRanges"]=JsonSerializer.SerializeToElement(await MapTypeMoveRanges.Inspect(full,hash!,map,types,token));
             if(semanticCheck)
             {
                 output["mapTrial"]=JsonSerializer.SerializeToElement(overrideValues?

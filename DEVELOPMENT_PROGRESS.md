@@ -301,3 +301,7 @@ IMPLEMENTED (pending CI): optional source range evidence for map prefab referenc
 ## DMM Type Move: isolated prefab-only map trial
 
 IMPLEMENTED (pending CI): complete bounded selected-map prefab candidates stage exact non-overlapping byte replacements into a temporary copy. Separate native resource worker compares projected dictionary, grid and unchanged parsed override display fingerprints, with worker and copy hashes checked. Reports mismatch categories and no write permission. Tests check unused dictionary entries, unchanged source bytes, and reject partial page trial. Prior build #120 compiled Linux native workers but failed a regression expectation: 18 inferred typed nulls plus two explicit constants. Fixed test separately on main (482755a), merged into dev without rewriting history.
+
+## DMM Type Move: override literal ranges
+
+IMPLEMENTED (pending CI): native override inventory includes bounded literal shape and enclosing entry counts. Physical scanner isolates simple assignments while respecting quoted strings, nested braces and parentheses. Complete pure literal/list RHS matching provides byte ranges including repeated leaves, preserving strings. Regression verifies four semantic rows and five physical ranges. No write permission.

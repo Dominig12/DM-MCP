@@ -740,6 +740,14 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert all(r["placementCount"]==(0 if r["unused"] else 2) for r in override_rows),overrides
         assert {r["path"] for r in override_rows if r["overrideName"]=="nested_links"}=={"/datum/type_move_source","/datum/type_move_source/child"},overrides
         assert not any(r["overrideName"]=="string_link" for r in override_rows),overrides
+        override_ranges=call("dm_get_type_move_map_references",file="type_move_overrides.dmm",path="/datum/type_move_source",destinationPath="/datum/type_move_destination_parent/moved",limit=100,expectedRevision=move["revision"],overrideValues=True,includeSourceRanges=True)
+        assert override_ranges["sourceRanges"]["verified"]==4,override_ranges
+        original_overrides=(root/"type_move_overrides.dmm").read_bytes()
+        physical=[e for row in override_ranges["sourceRanges"]["items"] for e in [row]+row["additionalRanges"]]
+        assert len(physical)==5,physical
+        for e in physical:
+            assert original_overrides[e["startByte"]:e["endByteExclusive"]].decode("ascii")==e["expectedText"],e
+        assert all(not e["automaticEdit"] for e in override_ranges["sourceRanges"]["items"]),override_ranges
         assert not overrides["complete"] and not overrides["writesPerformed"] and not overrides["safeToApply"],overrides
         override_page=call("dm_get_type_move_map_references",file="type_move_overrides.dmm",path="/datum/type_move_source",destinationPath="/datum/type_move_destination_parent/moved",offset=1,limit=1,expectedRevision=overrides["revision"],expectedSha256=overrides["sha256"],overrideValues=True)
         assert override_page["references"]["items"]==override_rows[1:2],override_page
