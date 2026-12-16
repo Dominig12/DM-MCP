@@ -48,6 +48,105 @@ fn page(mut items: Vec<Value>, offset: usize, limit: usize) -> Value {
     json!({"total":total,"offset":offset,"nextOffset":if next<total && next>offset {Some(next)}else{None},
            "oversizedItem":next==offset && offset<total,"items":items})
 }
+// Type paths and semantic inheritance are distinct in DM. This preview
+// inventories projected lexical descendants and actual parent edges without
+// pretending that a path rewrite preserves inherited behavior.
+fn type_move(ctx:&dm::Context,tree:&ObjectTree,ty:TypeRef<'_>,destination:&str,offset:usize,limit:usize)->Result<Value,String>{
+    const MAX_TYPES:usize=100_000;
+    const MAX_STEPS:usize=2_000_000;
+    const MAX_ROWS:usize=4096;
+    const MAX_BYTES:usize=2*1024*1024;
+    fn valid(path:&str)->bool{
+        path.len()<=1024&&path.starts_with('/')&&path[1..].split('/').count()<=64&&
+            path[1..].split('/').all(|part|!part.is_empty()&&part.len()<=128&&
+                part.bytes().enumerate().all(|(i,b)|b==b'_'||b.is_ascii_alphabetic()||(i>0&&b.is_ascii_digit())))
+    }
+    fn within(path:&str,base:&str)->bool{
+        path==base||path.strip_prefix(base).is_some_and(|s|s.starts_with('/'))
+    }
+    if ty.is_root()||ty.location.is_builtins()||ty.location.file==dm::FileId::UNKNOWN{
+        return Err("Type move requires a source-backed non-root type".into());
+    }
+    if !valid(destination)||!valid(&ty.path){return Err("Expected bounded absolute identifier paths".into());}
+    let source=ty.path.as_str();
+    if within(destination,source)||within(source,destination){
+        return Err("Source and destination must be disjoint type subtrees".into());
+    }
+    let project=|path:&str|->String{
+        if within(path,source){format!("{}{}",destination,&path[source.len()..])}else{path.to_owned()}
+    };
+    let parent_path=destination.rsplit_once('/').map(|(p,_)|p).unwrap_or("");
+    let destination_parent=tree.find(parent_path);
+    let parent_exists=parent_path.is_empty()||destination_parent.is_some();
+    let mut rows=Vec::new();let mut bytes=0usize;let mut total=0usize;
+    let mut moved=0usize;let mut conflicts=0usize;let mut dependent=0usize;
+    let mut inherited_parent_changes=0usize;let mut inspected=0usize;let mut steps=0usize;
+    let mut limited=false;let mut output_limited=false;
+    let mut add=|row:Value|{
+        total+=1;
+        let size=row.to_string().len();
+        if rows.len()<MAX_ROWS&&bytes+size<=MAX_BYTES{bytes+=size;rows.push(row);}
+        else{output_limited=true;}
+    };
+    for t in tree.iter_types(){
+        if inspected>=MAX_TYPES{limited=true;break;}
+        inspected+=1;
+        if t.is_root(){continue;}
+        let lexical=within(&t.path,source);
+        let mut actual_descendant=false;
+        if !lexical{
+            let mut cursor=t.parent_type();let mut seen=HashSet::new();
+            while let Some(p)=cursor{
+                if steps>=MAX_STEPS||seen.len()>=128||!seen.insert(p.path.clone()){limited=true;break;}
+                steps+=1;
+                if p.is_root(){break;}
+                if within(&p.path,source){actual_descendant=true;break;}
+                cursor=p.parent_type();
+            }
+        }
+        let actual=t.parent_type().map(|p|if p.is_root(){"/".to_owned()}else{p.path.clone()});
+        let lexical_parent=t.parent_path().map(|p|if p.is_root(){"/".to_owned()}else{p.path.clone()});
+        if lexical{
+            moved+=1;
+            let target=project(&t.path);
+            let collision=tree.find(&target).is_some();
+            if collision{conflicts+=1;}
+            let new_lexical_parent=target.rsplit_once('/').map(|(p,_)|if p.is_empty(){"/".to_owned()}else{p.to_owned()});
+            let preserved_parent=actual.as_deref().map(project);
+            let implicit_candidate=actual==lexical_parent;
+            let parent_review=implicit_candidate&&new_lexical_parent!=preserved_parent;
+            if parent_review{inherited_parent_changes+=1;}
+            add(json!({"kind":"moved_type","path":t.path,"targetPath":target,
+                "symbolId":position_index::type_id(&t.path),"location":loc(ctx,t.location),
+                "actualParent":actual,"lexicalParent":lexical_parent,
+                "projectedPreservedParent":preserved_parent,"newLexicalParent":new_lexical_parent,
+                "implicitParentChangeCandidate":parent_review,"destinationExists":collision,
+                "blocking":collision,"ownVariables":t.vars.len(),"ownProcedureNames":t.procs.len()}));
+        }else if actual_descendant{
+            dependent+=1;
+            let direct=actual.as_deref().is_some_and(|p|within(p,source));
+            add(json!({"kind":"external_inheritance","path":t.path,"location":loc(ctx,t.location),
+                "actualParent":actual,"projectedParent":actual.as_deref().map(project),
+                "directParentMoves":direct,"blocking":false,"requiresReview":true}));
+        }
+    }
+    // A collision on the root destination must be reported even if the
+    // bounded type walk never reaches the source.
+    let destination_exists=tree.find(destination).is_some();
+    let blocking=conflicts.max(usize::from(destination_exists));
+    let retained=rows.len();let mut items=page(rows,offset,limit);
+    items["retained"]=json!(retained);
+    items["omittedByInventoryCap"]=json!(total-retained);
+    items["totalObserved"]=json!(total);
+    Ok(json!({"status":if blocking>0{"conflicts_detected"}else{"review_required"},
+        "sourcePath":source,"destinationPath":destination,"sourceSymbolId":position_index::type_id(source),
+        "destinationParent":if parent_path.is_empty(){"/"}else{parent_path},"destinationParentExists":parent_exists,
+        "destinationExists":destination_exists,"blockingConflicts":blocking,
+        "movedTypes":moved,"externalInheritanceTypes":dependent,"implicitParentChangeCandidates":inherited_parent_changes,
+        "typesInspected":inspected,"inheritanceSteps":steps,"scanLimited":limited||output_limited,"inventory":items,
+        "complete":false,"writesPerformed":false,"safeToApply":false,
+        "coverage":"Bounded lexical subtree projection and actual semantic parent chains. Parent equality is only a candidate for implicit inheritance; explicit parent_type syntax is not inferred. Type expressions, typed variables, map instances, macros, dynamic references, declaration ranges and member-binding changes require separate analysis."}))
+}
 fn member(ctx: &dm::Context, ty: TypeRef<'_>, name: &str, proc_kind: bool) -> Option<Value> {
     if proc_kind {
         let p = ty.procs.get(name)?;
@@ -490,6 +589,7 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse
     let offset=q["offset"].as_u64().unwrap_or(0).min(u32::MAX as u64) as usize;
     let limit=q["limit"].as_u64().unwrap_or(30).clamp(1,100) as usize;
     let mut result = match method {
+        "type_move" => type_move(ctx,tree,ty,q["name"].as_str().ok_or("Missing destination type path")?,offset,limit)?,
         "var_context" | "var_list" => constant_values::query(ctx,tree,q,offset,limit)?,
         "callees" | "callers" | "callgraph" | "impact" | "dispatch_targets" | "virtual_callers" | "data_flow" | "control_flow" | "reaching_definitions" | "dominators" | "ssa" | "interprocedural_flow" | "procedure_summary" | "signature_change" => call_analysis::query(ctx,tree,q,offset,limit,reverse)?,
         "context" => {

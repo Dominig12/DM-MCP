@@ -155,3 +155,7 @@ IMPLEMENTED (pending CI): shared SemanticSourceSnapshot capture/fingerprint prim
 ## Signature application API (restricted subset)
 
 IMPLEMENTED (pending CI): workspace-scoped latest immutable signature plan and semantic receipt, mandatory isolated probe in preparation, exact whole-plan apply with shared transaction engine, explicit coverage acknowledgement, output hash and final input fingerprint guards. New plans replace previous signature receipts; any source replacement invalidates pending plans. Renamed rollback MCP endpoint to generic dm_refactor_rollback (pre-1.0, no legacy alias). Regression covers replaced plan, wrong receipt/hash, actual application, consumption, persistent recovery and rollback. Linux 1d75b8d passed; Windows/BlueMoon pending at observation. General arity changes, dynamic/virtual calls, complex parameters and nonliteral arguments remain analysis-only.
+
+## Type Move: lexical and inheritance inventory
+
+IMPLEMENTED (pending CI): dm_prepare_type_move read-only native projection, destination collision checks, external actual-parent descendants and direct-vs-transitive dependencies, preserved-parent vs lexical-parent evidence, bounded output and revision paging. Tests exercise moved subtree, explicit reparenting outside the subtree, changed implicit parent candidate, collision and invalid overlapping target. 1d75b8d passed both CI workflows; d8a11ed Linux application/recovery passed at observation. Next: typed declaration/reference and map dependency evidence before physical move planning.

@@ -164,6 +164,10 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> ProcedureSummary(string path,string name,int? definitionIndex=null,int offset=0,int limit=30,long? expectedRevision=null,CancellationToken cancellationToken=default)
         => workspace.Graph("procedure_summary",path,name,false,offset,limit,cancellationToken,definitionIndex,expectedRevision:expectedRevision);
 
+    [McpServerTool(Name = "dm_prepare_type_move"), Description("Read-only absolute DM type-path subtree move preview. Reports lexical descendant path projection, existing destination conflicts, external semantic inheritance dependents and potential changes to implicit parent selection. Bounded and incomplete; no source edits. Pass expectedRevision for pages.")]
+    public Task<string> PrepareTypeMove(string path,string destinationPath,int offset=0,int limit=30,long? expectedRevision=null,CancellationToken cancellationToken=default)
+        =>workspace.Graph("type_move",path,destinationPath,false,offset,limit,cancellationToken,expectedRevision:expectedRevision);
+
     [McpServerTool(Name = "dm_prepare_signature_change"), Description("Read-only signature migration impact. newOrder contains distinct retained zero-based original indices, with -1 for each new parameter; addedParameters supplies new names in slot order. Omitted original indices are removals. Reports dependent calls, dropped arguments/effects, new slots, body name evidence, dependencies and family risks. Optional includeSourceRanges checks bounded same-line parameter/argument ranges against native identity. semanticCheck additionally compares two isolated native parses for supported literal-only permutations. No automatic edits or safety guarantee. Pass expectedRevision for pages.")]
     public async Task<string> PrepareSignatureChange(string path,string name,int[] newOrder,string[]? addedParameters=null,int? definitionIndex=null,int offset=0,int limit=30,long? expectedRevision=null,bool includeSourceRanges=false,bool semanticCheck=false,CancellationToken cancellationToken=default)
     {
