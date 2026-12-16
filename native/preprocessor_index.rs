@@ -178,7 +178,7 @@ impl PreprocessorIndex {
     // file IDs are preserved by the cloned branch context. Never fall back
     // to the latest spelling when the exact historical identity is absent.
     pub(super) fn argument_parameter_evidence(&self,name:&str,location:dm::Location,
-        argument_index:usize,argument_count:usize,slot_grammar_matches:bool)->Value{
+        argument_index:usize,argument_count:usize)->Value{
         let Some(defs)=self.macros.get(name) else{return json!({"status":"definition_unavailable"});};
         let first=defs.partition_point(|d|d.location<location);
         let Some(d)=defs.get(first).filter(|d|d.location==location) else{
@@ -189,7 +189,6 @@ impl PreprocessorIndex {
         }
         let count=d.parameters.len();
         if count==0{return json!({"status":"object_like_definition","parameterCount":0});}
-        if !slot_grammar_matches{return json!({"status":"unsupported_slot_grammar","parameterCount":count,"variadic":d.variadic});}
         let arity_matches=if d.variadic{argument_count>=count-1}else{argument_count==count};
         if !arity_matches||argument_index>=argument_count{
             return json!({"status":"argument_count_mismatch","parameterCount":count,"variadic":d.variadic});

@@ -1671,8 +1671,7 @@ impl PositionIndex{
                 (ch==b'/'&&matches!(b.get(i+1),Some(b'/')|Some(b'*'))){return None;}
             match ch{
                 b'('=>stack.push(b')'),
-                b'['=>stack.push(b']'),
-                b')'|b']'=>{
+                b')'=>{
                     if stack.pop()!=Some(ch){return None;}
                     if stack.is_empty(){
                         if args.len()>=32{return None;}
@@ -1748,9 +1747,8 @@ impl PositionIndex{
                 let Some((call_end,args))=Self::macro_argument_ranges(physical,name_start,name.as_str()) else{continue;};
                 let argument_count=args.len();
                 // The pinned preprocessor splits on commas at parenthesis
-                // depth zero, not bracket depth. Do not equate our more
-                // general physical bracket candidates with its slots.
-                let slot_grammar_matches=!physical.as_bytes()[name_start..call_end].iter().any(|b|matches!(*b,b'['|b']'));
+                // depth zero only; bracket-containing invocations use the
+                // same physical slots as the preprocessor token stream.
                 for (argument_index,(a,z)) in args.into_iter().enumerate(){
                     if a>=z||a>=end as usize-1||z<=start as usize-1{continue;}
                     let row=json!({"name":name,"definition":source_location(&f.context,*definition_location),
@@ -1759,7 +1757,7 @@ impl PositionIndex{
                         "argumentStartColumn":a+1,"argumentEndColumnExclusive":z+1,
                         "argumentText":&physical[a..z],"expansionVerified":false,
                         "parameterEvidence":pp.argument_parameter_evidence(name.as_str(),*definition_location,
-                            argument_index,argument_count,slot_grammar_matches)});
+                            argument_index,argument_count)});
                     if argument_overlaps.contains(&row){continue;}
                     let size=row.to_string().len();
                     if argument_overlaps.len()>=16||invocation_bytes+size>16384{invocation_limited=true;break;}

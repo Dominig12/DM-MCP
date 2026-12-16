@@ -71,7 +71,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         fixture.write("/datum/type_move_defaults\n    var/default_marker = 1\n/datum/type_move_defaults_consumer\n    proc/echo_defaults(datum/type_move_defaults/input = null, count = -2.5) as /datum/type_move_defaults\n        return input\n    proc/echo_defaults_multi(\n        datum/type_move_defaults/input = null,\n        count = 3\n    ) as /datum/type_move_defaults\n        return input\n")
         fixture.write("/datum/type_move_explicit_same\n    parent_type = /datum\n    var/move_explicit_marker = 1\n")
     with (root/"other.dm").open("a",encoding="utf-8") as fixture:
-        fixture.write("#define ORIGIN_WRAP(a,b) ((a)+(b)+(b))\n/proc/origin_argument_probe()\n    return ORIGIN_WRAP(11, (22+3))\n#undef ORIGIN_WRAP\n#define ORIGIN_WRAP(left,right) ((left)+(left)+(right))\n/proc/origin_argument_redefined()\n    return ORIGIN_WRAP(44,55)\n#define ORIGIN_STRINGIFY(x) #x\n#define ORIGIN_PASTE(x,y) x ## y\n")
+        fixture.write("#define ORIGIN_WRAP(a,b) ((a)+(b)+(b))\n/proc/origin_argument_probe()\n    return ORIGIN_WRAP(11, (22+3))\n#undef ORIGIN_WRAP\n#define ORIGIN_WRAP(left,right) ((left)+(left)+(right))\n/proc/origin_argument_redefined()\n    return ORIGIN_WRAP(44,55)\n#define ORIGIN_BRACKET(a,b,c) (1)\n/proc/origin_argument_bracket()\n    return ORIGIN_BRACKET([1, 2], 3)\n#define ORIGIN_STRINGIFY(x) #x\n#define ORIGIN_PASTE(x,y) x ## y\n")
     with (root/"other.dm").open("a",encoding="utf-8") as fixture:
         fixture.write("#define ORIGIN_GRAPH_LEAF 7\n#define ORIGIN_GRAPH_MIDDLE ORIGIN_GRAPH_LEAF\n#define ORIGIN_GRAPH_ROOT(x) (ORIGIN_GRAPH_MIDDLE+(x))\n#define ORIGIN_GRAPH_SHADOW(ORIGIN_GRAPH_LEAF) ORIGIN_GRAPH_LEAF\n#define ORIGIN_GRAPH_CYCLE_A ORIGIN_GRAPH_CYCLE_B\n#define ORIGIN_GRAPH_CYCLE_B ORIGIN_GRAPH_CYCLE_A\n/proc/origin_graph_use()\n    return ORIGIN_GRAPH_ROOT(1) + ORIGIN_GRAPH_LEAF\n")
     # Deliberately test both physical newline encodings on each OS, not
@@ -398,6 +398,16 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert redefined_argument["definition"]!=matched_argument["definition"],redefined_argument
         parameter=redefined_argument["parameterEvidence"]
         assert parameter["parameterName"]=="left" and parameter["replacementUsage"]["identifierOccurrences"]==2,parameter
+        bracket_line=next(i for i,v in enumerate(origin_lines,1) if "return ORIGIN_BRACKET(" in v)
+        bracket_text=origin_lines[bracket_line-1]
+        bracket_origin=call("dm_get_source_origin",file="other.dm",line=bracket_line,
+            startColumn=bracket_text.index("ORIGIN_BRACKET")+1,endColumnExclusive=len(bracket_text)+1,
+            expectedRevision=origin["revision"])
+        bracket_arguments=[row for row in bracket_origin["macroArgumentOverlaps"] if row["name"]=="ORIGIN_BRACKET"]
+        assert [row["argumentIndex"] for row in bracket_arguments]==[0,1,2],bracket_origin
+        assert [row["argumentText"] for row in bracket_arguments]==["[1","2]","3"],bracket_origin
+        assert all(row["parameterEvidence"]["status"]=="historical_parameter_candidate" for row in bracket_arguments),bracket_origin
+        assert [row["parameterEvidence"]["parameterName"] for row in bracket_arguments]==["a","b","c"],bracket_origin
         stringify=call("dm_get_macro",name="ORIGIN_STRINGIFY")["definitions"]["items"][0]
         assert stringify["parameterUsage"][0]["stringifyAdjacent"]==1 and not stringify["parameterUsageScanLimited"],stringify
         paste=call("dm_get_macro",name="ORIGIN_PASTE")["definitions"]["items"][0]
