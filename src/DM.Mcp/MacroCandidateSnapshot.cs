@@ -15,7 +15,7 @@ internal static class MacroCandidateSnapshot
     private static bool ValidName(string? name)=>name is {Length:>0 and <=512}&&
         name.All(c=>char.IsAsciiLetterOrDigit(c)||c=='_');
 
-    internal static Evidence Capture(JsonElement data,string root,SourceSnapshots.Entry[] inventory,CancellationToken token)
+    internal static Evidence Capture(SnapshotExport data,string root,SourceSnapshots.Entry[] inventory,CancellationToken token)
     {
         if(!data.TryGetProperty("replacementCandidates",out var candidate))throw new InvalidOperationException("Native worker did not export the required macro candidate projection.");
         if(candidate.GetProperty("version").GetInt32()!=1||candidate.GetProperty("complete").GetBoolean())
