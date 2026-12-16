@@ -2,13 +2,16 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
-internal sealed record RenameUndoReceipt(string id,string planId,string file,string beforeSha256,string afterSha256,byte[] original);
+internal sealed record RenameUndoFile(string file,string beforeSha256,string afterSha256,byte[] original);
+internal sealed record RenameUndoReceipt(string id,string planId,RenameUndoFile[] files);
+internal sealed record LegacyRenameUndoReceipt(string id,string planId,string file,string beforeSha256,string afterSha256,byte[] original);
 
 // Opt-in write-ahead receipt in a trusted, operator-owned external directory.
 // One slot per workspace; never silently replace an outstanding receipt.
 internal sealed class RenameRecoveryJournal(Workspace workspace)
 {
-    private const int MaxBytes=6*1024*1024;
+    internal const int MaxFiles=8, MaxOriginalBytes=16*1024*1024;
+    private const int MaxBytes=24*1024*1024;
     private static StringComparer Paths=>OperatingSystem.IsWindows()?StringComparer.OrdinalIgnoreCase:StringComparer.Ordinal;
     private readonly string? configured=Environment.GetEnvironmentVariable("DM_MCP_REFACTOR_JOURNAL_DIR");
     internal bool Enabled=>!string.IsNullOrWhiteSpace(configured);
@@ -56,18 +59,32 @@ internal sealed class RenameRecoveryJournal(Workspace workspace)
                 var envelope=doc.RootElement;
                 var payload=envelope.GetProperty("payload");
                 if(envelope.GetProperty("sha256").GetString()!=Hash(JsonSerializer.SerializeToUtf8Bytes(payload))||
-                    payload.GetProperty("schema").GetInt32()!=1||!Paths.Equals(root,payload.GetProperty("root").GetString()))
+                    payload.GetProperty("schema").GetInt32() is not (1 or 2)||!Paths.Equals(root,payload.GetProperty("root").GetString()))
                     throw new InvalidOperationException("Recovery journal checksum, schema or workspace mismatch.");
-                var receipt=payload.GetProperty("receipt").Deserialize<RenameUndoReceipt>();
+                RenameUndoReceipt? receipt;
+                if(payload.GetProperty("schema").GetInt32()==1)
+                {
+                    var legacy=payload.GetProperty("receipt").Deserialize<LegacyRenameUndoReceipt>();
+                    receipt=legacy is null?null:new(legacy.id,legacy.planId,[new(legacy.file,legacy.beforeSha256,legacy.afterSha256,legacy.original)]);
+                }
+                else receipt=payload.GetProperty("receipt").Deserialize<RenameUndoReceipt>();
                 if(receipt is null||!Guid.TryParseExact(receipt.id,"N",out _)||!Guid.TryParseExact(receipt.planId,"N",out _)||
-                    string.IsNullOrWhiteSpace(receipt.file)||Path.IsPathRooted(receipt.file)||
-                    receipt.original is null||receipt.original.Length>4*1024*1024||
-                    !ValidHash(receipt.beforeSha256)||!ValidHash(receipt.afterSha256)||
-                    receipt.beforeSha256!=Hash(receipt.original)||receipt.beforeSha256==receipt.afterSha256)
+                    receipt.files is not {Length:>0 and <=MaxFiles})
                     throw new InvalidOperationException("Invalid recovery receipt.");
-                var full=workspace.FileInRoot(receipt.file,".dm",false);
-                if(!Paths.Equals(Path.GetRelativePath(workspace.Root,full).Replace('\\','/'),receipt.file))
-                    throw new InvalidOperationException("Invalid recovery source path.");
+                var seen=new HashSet<string>(Paths);long total=0;
+                foreach(var entry in receipt.files)
+                {
+                    if(entry is null||string.IsNullOrWhiteSpace(entry.file)||Path.IsPathRooted(entry.file)||!seen.Add(entry.file)||
+                        entry.original is null||entry.original.Length>4*1024*1024||
+                        !ValidHash(entry.beforeSha256)||!ValidHash(entry.afterSha256)||
+                        entry.beforeSha256!=Hash(entry.original)||entry.beforeSha256==entry.afterSha256)
+                        throw new InvalidOperationException("Invalid recovery file entry.");
+                    total+=entry.original.Length;
+                    if(total>MaxOriginalBytes)throw new InvalidOperationException("Recovery originals exceed limit.");
+                    var full=workspace.FileInRoot(entry.file,".dm",false);
+                    if(!Paths.Equals(Path.GetRelativePath(workspace.Root,full).Replace('\\','/'),entry.file))
+                        throw new InvalidOperationException("Invalid recovery source path.");
+                }
                 return receipt;
             }
             catch(Exception e) when(e is JsonException or KeyNotFoundException or FormatException or ArgumentException)
@@ -78,7 +95,7 @@ internal sealed class RenameRecoveryJournal(Workspace workspace)
         {
             RejectLink(path);
             if(File.Exists(path))throw new InvalidOperationException("Outstanding recovery journal; inspect and explicitly discard or roll back first.");
-            var payload=JsonSerializer.SerializeToElement(new {schema=1,root,receipt});
+            var payload=JsonSerializer.SerializeToElement(new {schema=2,root,receipt});
             var bytes=JsonSerializer.SerializeToUtf8Bytes(new {sha256=Hash(JsonSerializer.SerializeToUtf8Bytes(payload)),payload});
             if(bytes.Length>MaxBytes)throw new IOException("Recovery journal exceeds size limit.");
             var temp=path+".tmp";

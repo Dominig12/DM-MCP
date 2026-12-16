@@ -535,7 +535,46 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert call("dm_refactor_recovery_discard",rollbackId=receipt,acknowledgeDiscard=True)["status"]=="discarded"
         assert call("dm_refactor_recovery_status")["status"]=="empty"
         assert call("dm_rollback_rename_patch",rollbackId=receipt,expectedRevision=rolled["currentRevision"],acknowledgeRollback=True)["status"]=="rollback_missing_or_replaced"
-        print("Native navigation, reviewed patch application, rollback and single residency passed",flush=True)
+        # Restore the initial inheritance relationship so the reviewed plan
+        # contains references in both files. Use a mixed state to exercise
+        # recovery from interrupted file-by-file application.
+        other_path.write_text(other_before,encoding="utf-8")
+        time.sleep(.3)
+        call("dm_refresh_index")
+        multi=call("dm_prepare_rename_patch",file="probe.dm",line=5,column=17,newName="probe_value_transaction",referenceFiles=["other.dm"])["plan"]
+        ids=[e["id"] for e in multi["edits"] if e["line"] in (5,2) and e["file"] in ("probe.dm","other.dm")]
+        preview=call("dm_validate_rename_patch",planId=multi["id"],editIds=ids)
+        assert preview["status"]=="text_preconditions_verified" and len(preview["files"])==2,preview
+        hashes={f["file"]:f["afterSha256"] for f in preview["files"]}
+        before={f:(root/f).read_bytes() for f in hashes}
+        wrong=dict(hashes);wrong["other.dm"]="0"*64
+        rejected=call("dm_apply_rename_transaction",planId=multi["id"],editIds=ids,expectedAfterHashes=wrong,acknowledgePartialRename=True)
+        assert rejected["status"]=="precondition_failed" and not rejected["writesPerformed"],rejected
+        assert all((root/f).read_bytes()==v for f,v in before.items())
+        transaction=call("dm_apply_rename_transaction",planId=multi["id"],editIds=ids,expectedAfterHashes=hashes,acknowledgePartialRename=True)
+        assert transaction["status"]=="applied" and transaction["replacedFiles"]==2,transaction
+        assert all(hashlib.sha256((root/f).read_bytes()).hexdigest()==v for f,v in hashes.items())
+        assert call("dm_refactor_recovery_status")["status"]=="applied_present"
+        (root/"other.dm").write_bytes(before["other.dm"])
+        time.sleep(.3)
+        mixed=call("dm_refactor_recovery_status")
+        assert mixed["status"]=="partially_applied" and {f["status"] for f in mixed["files"]}=={"original_present","applied_present"},mixed
+        (root/"other.dm").write_bytes(before["other.dm"]+b"\n// conflict\n")
+        time.sleep(.3)
+        conflict=call("dm_refactor_recovery_status")
+        assert conflict["status"]=="content_conflict",conflict
+        rejected=call("dm_rollback_rename_patch",rollbackId=transaction["rollbackId"],expectedRevision=conflict["currentRevision"],acknowledgeRollback=True)
+        assert rejected["status"]=="precondition_failed" and not rejected["writesPerformed"],rejected
+        assert hashlib.sha256((root/"probe.dm").read_bytes()).hexdigest()==hashes["probe.dm"]
+        (root/"other.dm").write_bytes(before["other.dm"])
+        time.sleep(.3)
+        mixed=call("dm_refactor_recovery_status")
+        restored=call("dm_rollback_rename_patch",rollbackId=transaction["rollbackId"],expectedRevision=mixed["currentRevision"],acknowledgeRollback=True)
+        assert restored["status"]=="rolled_back" and restored["restoredFiles"]==1,restored
+        assert all((root/f).read_bytes()==v for f,v in before.items())
+        assert call("dm_refactor_recovery_status")["status"]=="original_present"
+        assert call("dm_refactor_recovery_discard",rollbackId=transaction["rollbackId"],acknowledgeDiscard=True)["status"]=="discarded"
+        print("Native navigation, reviewed patch application, multi-file recovery and single residency passed",flush=True)
     finally:
         if p.poll() is None:
             p.stdin.close()

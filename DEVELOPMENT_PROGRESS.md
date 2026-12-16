@@ -63,3 +63,7 @@ IMPLEMENTED (pending CI): retain the original bytes of the latest successful sin
 ## Persistent single-file recovery receipt
 
 IMPLEMENTED (pending CI): opt-in external write-ahead journal, bounded original bytes and checksum, cooperative workspace lock, explicit status/discard, no silent replacement. Rollback reads the receipt after restart, verifies applied content and retains the receipt until discard. Navigation fixture restarts the host and tests conflict refusal, restored bytes and explicit discard. No multi-file transaction or power-loss durability guarantee.
+
+## Recoverable multi-file rename transactions
+
+IMPLEMENTED (pending CI): schema 2 journal with schema 1 compatibility, mandatory persistent originals for two to eight reviewed files, exact per-file output hash guards, bounded staging and file-by-file replacement, per-file recovery states and guarded partial rollback. Integration tests exercise multi-file success, wrong reviewed hash rejection, simulated mixed state and conflict refusal. Not atomic across files; real interruption and power-loss behavior not verified.
