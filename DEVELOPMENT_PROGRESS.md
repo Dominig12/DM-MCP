@@ -267,3 +267,7 @@ IMPLEMENTED (pending CI): preserves original path-only shape comparison; eligibl
 ## Type Move: parent trial output fingerprints
 
 IMPLEMENTED (pending CI): independently verifies the path-only output hash before parent insertion; returns per-file path-only and modified trial hashes, byte lengths and insertion counts. Regression verifies the workspace source remains unchanged. Keeps the path-only observation distinct from the second trial comparison.
+
+## Type Move: static body binding comparison
+
+IMPLEMENTED (pending CI): fixed CS0136 build failure (8dd18ca), then added a bounded optional traversal mode to existing AST visitor for static call/field binding candidates. Native shape includes per-definition ordered candidate sequences, projecting structured receiver/target/owner paths. Host compares changed procedure groups; cross-parent fixture includes an inherited field read and call, expecting mismatch before parent preservation and equality after the isolated insertion. Unresolved and lexical candidates are explicit; no exact local identity or runtime guarantee. No write permission.

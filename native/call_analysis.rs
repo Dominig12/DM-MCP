@@ -464,6 +464,11 @@ impl TypePathCollector {
         else{self.truncated=true;}
     }
 }
+// Trial-only bounded traversal. No changes to the ordinary call index.
+struct BindingProbe {
+    remaining:usize,
+    fields:Vec<Value>,
+}
 struct Visitor<'a> {
     tree: &'a ObjectTree,
     proc: ProcRef<'a>,
@@ -474,6 +479,7 @@ struct Visitor<'a> {
     flow:Option<FlowCollector>,
     boundaries:Option<BoundaryCollector>,
     scopes: Vec<BTreeMap<String, Option<TypeRef<'a>>>>,
+    binding_probe:Option<BindingProbe>,
 }
 impl<'a> Visitor<'a> {
     fn declared(&self, var_type:&VarType)->Option<TypeRef<'a>> {
@@ -509,7 +515,29 @@ impl<'a> Visitor<'a> {
         self.scopes.last_mut().expect("scope").insert(name.to_owned(),ty);
     }
     fn type_step(&mut self)->bool{
+        if let Some(probe)=&mut self.binding_probe{
+            if probe.remaining==0{return false;}
+            probe.remaining-=1;
+        }
         self.type_paths.as_mut().map_or(true,|(_,c)|c.step())
+    }
+    fn binding_field(&mut self,name:&str,kind:&str,mode:&str,receiver:Option<TypeRef<'a>>,lexical:bool){
+        if self.binding_probe.is_none(){return;}
+        let owner=|t:TypeRef<'_>|if t.is_root(){"/".to_owned()}else{t.path.clone()};
+        let mut value_owner=None;let mut declaration_owner=None;
+        let mut current=receiver;
+        for _ in 0..128{
+            let Some(t)=current else{break;};
+            if let Some(v)=t.vars.get(name){
+                if value_owner.is_none(){value_owner=Some(owner(t));}
+                if v.declaration.is_some(){declaration_owner=Some(owner(t));break;}
+            }
+            current=t.parent_type();
+        }
+        let status=if lexical{"lexical_candidate"}else if declaration_owner.is_some(){"static_candidate"}else{"unresolved"};
+        let row=json!({"name":name,"kind":kind,"mode":mode,"resolution":status,
+            "receiverType":receiver.map(owner),"valueOwner":value_owner,"declarationOwner":declaration_owner});
+        self.binding_probe.as_mut().expect("binding probe").fields.push(row);
     }
     fn type_path(&mut self,kind:&'static str,path:String,name:Option<&str>,at:dm::Location){
         if let Some((ctx,c))=&mut self.type_paths{c.record(ctx,self.tree,self.proc,kind,path,name,at);}
@@ -540,9 +568,11 @@ impl<'a> Visitor<'a> {
     fn args(&mut self,args:&[Expression]) {for e in args {
         // Named arguments and associative list entries share assignment AST
         // syntax; never treat their key/name as a variable-slot write.
-        if self.accesses.is_some()||self.flow.is_some(){
+        if self.accesses.is_some()||self.flow.is_some()||self.binding_probe.is_some(){
             if let Expression::AssignOp{op:AssignOp::Assign,lhs,rhs}=e{
-                self.expr_mode(lhs,"unknown");self.expr(rhs);continue;
+                // Named/associative labels are not proven field references.
+                if self.binding_probe.is_none(){self.expr_mode(lhs,"unknown");}
+                self.expr(rhs);continue;
             }
         }
         self.expr(e);
@@ -634,8 +664,22 @@ impl<'a> Visitor<'a> {
                     }
                     Term::SelfCall(args)=>{let p=self.proc;self.add(at,p.name(),"self","exact",Some(p),Some(args));self.args(args);receiver=self.return_type(Some(p));}
                     Term::ParentCall(args)=>{let p=self.proc;let target=p.parent_proc();self.add(at,p.name(),"parent","exact",target,Some(args));self.args(args);receiver=self.return_type(target);}
-                    Term::Ident(id)=>{if let Some(c)=&mut self.accesses{c.record(at,false,id.as_str(),base_mode);}receiver=self.identifier(id);}
-                    Term::GlobalIdent(id)=>{if let Some(c)=&mut self.accesses{c.record(at,false,id.as_str(),base_mode);}receiver=self.field_type(self.tree.root(),id);}
+                    Term::Ident(id)=>{
+                        if let Some(c)=&mut self.accesses{c.record(at,false,id.as_str(),base_mode);}
+                        if self.binding_probe.is_some()&&!matches!(id.as_str(),"src"|"usr"|"global"|"args"|"world"){
+                            let lexical=self.scopes.iter().rev().any(|scope|scope.contains_key(id.as_str()));
+                            let ty=self.proc.ty();
+                            let selected=if lexical{None}else if ty.get_var_declaration(id).is_some(){Some(ty)}
+                                else if self.tree.root().get_var_declaration(id).is_some(){Some(self.tree.root())}else{None};
+                            self.binding_field(id,"unqualified",base_mode,selected,lexical);
+                        }
+                        receiver=self.identifier(id);
+                    }
+                    Term::GlobalIdent(id)=>{
+                        if let Some(c)=&mut self.accesses{c.record(at,false,id.as_str(),base_mode);}
+                        self.binding_field(id,"global",base_mode,Some(self.tree.root()),false);
+                        receiver=self.field_type(self.tree.root(),id);
+                    }
                     Term::Expr(e)=>{receiver=self.expr_mode(e,base_mode);}
                     Term::Prefab(p)=>{if self.type_paths.is_some(){self.type_path("type_expression",p.path.to_string(),None,at);}for (_,v) in p.vars.iter(){self.expr(v);}}
                     Term::InterpString(_,parts)=>{for (e,_) in parts.iter(){self.opt(e.as_ref());}}
@@ -658,6 +702,7 @@ impl<'a> Visitor<'a> {
                     Term::Null|Term::Int(_)|Term::Float(_)|Term::String(_)|Term::As(_)|Term::__PROC__|Term::__TYPE__|Term::__IMPLIED_TYPE__=>{}
                 }
                 for (i,f) in follow.iter().enumerate(){
+                    if self.binding_probe.is_some()&&!self.type_step(){break;}
                     let global=i==0 && matches!(&term.elem,Term::Ident(id) if id.as_str()=="global");
                     match &f.elem {
                         Follow::Index(_,e)=>{self.expr(e);receiver=None;}
@@ -665,6 +710,10 @@ impl<'a> Visitor<'a> {
                             let checked=matches!(access,PropertyAccessKind::Dot|PropertyAccessKind::SafeDot);
                             if let Some(c)=&mut self.accesses{
                                 c.record(f.location,true,name.as_str(),if !checked{"unknown"}else if terminal==Some(i){slot_mode}else{"read"});
+                            }
+                            if self.binding_probe.is_some(){
+                                let selected=if !checked{None}else if global{Some(self.tree.root())}else{receiver};
+                                self.binding_field(name,if global{"global"}else{"member"},if !checked{"unknown"}else if terminal==Some(i){slot_mode}else{"read"},selected,false);
                             }
                             receiver=if !checked{None}else if global{self.field_type(self.tree.root(),name)}
                                 else{receiver.and_then(|ty|self.field_type(ty,name))};
@@ -700,7 +749,7 @@ pub(super) fn type_move_expressions(ctx:&dm::Context,tree:&ObjectTree,source:&st
             if p.get().location.is_builtins(){continue;}
             procedures+=1;
             let mut v=Visitor{tree,proc:p,sites:Vec::new(),resource_literals:None,type_paths:Some((ctx,collector)),
-                accesses:None,flow:None,boundaries:None,scopes:vec![BTreeMap::new()]};
+                accesses:None,flow:None,boundaries:None,scopes:vec![BTreeMap::new()],binding_probe:None};
             for param in p.get().parameters.iter(){
                 if !v.type_step(){break;}
                 v.opt(param.default.as_ref());v.opt(param.in_list.as_ref());
@@ -727,8 +776,39 @@ pub(super) fn type_move_expressions(ctx:&dm::Context,tree:&ObjectTree,source:&st
         "complete":false,"writesPerformed":false,"safeToApply":false,
         "coverage":"Bounded procedure AST traversal of local declaration type paths, explicit absolute prefab expressions and new prefab constructors, including parameter defaults and constraints. Statement locations may be approximate. Field initializers, relative paths, implicit/dynamic construction, macro origin and maps are not covered. No editable source ranges."})
 }
+// Compare traversal-order candidate bindings, not physical coordinates
+// (path replacement or a parent insertion shifts those coordinates).
+pub(super) fn type_move_body_bindings<'a>(tree:&'a ObjectTree,p:ProcRef<'a>,
+    project:&impl Fn(&str)->String,remaining:&mut usize)->Result<Value,String>{
+    let mut v=Visitor{tree,proc:p,sites:Vec::new(),resource_literals:None,type_paths:None,
+        accesses:None,flow:None,boundaries:None,scopes:vec![BTreeMap::new()],
+        binding_probe:Some(BindingProbe{remaining:*remaining,fields:Vec::new()})};
+    for param in p.get().parameters.iter(){
+        if !v.type_step(){break;}
+        v.opt(param.default.as_ref());v.opt(param.in_list.as_ref());
+        v.bind(&param.name,Some(&param.var_type));
+    }
+    if let Some(code)=&p.get().code{v.block(code);}
+    let mut probe=v.binding_probe.take().expect("binding probe");
+    *remaining=probe.remaining;
+    if *remaining==0||v.sites.len()>8192||probe.fields.len()>8192{
+        return Err("Type move body binding scan capacity exceeded".into());
+    }
+    let path=|s:&str|project(if s.is_empty(){"/"}else{s});
+    let calls=v.sites.into_iter().map(|site|json!({
+        "name":site.name,"kind":site.kind,"resolution":site.resolution,
+        "receiverType":site.receiver_type.as_deref().map(path),
+        "target":site.target.map(|t|json!({"owner":path(&t.owner),"name":t.name,"definitionIndex":t.index}))
+    })).collect::<Vec<_>>();
+    for field in &mut probe.fields{
+        for key in ["receiverType","valueOwner","declarationOwner"]{
+            if let Some(old)=field[key].as_str(){field[key]=json!(path(old));}
+        }
+    }
+    Ok(json!({"calls":calls,"fields":probe.fields}))
+}
 fn sites<'a>(tree:&'a ObjectTree,p:ProcRef<'a>)->Vec<Site>{
-    let mut v=Visitor{tree,type_paths:None,proc:p,sites:Vec::new(),resource_literals:None,accesses:None,flow:None,boundaries:None,scopes:vec![BTreeMap::new()]};
+    let mut v=Visitor{tree,type_paths:None,proc:p,sites:Vec::new(),resource_literals:None,accesses:None,flow:None,boundaries:None,scopes:vec![BTreeMap::new()],binding_probe:None};
     for param in p.get().parameters.iter(){
         v.opt(param.default.as_ref());v.opt(param.in_list.as_ref());
         v.bind(&param.name,Some(&param.var_type));
@@ -737,7 +817,7 @@ fn sites<'a>(tree:&'a ObjectTree,p:ProcRef<'a>)->Vec<Site>{
     v.sites
 }
 pub(super) fn resource_literals<'a>(tree:&'a ObjectTree,p:ProcRef<'a>)->Vec<(String,dm::Location)>{
-    let mut v=Visitor{tree,type_paths:None,proc:p,sites:Vec::new(),resource_literals:Some(Vec::new()),accesses:None,flow:None,boundaries:None,scopes:vec![BTreeMap::new()]};
+    let mut v=Visitor{tree,type_paths:None,proc:p,sites:Vec::new(),resource_literals:Some(Vec::new()),accesses:None,flow:None,boundaries:None,scopes:vec![BTreeMap::new()],binding_probe:None};
     for param in p.get().parameters.iter(){
         v.opt(param.default.as_ref());v.opt(param.in_list.as_ref());
         v.bind(&param.name,Some(&param.var_type));
@@ -750,7 +830,7 @@ fn build_file_accesses(tree:&ObjectTree,file:dm::FileId)->AccessCollector{
     'types: for ty in tree.iter_types(){for p in ty.iter_self_procs(){
         if p.get().location.file!=file{continue;}
         let mut v=Visitor{tree,type_paths:None,proc:p,sites:Vec::new(),resource_literals:None,
-            accesses:Some(result),flow:None,boundaries:None,scopes:vec![BTreeMap::new()]};
+            accesses:Some(result),flow:None,boundaries:None,scopes:vec![BTreeMap::new()],binding_probe:None};
         for param in p.get().parameters.iter(){
             v.opt(param.default.as_ref());v.opt(param.in_list.as_ref());v.bind(&param.name,Some(&param.var_type));
         }
@@ -762,7 +842,7 @@ fn build_file_accesses(tree:&ObjectTree,file:dm::FileId)->AccessCollector{
 }
 fn data_flow(ctx:&dm::Context,tree:&ObjectTree,p:ProcRef,offset:usize,limit:usize)->Value{
     let mut v=Visitor{tree,type_paths:None,proc:p,sites:Vec::new(),resource_literals:None,accesses:None,
-        flow:Some(FlowCollector::default()),boundaries:None,scopes:vec![BTreeMap::new()]};
+        flow:Some(FlowCollector::default()),boundaries:None,scopes:vec![BTreeMap::new()],binding_probe:None};
     if let Some(code)=&p.get().code{v.block(code);}
     let flow=v.flow.take().expect("flow collector");
     let incomplete=flow.truncated||flow.sites.iter().any(|s|s.opaque||s.truncated);
@@ -773,7 +853,7 @@ fn data_flow(ctx:&dm::Context,tree:&ObjectTree,p:ProcRef,offset:usize,limit:usiz
 fn interprocedural(ctx:&dm::Context,tree:&ObjectTree,p:ProcRef,offset:usize,limit:usize)->Value{
     let key=Key::of(p);
     let mut v=Visitor{tree,type_paths:None,proc:p,sites:Vec::new(),resource_literals:None,accesses:None,flow:None,
-        boundaries:Some(BoundaryCollector::default()),scopes:vec![BTreeMap::new()]};
+        boundaries:Some(BoundaryCollector::default()),scopes:vec![BTreeMap::new()],binding_probe:None};
     // Only the body is visited; parameter default calls are excluded.
     for param in p.get().parameters.iter(){v.bind(&param.name,Some(&param.var_type));}
     if let Some(code)=&p.get().code{v.block(code);}
@@ -1066,7 +1146,7 @@ impl ReverseIndex {
             let source=&self.sources[id];
             let Some(p)=find(tree,source)else{limited=true;continue;};
             let mut v=Visitor{tree,type_paths:None,proc:p,sites:Vec::new(),resource_literals:None,accesses:None,flow:None,
-                boundaries:Some(BoundaryCollector::default()),scopes:vec![BTreeMap::new()]};
+                boundaries:Some(BoundaryCollector::default()),scopes:vec![BTreeMap::new()],binding_probe:None};
             for param in p.get().parameters.iter(){
                 v.opt(param.default.as_ref());v.opt(param.in_list.as_ref());v.bind(&param.name,Some(&param.var_type));
             }
@@ -1245,7 +1325,7 @@ impl ReverseIndex {
         let mut removal_rows=Vec::new();let mut removal_total=0usize;let mut removal_truncated=false;
         if changed{
             let mut v=Visitor{tree,type_paths:None,proc:p,sites:Vec::new(),resource_literals:None,flow:None,boundaries:None,
-                accesses:Some(AccessCollector{file:Some(p.get().location.file),..Default::default()}),scopes:vec![BTreeMap::new()]};
+                accesses:Some(AccessCollector{file:Some(p.get().location.file),..Default::default()}),scopes:vec![BTreeMap::new()],binding_probe:None};
             for param in params.iter(){v.bind(&param.name,Some(&param.var_type));}
             if let Some(code)=&p.get().code{v.block(code);}
             let access=v.accesses.take().expect("access collector");
@@ -1283,7 +1363,7 @@ impl ReverseIndex {
             let source=&self.sources[id];
             let Some(caller)=find(tree,source)else{limited=true;continue;};
             let mut v=Visitor{tree,type_paths:None,proc:caller,sites:Vec::new(),resource_literals:None,accesses:None,flow:None,
-                boundaries:Some(BoundaryCollector::default()),scopes:vec![BTreeMap::new()]};
+                boundaries:Some(BoundaryCollector::default()),scopes:vec![BTreeMap::new()],binding_probe:None};
             for param in caller.get().parameters.iter(){
                 v.opt(param.default.as_ref());v.opt(param.in_list.as_ref());v.bind(&param.name,Some(&param.var_type));
             }

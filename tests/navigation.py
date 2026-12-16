@@ -32,7 +32,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
             fixture.write(f"    var/datum/type_move_isolated/isolated_link_{i}\n")
         fixture.write("    proc/consume_isolated(datum/type_move_isolated/input) as /datum/type_move_isolated\n        var/datum/type_move_isolated/isolated_local = input\n        return isolated_local\n")
         fixture.write("/proc/return_isolated_move() as /datum/type_move_isolated\n    return null\n")
-        fixture.write("/datum/type_move_binding_base\n    var/inherited_move_value = 1\n    proc/inherited_move_proc()\n        return inherited_move_value\n/datum/type_move_binding_base/leaf\n    inherited_move_value = 2\n/datum/type_move_binding_destination\n    var/inherited_move_value = 3\n    proc/inherited_move_proc()\n        return inherited_move_value\n")
+        fixture.write("/datum/type_move_binding_base\n    var/inherited_move_value = 1\n    proc/inherited_move_proc()\n        return inherited_move_value\n/datum/type_move_binding_base/leaf\n    inherited_move_value = 2\n    proc/read_binding()\n        return inherited_move_value + inherited_move_proc()\n/datum/type_move_binding_destination\n    var/inherited_move_value = 3\n    proc/inherited_move_proc()\n        return inherited_move_value\n")
         fixture.write("/datum/access_probe\n    var/access_value = 0\n    proc/test_access()\n        access_value = 1\n        access_value += 2\n        ++access_value\n        if(access_value > 0)\n            src.access_value = access_value + 1\n        return access_value * 2\n")
     # Dedicated fixtures for semantically consistent write/recovery paths.
     with (root/"probe.dm").open("a",encoding="utf-8") as fixture:
@@ -610,6 +610,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert isolated_report["parentMismatches"]==0 and isolated_report["memberInventoryMismatches"]==0,isolated_report
         assert isolated_report["fieldTypeMismatches"]==0 and isolated_report["procedureSignatureMismatches"]==0 and isolated_report["procedureParentTargetMismatches"]==0,isolated_report
         assert isolated_report["effectiveFieldMismatches"]==0 and isolated_report["effectiveProcedureMismatches"]==0,isolated_report
+        assert isolated_report["bodyBindingMismatches"]==0,isolated_report
         # Both parents expose the same member names. Moving the leaf must
         # nevertheless report changed lookup targets (including the field
         # declaration owner despite its preserved local value override).
@@ -620,6 +621,8 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         binding_report=binding_move["semantic"]
         assert binding_report["status"]=="type_shape_mismatch_observed",binding_report
         assert binding_report["effectiveFieldMismatches"]>=1 and binding_report["effectiveProcedureMismatches"]>=1,binding_report
+        assert binding_report["bodyBindingMismatches"]>=1,binding_report
+        assert any(row["path"]=="/datum/type_move_binding_destination/leaf" and "read_binding" in row["changedMembers"] for row in binding_report["bodyBindingChanges"]),binding_report
         assert any(row["path"]=="/datum/type_move_binding_destination/leaf" and "inherited_move_value" in row["changedMembers"] for row in binding_report["effectiveFieldChanges"]),binding_report
         assert any(row["path"]=="/datum/type_move_binding_destination/leaf" and "inherited_move_proc" in row["changedMembers"] for row in binding_report["effectiveProcedureChanges"]),binding_report
         assert not binding_report["safeToApply"] and not binding_report["workspaceWritesPerformed"],binding_report
@@ -634,6 +637,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert hashlib.sha256((root/trial_file["file"]).read_bytes()).hexdigest()==staged_file["beforeSha256"],preservation_trial
         preserved=preservation_trial["comparison"]
         assert preserved["parentMismatches"]==0 and preserved["effectiveProcedureMismatches"]==0,preserved
+        assert preserved["bodyBindingMismatches"]==0,preserved
         assert not any("inherited_move_value" in row["changedMembers"] for row in preserved["effectiveFieldChanges"]),preserved
         assert not preservation_trial["safeToApply"] and not preservation_trial["workspaceWritesPerformed"],preservation_trial
         assert not isolated_report["safeToApply"] and not isolated_report["workspaceWritesPerformed"],isolated_report

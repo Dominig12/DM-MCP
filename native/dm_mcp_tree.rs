@@ -92,6 +92,7 @@ fn type_move_shape(tree:&ObjectTree,q:&Value)->Result<Value,String>{
     // share a large ancestor inventory. Never compare a truncated result.
     let mut effective_work=0usize;
     const MAX_EFFECTIVE_WORK:usize=2_000_000;
+    let mut binding_budget=1_000_000usize;
     for ty in tree.iter_types(){
         if rows.len()>=MAX_TYPES{return Err("Type move shape type capacity exceeded".into());}
         members=members.saturating_add(ty.vars.len()).saturating_add(ty.procs.len());
@@ -105,6 +106,7 @@ fn type_move_shape(tree:&ObjectTree,q:&Value)->Result<Value,String>{
         let mut procedures:BTreeMap<String,Value>=BTreeMap::new();
         let mut signatures:BTreeMap<String,Value>=BTreeMap::new();
         let mut parent_targets:BTreeMap<String,BTreeMap<usize,Value>>=BTreeMap::new();
+        let mut body_bindings:BTreeMap<String,BTreeMap<usize,Value>>=BTreeMap::new();
         for (name,group) in &ty.procs{
             members=members.saturating_add(group.value.len());
             if members>MAX_MEMBERS{return Err("Type move shape definition capacity exceeded".into());}
@@ -124,6 +126,10 @@ fn type_move_shape(tree:&ObjectTree,q:&Value)->Result<Value,String>{
             signatures.insert(name.to_string(),json!({"declaration":declaration,"definitions":definitions}));
         }
         for proc in ty.iter_self_procs(){
+            if !proc.get().location.is_builtins()&&proc.get().code.is_some(){
+                let binding=call_analysis::type_move_body_bindings(tree,proc,&project,&mut binding_budget)?;
+                body_bindings.entry(proc.name().to_owned()).or_default().insert(proc.index(),binding);
+            }
             let parent=proc.parent_proc().map(|p|{
                 let owner=p.ty();
                 json!({"owner":project(if owner.is_root(){"/"}else{owner.path.as_str()}),
@@ -172,7 +178,7 @@ fn type_move_shape(tree:&ObjectTree,q:&Value)->Result<Value,String>{
         }
         let row=json!({"path":path,"parent":parent,"fields":fields,"procedures":procedures,
             "fieldTypes":field_types,"procedureSignatures":signatures,"procedureParentTargets":parent_targets,
-            "effectiveFields":effective_fields,"effectiveProcedures":effective_procedures});
+            "effectiveFields":effective_fields,"effectiveProcedures":effective_procedures,"bodyBindings":body_bindings});
         bytes=bytes.saturating_add(row.to_string().len());
         if bytes>MAX_BYTES{return Err("Type move shape export capacity exceeded".into());}
         rows.insert(path,row);
