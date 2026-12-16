@@ -55,7 +55,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
     with (root/"other.dm").open("a",encoding="utf-8") as fixture:
         fixture.write("#define ORIGIN_WRAP(a,b) ((a)+(b)+(b))\n/proc/origin_argument_probe()\n    return ORIGIN_WRAP(11, (22+3))\n#undef ORIGIN_WRAP\n#define ORIGIN_WRAP(left,right) ((left)+(left)+(right))\n/proc/origin_argument_redefined()\n    return ORIGIN_WRAP(44,55)\n#define ORIGIN_STRINGIFY(x) #x\n#define ORIGIN_PASTE(x,y) x ## y\n")
     with (root/"other.dm").open("a",encoding="utf-8") as fixture:
-        fixture.write("#define ORIGIN_GRAPH_LEAF 7\n#define ORIGIN_GRAPH_MIDDLE ORIGIN_GRAPH_LEAF\n#define ORIGIN_GRAPH_ROOT(x) (ORIGIN_GRAPH_MIDDLE+(x))\n#define ORIGIN_GRAPH_SHADOW(ORIGIN_GRAPH_LEAF) ORIGIN_GRAPH_LEAF\n#define ORIGIN_GRAPH_CYCLE_A ORIGIN_GRAPH_CYCLE_B\n#define ORIGIN_GRAPH_CYCLE_B ORIGIN_GRAPH_CYCLE_A\n")
+        fixture.write("#define ORIGIN_GRAPH_LEAF 7\n#define ORIGIN_GRAPH_MIDDLE ORIGIN_GRAPH_LEAF\n#define ORIGIN_GRAPH_ROOT(x) (ORIGIN_GRAPH_MIDDLE+(x))\n#define ORIGIN_GRAPH_SHADOW(ORIGIN_GRAPH_LEAF) ORIGIN_GRAPH_LEAF\n#define ORIGIN_GRAPH_CYCLE_A ORIGIN_GRAPH_CYCLE_B\n#define ORIGIN_GRAPH_CYCLE_B ORIGIN_GRAPH_CYCLE_A\n/proc/origin_graph_use()\n    return ORIGIN_GRAPH_ROOT(1) + ORIGIN_GRAPH_LEAF\n")
     # Deliberately test both physical newline encodings on each OS, not
     # only Python's platform default. Preserve all other fixture bytes.
     other_path=root/"other.dm"
@@ -276,10 +276,22 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert graph["dependencies"]["items"][0]["witness"]==["ORIGIN_GRAPH_ROOT","ORIGIN_GRAPH_MIDDLE"],graph
         graph_page=call("dm_get_macro_dependencies",name="ORIGIN_GRAPH_ROOT",maxDepth=2,limit=1,offset=1,expectedRevision=graph["revision"])
         assert graph_page["dependencies"]["items"][0]["witness"]==["ORIGIN_GRAPH_ROOT","ORIGIN_GRAPH_MIDDLE","ORIGIN_GRAPH_LEAF"],graph_page
+        edges=graph_page["dependencies"]["items"][0]["witnessEdges"]
+        assert [(e["from"],e["to"]) for e in edges]==[("ORIGIN_GRAPH_ROOT","ORIGIN_GRAPH_MIDDLE"),("ORIGIN_GRAPH_MIDDLE","ORIGIN_GRAPH_LEAF")],edges
+        for edge in edges:
+            assert not edge["targetDefinitionResolved"] and edge["historicalTokenOccurrences"]==1,edge
+            assert origin_lines[edge["sourceDefinitionSample"]["line"]-1].startswith("#define "+edge["from"]),edge
         shallow=call("dm_get_macro_dependencies",name="ORIGIN_GRAPH_ROOT",maxDepth=1)
         assert shallow["depthBoundary"] and shallow["dependencies"]["total"]==1,shallow
         reverse_graph=call("dm_get_macro_dependencies",name="ORIGIN_GRAPH_LEAF",direction="incoming",maxDepth=2)
         assert {row["name"] for row in reverse_graph["dependencies"]["items"]}=={"ORIGIN_GRAPH_MIDDLE","ORIGIN_GRAPH_ROOT"},reverse_graph
+        impact=call("dm_get_macro_dependencies",name="ORIGIN_GRAPH_LEAF",direction="incoming",maxDepth=2,includeUseFiles=True)
+        assert not impact["useFileImpact"]["complete"] and not impact["useFileImpact"]["scanLimited"],impact
+        impact_file=next(row for row in impact["useFileImpact"]["files"]["items"] if row["file"].endswith("/other.dm"))
+        assert impact_file["rootNameUseAnnotations"]==1 and impact_file["candidateDependentUseAnnotations"]==1,impact_file
+        assert set(impact_file["macroNameSample"])=={"ORIGIN_GRAPH_LEAF","ORIGIN_GRAPH_ROOT"},impact_file
+        reverse_edges=next(row for row in impact["dependencies"]["items"] if row["name"]=="ORIGIN_GRAPH_ROOT")["witnessEdges"]
+        assert [(e["from"],e["to"]) for e in reverse_edges]==[("ORIGIN_GRAPH_MIDDLE","ORIGIN_GRAPH_LEAF"),("ORIGIN_GRAPH_ROOT","ORIGIN_GRAPH_MIDDLE")],reverse_edges
         cycle=call("dm_get_macro_dependencies",name="ORIGIN_GRAPH_CYCLE_A",maxDepth=2)
         assert cycle["rootCycleWitness"]==["ORIGIN_GRAPH_CYCLE_A","ORIGIN_GRAPH_CYCLE_B","ORIGIN_GRAPH_CYCLE_A"] and not cycle["expansionVerified"],cycle
         stale_graph=call("dm_get_macro_dependencies",name="ORIGIN_GRAPH_ROOT",expectedRevision=graph["revision"]+1)
