@@ -32,6 +32,7 @@ public sealed class DmTools(Workspace workspace)
         toolGroups = ToolGroups.Info(),
         navigationBackend = workspace.Options.NavigationBackend,
         semanticResidency = workspace.Options.SemanticResidency,
+            snapshotHashConcurrency = workspace.Options.SnapshotHashConcurrency,
         lspEnvironment = "selected independently by SpacemanDMM.toml / root discovery; configure it to match DME"
     });
 
