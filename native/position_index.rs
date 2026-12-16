@@ -320,6 +320,103 @@ fn local_rename_conflicts(f:&FileAnnotations,tree:&ObjectTree,location:dm::Locat
         "complete":false,"lexicalScopesChecked":false,
         "coverage":"Overlapping local scope annotations and verified same-procedure parameter names are review evidence only. No post-edit binding comparison, field capture, macro or complete lexical safety proof."})
 }
+// Inspect actual, currently resolved unqualified use sites, rather than
+// treating every same-name declaration as a changed binding. This is a
+// pre-edit prediction, not a second parse of a proposed source revision.
+fn rename_capture_evidence(f:&FileAnnotations,tree:&ObjectTree,location:dm::Location,target:&Value,scope:&Value,new_name:&str)->Value{
+    const MAX_ANNOTATIONS:usize=100_000;
+    const MAX_SITES:usize=2048;
+    let unsupported=|reason:&str|json!({"status":"unsupported","reason":reason,"complete":false,"items":[]});
+    let old_name=target["name"].as_str().unwrap_or("");
+    let kind=target["kind"].as_str().unwrap_or("");
+    let Some(target_id)=symbol_id(target)else{return unsupported("No verified declaration identity.");};
+    if scope["status"]=="unsupported"{return unsupported("Declaration scope could not be verified.");}
+    if old_name==new_name{return json!({"status":"unchanged_name","total":0,"items":[],"complete":false});}
+    let mut bodies:Vec<_>=f.annotations.get_location(location).filter(|(s,a)|s.start.file==f.file
+        &&(s.end.file==f.file||s.end.file==dm::FileId::UNKNOWN)
+        &&s.start<=location&&location<=s.end&&matches!(a,Annotation::ProcBody(..))).collect();
+    bodies.sort_by_key(|(span,_)|(std::cmp::Reverse(span.start),span.end));
+    let Some((body,Annotation::ProcBody(parts,_)))=bodies.first()else{return unsupported("Anchor a use inside a procedure body.");};
+    let Some((ty,name))=proc_owner(tree,parts)else{return unsupported("Unknown enclosing procedure.");};
+    if scope["owner"].as_str()!=Some(owner(ty))||scope["procedure"].as_str()!=Some(name.as_str()){
+        return unsupported("Enclosing procedure identity differs.");
+    }
+    let body_start=body.start;
+    let inferred_body_end=body.end.file==dm::FileId::UNKNOWN;
+    let body_end=if inferred_body_end{dm::Location{file:f.file,line:u32::MAX,column:u16::MAX}}else{body.end};
+    let parse_point=|point:&Value|->Option<dm::Location>{
+        let line=u32::try_from(point["line"].as_u64()?).ok()?;
+        let column=u16::try_from(point["column"].as_u64()?).ok()?;
+        Some(dm::Location{file:f.file,line,column})
+    };
+    let (start,end,inferred)=if kind=="local"{
+        let d=&scope["declarationScope"];
+        let (Some(a),Some(b))=(parse_point(&d["start"]),parse_point(&d["endInclusive"]))else{
+            return unsupported("Missing local scope range.");
+        };
+        (a,b.min(body_end),inferred_body_end||d["endInferred"].as_bool().unwrap_or(true))
+    }else if kind=="parameter"&&scope["parameterListChecked"]==true{
+        (body_start,body_end,inferred_body_end)
+    }else{return unsupported("Only verified local and parameter declarations are supported.");};
+    if start<body_start||end<start{return unsupported("Invalid declaration scope range.");}
+    let mut candidates=std::collections::BTreeSet::new();
+    let mut scanned=0usize;let mut limited=false;
+    for (span,a) in f.annotations.get_range(start..end){
+        if scanned>=MAX_ANNOTATIONS{limited=true;break;}
+        scanned+=1;
+        if span.start.file!=f.file||span.end.file!=f.file||span.start<start||span.start>end{continue;}
+        let Annotation::UnscopedVar(n)=a else{continue;};
+        if n.as_str()!=old_name&&n.as_str()!=new_name{continue;}
+        if candidates.len()>=MAX_SITES&&!candidates.contains(&span.start){limited=true;break;}
+        candidates.insert(span.start);
+    }
+    let mut rows=Vec::new();let mut total=0usize;let mut examined=0usize;let mut unresolved=0usize;let mut bytes=0usize;
+    for site in candidates{
+        examined+=1;
+        // Exact token only: macro expansions and approximate coordinates
+        // are not enough to claim a source-level use site.
+        let Some((token,_,_))=source_identifier(f,site)else{unresolved+=1;continue;};
+        if token!=old_name&&token!=new_name{unresolved+=1;continue;}
+        let (Some(current),_)=resolve_point(f,tree,site,false)else{unresolved+=1;continue;};
+        let Some(current_id)=symbol_id(&current)else{unresolved+=1;continue;};
+        if current["name"].as_str()!=Some(token){unresolved+=1;continue;}
+        let mut competing=None;
+        let reason=if token==new_name&&current_id!=target_id{
+            // A local introduced after an existing local declaration may
+            // shadow it; a parameter cannot shadow an inner local.
+            let may_capture=match current["kind"].as_str(){
+                Some("var"|"parameter")=>true,
+                Some("local") if kind=="local"=>parse_point(&current["location"]).is_some_and(|p|p<=start),
+                _=>false,
+            };
+            if !may_capture{continue;}
+            "existing_reference_may_be_captured"
+        }else if token==old_name&&current_id==target_id{
+            // Renaming an outer local or a parameter to the name of an
+            // active inner local may redirect this previously bound use.
+            let mut active:Vec<_>=f.annotations.get_location(site).filter(|(s,a)|s.start.file==f.file
+                &&(s.end.file==f.file||s.end.file==dm::FileId::UNKNOWN)&&s.start<=site&&site<=s.end
+                &&matches!(a,Annotation::LocalVarScope(_,n) if n.as_str()==new_name)
+                &&(kind=="parameter"||s.start>=start)).collect();
+            active.sort_by_key(|(s,_)|(std::cmp::Reverse(s.start),s.end));
+            let Some((s,_))=active.first()else{continue;};
+            let declaration=loc(&f.context,s.start);
+            competing=declaration_id("local",new_name,&declaration).map(|id|json!({"symbolId":id,"kind":"local","name":new_name,"location":declaration}));
+            "renamed_reference_may_bind_to_local"
+        }else{continue;};
+        total+=1;
+        let row=json!({"location":loc(&f.context,site),"sourceToken":token,"reason":reason,
+            "currentSymbol":{"symbolId":current_id,"kind":current["kind"],"name":current["name"],"location":current["location"]},
+            "competingSymbol":competing,"renamedSymbolId":target_id,"blocking":false});
+        let size=row.to_string().len();
+        if rows.len()<100&&bytes+size<=40_000{bytes+=size;rows.push(row);}
+    }
+    json!({"status":if total>0{"review_required"}else if limited||unresolved>0{"incomplete"}else{"no_capture_candidates_observed"},
+        "total":total,"omitted":total-rows.len(),"items":rows,"complete":false,
+        "annotationsInspected":scanned,"sitesExamined":examined,"unresolvedSites":unresolved,
+        "scanLimited":limited,"scopeEndInferred":inferred,
+        "coverage":"Pre-edit, exact-token unqualified variable use candidates inside one verified scope. Current SymbolIds and active local declarations are evidence only; named labels, macros, dynamic resolution, declaration initializers, parameter defaults and post-edit binding equivalence are not proven. No writes or hard blockers."})
+}
 fn resolve_point(f:&FileAnnotations,tree:&ObjectTree,location:dm::Location,hover:bool)->(Option<Value>,bool){
     let ctx=&f.context;
         // At EOF the parser may close contextual ranges using UNKNOWN as
@@ -1178,11 +1275,13 @@ impl PositionIndex{
         let lexical_conflicts=if q["method"]=="native_rename_conflicts"{
             target.as_ref().and_then(|v|{
                 let new_name=point["newName"].as_str().unwrap_or("");
-                match v["kind"].as_str(){
-                    Some("parameter")=>Some(parameter_rename_conflicts(f,tree,location,v,new_name)),
-                    Some("local")=>Some(local_rename_conflicts(f,tree,location,v,new_name)),
-                    _=>None
-                }
+                let mut scope=match v["kind"].as_str(){
+                    Some("parameter")=>parameter_rename_conflicts(f,tree,location,v,new_name),
+                    Some("local")=>local_rename_conflicts(f,tree,location,v,new_name),
+                    _=>return None,
+                };
+                scope["captureEvidence"]=rename_capture_evidence(f,tree,location,v,&scope,new_name);
+                Some(scope)
             })
         }else{None};
         let status=if target.is_some(){"resolved_candidate"}else if recognized{"unresolved"}else{"unsupported_position"};

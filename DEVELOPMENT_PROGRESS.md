@@ -87,3 +87,7 @@ IMPLEMENTED (pending CI): declaration-anchored local scope ranges, bounded overl
 ## Named argument evidence for parameter refactoring
 
 IMPLEMENTED (pending CI): AST bare-identifier argument labels, candidate parameter indices and bounded reverse-caller reinspection for verified parameter rename targets. Preserve existing opaque argument classification and never generate edits for labels. Tests cover positional versus named calls and original/proposed labels in reverse caller evidence. No complete mapping, virtual dispatch or post-edit binding proof.
+
+## Pre-edit symbol capture evidence
+
+IMPLEMENTED (pending CI): current SymbolId evidence for exact-token unqualified uses in verified local/parameter body scopes. Reports possible capture of existing references and redirection of renamed references to active inner locals. Bounded scans, unresolved counters and explicit incomplete coverage. Tests exercise parameter capture, nested local rebinding, parameter-to-local rebinding and unrelated procedure isolation. No post-edit reparse or automatic writes; capture is review-only.

@@ -473,8 +473,21 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         scope=overlap["scopeConflicts"]
         assert scope["status"]=="review_required" and scope["blockingConflicts"]==0,scope
         assert any(row["reason"]=="overlapping_local_scope" and row["name"]=="rename_outer" and row["procedure"]=="local_rename_probe" for row in scope["items"]),scope
+        capture=local_parameter["scopeConflicts"]["captureEvidence"]
+        assert capture["status"]=="review_required" and not capture["complete"],capture
+        assert any(row["reason"]=="existing_reference_may_be_captured" and row["currentSymbol"]["kind"]=="parameter"
+            and row["currentSymbol"]["name"]=="amount" and not row["blocking"] for row in capture["items"]),capture
+        outer_capture=chain_at("rename_inner += rename_outer","rename_outer","dm_prepare_rename",newName="rename_inner")
+        capture=outer_capture["scopeConflicts"]["captureEvidence"]
+        assert any(row["reason"]=="renamed_reference_may_bind_to_local" and row["competingSymbol"]["name"]=="rename_inner"
+            for row in capture["items"]),capture
+        parameter_capture=call("dm_prepare_rename",file="probe.dm",line=local_line,column=source_lines[local_line-1].index("amount")+2,newName="local_value")
+        capture=parameter_capture["scopeConflicts"]["captureEvidence"]
+        assert any(row["reason"]=="renamed_reference_may_bind_to_local" and row["competingSymbol"]["name"]=="local_value"
+            for row in capture["items"]),capture
         unrelated=chain_at("rename_inner += rename_outer","rename_inner","dm_prepare_rename",newName="rename_unrelated")
         assert unrelated["scopeConflicts"]["status"]=="no_local_conflicts_observed" and unrelated["scopeConflicts"]["total"]==0,unrelated
+        assert unrelated["scopeConflicts"]["captureEvidence"]["total"]==0,unrelated
         exact=[v for v in rename["locations"]["items"] if v["status"]=="exact_token_candidate"]
         assert any(v["file"]=="probe.dm" and v["line"]==5 for v in exact),rename
         assert any(v["file"]=="other.dm" and v["line"]==2 for v in exact),rename
