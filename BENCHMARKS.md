@@ -89,3 +89,7 @@ Compare host allocation/working set, native payload bytes, and reference capture
 ## Pinned fingerprint pagination (pending measurements)
 
 Compare unpinned dm_get_semantic_fingerprint with subsequent expectedFingerprint pages in the same host. Report elapsedMs, host scan timings, observationReused and observationAgeMs. A hit avoids one fresh native parse, but repeats both full SHA-256 scans and the projection verification. Check identical fingerprints and paginated observedFiles, stale-source rejection and unchanged resident graph state. The cache holds at most one bounded native environment export for 30 seconds. No observed speedup claimed yet.
+
+## Verified Object Tree retention (pending measurements)
+
+Compare an unpinned fingerprint followed by a semantic query against `dm_get_semantic_fingerprint(retainWorker=true)` followed by the same query. Check observationWorkerAdopted, graphStarts and graphDirty; compare exact semantic outputs and end-to-end wall time. The retained fresh worker avoids a second parse; stale pins and incomplete input coverage must not permit adoption. No measured latency gain claimed yet.
