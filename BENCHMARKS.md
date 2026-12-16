@@ -73,3 +73,7 @@ Three paired runs on the same Windows fixture and SDK versions compare `restore=
 All reference pages matched the clean rebuild in all 18 comparisons. After the procedure-body edit, the first query following validation took a median of 24.5 ms and built one shard. The complete validation-plus-query workflow took longer than a clean rebuild on this fixture. Validation includes a full DME parse and source hash scans.
 
 On the pinned BlueMoon checkout, project-wide declaration, preprocessor and implementation fingerprint capture streamed 872,429,854 bytes into digests in 4.13 s. The 12,416,679-byte bundle restored one shard with zero shard builds. That run verified fingerprint capture and exact restoration on the unchanged checkout. The edit comparison used the isolated fixture above.
+
+## Parallel source fingerprint scans (pending measurements)
+
+Compare the same binary and checkout with `DM_MCP_SNAPSHOT_HASH_CONCURRENCY=1` and `=4` using the existing incremental harness, at least three runs per setting. The JSON report records `capture_host_metrics`, `warm_host_metrics` and validation `hostMetrics` alongside native phases. Compare median `beforeScanMs + afterScanMs`, end-to-end warm RPC and peak worker memory; confirm all clean-rebuild reference comparisons still pass. Keep storage medium, checkout and analyzer constant. The new implementation has no measured speedup yet.
