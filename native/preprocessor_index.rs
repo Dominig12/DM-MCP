@@ -24,6 +24,10 @@ struct ParameterUsage {
     stringify_adjacent: usize,
     paste_adjacent: usize,
 }
+struct ReplacementWitness {
+    location: dm::Location,
+    token_occurrences: usize,
+}
 struct Use {
     location: dm::Location,
     definition: dm::Location,
@@ -43,6 +47,7 @@ pub(super) struct PreprocessorIndex {
     definition_count: usize,
     replacement_edges: BTreeMap<String,BTreeSet<String>>,
     replacement_reverse: BTreeMap<String,BTreeSet<String>>,
+    replacement_witnesses: BTreeMap<String,BTreeMap<String,ReplacementWitness>>,
     replacement_edge_count: usize,
     replacement_scan_limited: bool,
     replacement_skipped_definitions: usize,
@@ -147,14 +152,21 @@ impl PreprocessorIndex {
                 let next=define.subst.get(i+1);
                 if matches!(previous,Some(Token::Punct(Punctuation::Hash|Punctuation::TokenPaste)))||
                     matches!(next,Some(Token::Punct(Punctuation::TokenPaste))){continue;}
+                if let Some(w)=result.replacement_witnesses.get_mut(name.as_str()).and_then(|edges|edges.get_mut(ident.as_str())){
+                    w.location=w.location.min(define.location);
+                    w.token_occurrences+=1;
+                    continue;
+                }
                 if result.replacement_edge_count>=100_000{
                     result.replacement_scan_limited=true;
                     break;
                 }
-                if result.replacement_edges.entry(name.to_string()).or_default().insert(ident.to_string()){
-                    result.replacement_reverse.entry(ident.to_string()).or_default().insert(name.to_string());
-                    result.replacement_edge_count+=1;
-                }
+                result.replacement_edges.entry(name.to_string()).or_default().insert(ident.to_string());
+                result.replacement_reverse.entry(ident.to_string()).or_default().insert(name.to_string());
+                result.replacement_witnesses.entry(name.to_string()).or_default().insert(ident.to_string(),ReplacementWitness{
+                    location:define.location,token_occurrences:1
+                });
+                result.replacement_edge_count+=1;
             }
         }
         for defs in result.macros.values_mut(){defs.sort_by_key(|d|(d.location,d.end));}
@@ -205,7 +217,45 @@ impl PreprocessorIndex {
     pub(super) fn visit_macro_symbols(&self,mut visit:impl FnMut(&str,dm::Location)){
         for (name,defs) in &self.macros{for d in defs{visit(name,d.location);}}
     }
-    fn macro_dependencies(&self,name:&str,direction:&str,depth:usize,offset:usize,limit:usize)->Result<Value,String>{
+    fn macro_witnesses(&self,ctx:&dm::Context,path:&[String],direction:&str)->Vec<Value>{
+        path.windows(2).filter_map(|pair|{
+            let (from,to)=if direction=="incoming"{(&pair[1],&pair[0])}else{(&pair[0],&pair[1])};
+            let evidence=self.replacement_witnesses.get(from)?.get(to)?;
+            Some(json!({"from":from,"to":to,"sourceDefinitionSample":loc(ctx,evidence.location),
+                "historicalTokenOccurrences":evidence.token_occurrences,"targetDefinitionResolved":false}))
+        }).collect()
+    }
+    fn macro_use_impact(&self,ctx:&dm::Context,name:&str,rows:&[(String,Vec<String>)],offset:usize,limit:usize)->Value{
+        // Observed use locations, not proof of transitive expansion. Include
+        // all historical definitions of each candidate name, not just latest.
+        let mut files=BTreeMap::<String,(usize,usize,BTreeSet<String>)>::new();
+        let mut file_keys=BTreeMap::new();
+        let mut examined=0usize;
+        let mut unknown=0usize;
+        let mut limited=false;
+        'scan: for candidate in std::iter::once(name).chain(rows.iter().map(|(n,_)|n.as_str())){
+            if let Some(uses)=self.uses.get(candidate){
+                for u in uses{
+                    if examined>=100_000{limited=true;break 'scan;}
+                    examined+=1;
+                    if u.location.file==dm::FileId::UNKNOWN||u.location.is_builtins(){unknown+=1;continue;}
+                    let file=file_keys.entry(u.location.file).or_insert_with(||path_key(&ctx.file_path(u.location.file)));
+                    if !files.contains_key(file.as_str())&&files.len()>=2_000{limited=true;break 'scan;}
+                    let row=files.entry(file.clone()).or_default();
+                    if candidate==name{row.0+=1;}else{row.1+=1;}
+                    row.2.insert(candidate.to_owned());
+                }
+            }
+        }
+        let total=files.len();
+        json!({"examinedUseAnnotations":examined,"unknownUseLocations":unknown,"scanLimited":limited,
+            "complete":false,"files":bounded_page(files.iter(),total,offset,limit,|(file,(direct,candidate,names))|json!({
+                "file":file,"rootNameUseAnnotations":direct,"candidateDependentUseAnnotations":candidate,
+                "macroNameCount":names.len(),"macroNameSample":names.iter().take(16).collect::<Vec<_>>(),
+                "macroNameSampleLimited":names.len()>16})),
+            "coverage":"Observed use annotations grouped by file for the root name and reached candidate dependent names. Counts are annotations, not unique locations or verified affected expansions."})
+    }
+    fn macro_dependencies(&self,ctx:&dm::Context,name:&str,direction:&str,depth:usize,offset:usize,limit:usize,include_use_files:bool)->Result<Value,String>{
         if !self.macros.contains_key(name){return Err("Unknown historical macro name".into());}
         let adjacency=match direction{
             "outgoing"=>&self.replacement_edges,
@@ -240,12 +290,14 @@ impl PreprocessorIndex {
             }
         }
         let total=rows.len();
+        let use_impact=if include_use_files&&direction=="incoming"{Some(self.macro_use_impact(ctx,name,&rows,offset,limit))}else{None};
+        let cycle_edges=cycle.as_ref().map(|path|self.macro_witnesses(ctx,path,direction));
         Ok(json!({"name":name,"direction":direction,"maxDepth":depth,"examinedEdges":examined,
             "graphEdgeCount":self.replacement_edge_count,"graphScanLimited":self.replacement_scan_limited,
             "skippedDefinitions":self.replacement_skipped_definitions,"walkLimited":limited,"depthBoundary":depth_boundary,
-            "rootCycleWitness":cycle,"complete":false,"expansionVerified":false,
+            "rootCycleWitness":cycle,"rootCycleEdges":cycle_edges,"useFileImpact":use_impact,"complete":false,"expansionVerified":false,
             "dependencies":bounded_page(rows.iter(),total,offset,limit,|(target,path)|json!({
-                "name":target,"distance":path.len()-1,"witness":path,
+                "name":target,"distance":path.len()-1,"witness":path,"witnessEdges":self.macro_witnesses(ctx,path,direction),
                 "historicalDefinitionCount":self.macros.get(target).map_or(0,Vec::len)})),
             "coverage":"Candidate name graph of plain replacement identifiers across historical definitions. Not resolved expansion edges; parameters, paste/stringification operands, generated tokens and inactive definitions are excluded. Incoming witnesses follow reverse edges. A root cycle is only a lexical candidate, not a runtime expansion cycle."}))
     }
@@ -256,7 +308,7 @@ impl PreprocessorIndex {
         let file=q["path"].as_str().unwrap_or("");
         let coverage="Active environment preprocessor annotations; inactive conditional branches and nested macro expansions are not indexed. Include paths are resolved directives, not proof of successful compilation.";
         if method=="pp_macro_dependencies"{
-            return self.macro_dependencies(name,file,q["depth"].as_u64().unwrap_or(3).clamp(1,16) as usize,offset,limit);
+            return self.macro_dependencies(ctx,name,file,q["depth"].as_u64().unwrap_or(3).clamp(1,16) as usize,offset,limit,q["direct"].as_bool().unwrap_or(false));
         }
         let mut result=match method{
             "pp_info"=>json!({
