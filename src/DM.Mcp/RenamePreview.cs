@@ -156,8 +156,35 @@ internal sealed class RenamePreview(Workspace workspace)
         }
         catch(ArgumentException){return null;}
     }
+    // A semantic declaration point can be positioned at the delimiter
+    // following the name. Only propose a unique token on that same line;
+    // the caller must independently verify its native declaration identity.
+    internal Point? DeclarationToken(JsonElement declaration,string oldName)
+    {
+        if(NativePoint(declaration) is not object raw)return null;
+        var point=Parse(JsonSerializer.SerializeToElement(raw));
+        if(point is null)return null;
+        try
+        {
+            var source=Load(workspace.FileInRoot(new Uri(point.uri).LocalPath,".dm"));
+            if(point.line>=source.lines.Length)return null;
+            var line=source.lines[point.line];
+            if(!IsAscii(line))return null;
+            if(IsToken(line,point.column,oldName))return null;
+            int match=-1;
+            for(int i=0;i<=line.Length-oldName.Length;i++)
+            {
+                if(!IsToken(line,i,oldName))continue;
+                if(match>=0)return null;
+                match=i;
+            }
+            return match<0?null:point with {column=match};
+        }
+        catch(Exception e) when(e is IOException or ArgumentException or UnauthorizedAccessException or NotSupportedException)
+        {return null;}
+    }
     internal string BuildNative(Source originSource,Point origin,string oldName,string newName,
-        JsonElement references,JsonElement symbols,JsonElement scopeConflicts,int offset,int limit,long revision)
+        JsonElement references,JsonElement symbols,JsonElement scopeConflicts,int offset,int limit,long revision,Point? verifiedDeclaration=null)
     {
         var definitions=new List<object>();
         var uses=new List<object>();
@@ -165,8 +192,18 @@ internal sealed class RenamePreview(Workspace workspace)
             &&symbol.TryGetProperty("name",out var name)&&name.GetString()==oldName;
         if(resolved)
         {
-            if(symbol.TryGetProperty("declarationLocation",out var declaration)&&NativePoint(declaration) is object d)definitions.Add(d);
-            if(symbol.TryGetProperty("location",out var location)&&NativePoint(location) is object p)definitions.Add(p);
+            Point? originalDeclaration=null;
+            if(symbol.TryGetProperty("declarationLocation",out var declaration)&&NativePoint(declaration) is object d)
+            {
+                originalDeclaration=Parse(JsonSerializer.SerializeToElement(d));
+                definitions.Add(verifiedDeclaration is null?d:new {uri=verifiedDeclaration.uri,range=new {start=new {line=verifiedDeclaration.line,character=verifiedDeclaration.column}}});
+            }
+            if(symbol.TryGetProperty("location",out var location)&&NativePoint(location) is object p)
+            {
+                // Do not retain a second approximate copy of the same
+                // declaration after its token has been verified.
+                if(verifiedDeclaration is null||Parse(JsonSerializer.SerializeToElement(p))!=originalDeclaration)definitions.Add(p);
+            }
             if(references.TryGetProperty("items",out var items)&&items.ValueKind==JsonValueKind.Array)
                 foreach(var item in items.EnumerateArray())
                     if(item.TryGetProperty("location",out var loc)&&NativePoint(loc) is object u)uses.Add(u);

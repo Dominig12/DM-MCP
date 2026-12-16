@@ -403,3 +403,7 @@ Call boundaries expose bounded syntactic `effects` (read/write labels, explicit 
 #### Signature arity changes
 
 The signature preview accepts a retained-index list with `-1` placeholders, plus `addedParameters` names in placeholder order. Example: `newOrder=[1,-1]`, `addedParameters=["new_input"]` removes original index 0, retains index 1 and adds a new slot. Distinct indices and non-colliding ASCII names are required. No values/default expressions are invented. The preview reports removed parameter-name uses, potential new-name capture, deleted dependencies in retained defaults/constraints, discarded arguments with effect evidence, and new slots requiring an explicit value policy. Opaque positional projections are hypothetical only; named/mixed/dynamic expansion and macro/shadow binding remain incomplete. Family migration orders are suppressed for arity changes. No writes or editable plan.
+
+#### Verified field declaration token reconciliation
+
+Native field declaration points sometimes land at the initializer delimiter instead of the identifier. For a unique same-line ASCII candidate the host now re-queries native definition at the candidate token, requiring the original SymbolId and `field_declaration` resolution before substituting the exact token location. Other approximate locations and ambiguous candidates remain review-only. The original semantic identity is retained (including its parser-coordinate convention); the projected identity accounts for token length changes.

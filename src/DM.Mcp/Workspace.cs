@@ -672,15 +672,31 @@ public sealed class Workspace : IDisposable
         var symbols=await Query("native_symbols","",newName);
         if(symbols.TryGetProperty("error",out _))return symbols.GetRawText();
         JsonElement scopeConflicts;
+        RenamePreview.Point? verifiedDeclaration=null;
         if(references.TryGetProperty("symbol",out var symbol)&&symbol.ValueKind==JsonValueKind.Object&&
             symbol.TryGetProperty("symbolId",out var identity)&&identity.ValueKind==JsonValueKind.String)
         {
             scopeConflicts=await Query("native_rename_conflicts",full,JsonSerializer.Serialize(new {line,column=start+1,newName,expectedSymbolId=identity.GetString()}));
             if(scopeConflicts.TryGetProperty("error",out _))return scopeConflicts.GetRawText();
+            if(symbol.TryGetProperty("kind",out var kind)&&kind.GetString()=="var"&&
+                symbol.TryGetProperty("declarationLocation",out var declaration)&&
+                planner.DeclarationToken(declaration,oldName) is { } candidate)
+            {
+                var point=await Query("native_definition",new Uri(candidate.uri).LocalPath,
+                    JsonSerializer.Serialize(new {line=candidate.line+1,column=candidate.column+1}));
+                if(point.TryGetProperty("error",out _))return point.GetRawText();
+                if(point.TryGetProperty("items",out var matches)&&matches.ValueKind==JsonValueKind.Array&&matches.GetArrayLength()==1)
+                {
+                    var found=matches[0];
+                    if(found.TryGetProperty("symbolId",out var id)&&id.GetString()==identity.GetString()&&
+                        found.TryGetProperty("resolution",out var resolution)&&resolution.GetString()=="field_declaration")
+                        verifiedDeclaration=candidate;
+                }
+            }
         }
         else scopeConflicts=JsonSerializer.SerializeToElement(new {status="unsupported",blockingConflicts=0,complete=false,lexicalScopesChecked=false});
         var result=planner.BuildNative(source,new RenamePreview.Point(new Uri(full).AbsoluteUri,line-1,start),
-            oldName,newName,references,symbols,scopeConflicts,offset,limit,current);
+            oldName,newName,references,symbols,scopeConflicts,offset,limit,current,verifiedDeclaration);
         if(CurrentRevision!=current)
             return JsonSerializer.Serialize(new {error="Workspace changed during rename preview; retry.",revision=CurrentRevision});
         return result;

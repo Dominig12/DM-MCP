@@ -667,6 +667,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         apply_plan=strict_plan("strict_single_value","strict_single_renamed",expectedRevision=after_edit["revision"])
         selected=[e["id"] for e in apply_plan["edits"]]
         assert len(selected)==2 and all(e["file"]=="probe.dm" for e in apply_plan["edits"]),apply_plan
+        assert any("definition" in e["roles"] and e["expectedText"]=="strict_single_value" for e in apply_plan["edits"]),apply_plan
         verified=call("dm_validate_rename_patch",planId=apply_plan["id"],editIds=selected)
         assert verified["status"]=="text_preconditions_verified" and verified["semanticValidationRequired"],verified
         assert verified["semanticValidation"]["eligible"],verified

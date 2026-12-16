@@ -123,3 +123,7 @@ IMPLEMENTED (pending CI): bounded syntactic effect summaries on arguments, expli
 ## Change Signature: arity migration preview
 
 IMPLEMENTED (pending CI): retained-index/added-name request, removed parameter and potential added-name body access evidence, removed default dependencies, dropped argument effects and new slots in candidate direct-call projections. Existing permutation requests remain the same at the MCP level; no compatibility mode. Family candidate orders suppressed for arity changes. Tests cover dropping a mutating argument, named argument removal, explicit new slots, retained default dependency and invalid added names. No inferred defaults, source edit plan or semantic equivalence proof.
+
+## CI regression: field declaration coordinates
+
+Build/test runs 49739765904 and 49740423292 compiled but failed the positive strict rename fixture: a native declaration point at the initializer delimiter yielded one use edit and an omitted declaration. Added unique same-line candidate reconciliation with independent native definition identity and declaration resolution verification, preserving approximate review behavior otherwise. Regression asserts the declaration is included. CI pending. BlueMoon 16a97ef passed.
