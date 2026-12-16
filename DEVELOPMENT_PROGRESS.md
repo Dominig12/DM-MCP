@@ -293,3 +293,7 @@ IMPLEMENTED (pending CI): folded literal shape encodes associative key/value ent
 IMPLEMENTED (pending CI): whole-tree shape adds per-field projected folded dependency sets and bounded ordered literal path trees, including associative roles. Reports per-field differences and coverage counts for available path shapes/unavailable initializers. Fails on truncated path traversal; parent_type is represented by actual parent edges rather than comparing its intentional control-field insertion. Positive isolated move now includes a direct literal and nested associative initializer; expects complete observed constant range coverage and zero path mismatches. Arbitrary computed/scalar value equivalence remains outside proof.
 
 Shared native constant grammar now resides in type_constant_paths.rs itself, avoiding a semantic-worker-only module dependency when compiled by the resource worker.
+
+## DMM Type Move: verified prefab path ranges
+
+IMPLEMENTED (pending CI): optional source range evidence for map prefab references, using a bounded physical byte scanner reconciled with native dictionary entries. Retains unused dictionary keys, respects quoted strings/comments/override blocks, rejects ambiguous syntax, and reports original SHA-256 and exact byte spans. Tests cover used and unused dictionary entries and an overridden prefab. No writes or override range claims.

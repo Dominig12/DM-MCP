@@ -706,6 +706,15 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert [(r["key"],r["prefabIndex"],r["placementCount"]) for r in map_rows]==[("a",0,2),("a",1,2),("c",0,0)],map_move
         assert map_rows[0]["requiresOverrideReview"] and map_rows[2]["unused"],map_move
         assert map_rows[1]["projectedPath"]=="/datum/type_move_destination_parent/moved/child",map_move
+        ranged_map=call("dm_get_type_move_map_references",file="type_move.dmm",path="/datum/type_move_source",destinationPath="/datum/type_move_destination_parent/moved",limit=100,expectedRevision=move["revision"],expectedSha256=map_move["sha256"],includeSourceRanges=True)
+        ranges=ranged_map["sourceRanges"]
+        assert ranges["status"]=="bounded_map_source_ranges" and ranges["verified"]==3 and ranges["reviewOnly"]==0,ranged_map
+        map_bytes=(root/"type_move.dmm").read_bytes()
+        for row in ranges["items"]:
+            assert map_bytes[row["startByte"]:row["endByteExclusive"]].decode("ascii")==row["expectedText"],row
+            assert row["sha256"]==hashlib.sha256(map_bytes).hexdigest() and not row["automaticEdit"],row
+        assert [(row["key"],row["prefabIndex"]) for row in ranges["items"]]==[("a",0),("a",1),("c",0)],ranges
+        assert not ranges["safeToApply"] and not ranges["writesPerformed"],ranges
         map_page=call("dm_get_type_move_map_references",file="type_move.dmm",path="/datum/type_move_source",destinationPath="/datum/type_move_destination_parent/moved",offset=1,limit=1,expectedRevision=map_move["revision"],expectedSha256=map_move["sha256"])
         assert map_page["references"]["items"]==map_rows[1:2],map_page
         overrides=call("dm_get_type_move_map_references",file="type_move_overrides.dmm",path="/datum/type_move_source",destinationPath="/datum/type_move_destination_parent/moved",limit=100,expectedRevision=move["revision"],overrideValues=True)

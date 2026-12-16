@@ -43,7 +43,7 @@ internal static class ResourceQueries
         return Convert.ToHexString(await SHA256.HashDataAsync(stream, token)).ToLowerInvariant();
     }
     internal static async Task<string> TypeMoveMap(Workspace workspace,string file,string path,string destinationPath,int offset,int limit,
-        long? expectedRevision,string? expectedSha256,CancellationToken token,bool overrideValues=false)
+        long? expectedRevision,string? expectedSha256,CancellationToken token,bool overrideValues=false,bool includeSourceRanges=false)
     {
         // Resolve the source/destination against the same semantic revision
         // before observing map dictionary entries. A prospective target need
@@ -83,6 +83,14 @@ internal static class ResourceQueries
         output["parseErrors"]=source.GetProperty("parseErrors").Clone();
         output["blockingTypeConflicts"]=source.GetProperty("blockingConflicts").Clone();
         output["unknownTypesOnPage"]=JsonSerializer.SerializeToElement(rows.Count(row=>!types[row.GetProperty("path").GetString()!]));
+        if(includeSourceRanges)
+        {
+            output["sourceRanges"]=JsonSerializer.SerializeToElement(overrideValues?
+                MapTypeMoveRanges.Review("override_ranges_not_supported",rows.Length):
+                await MapTypeMoveRanges.Inspect(full,hash!,map,types,token));
+            if(workspace.CurrentRevision!=revision||await Fingerprint(full,token)!=hash||workspace.CurrentRevision!=revision)
+                return JsonSerializer.Serialize(new {error="Map or semantic revision changed during source range inspection.",revision=workspace.CurrentRevision});
+        }
         return JsonSerializer.Serialize(output);
     }
     internal static async Task<string> ValidateMap(Workspace workspace, string file, int offset, int limit, long? expectedRevision, string? expectedSha256, CancellationToken token)

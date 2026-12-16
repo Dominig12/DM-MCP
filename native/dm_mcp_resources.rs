@@ -138,7 +138,7 @@ fn map_query(map:&Map,q:&Value,offset:usize,limit:usize)->Result<Value,String>{
                 if !p.vars.is_empty(){matching_overrides+=1;}
                 let target=format!("{}{}",destination,&p.path[source.len()..]);
                 let row=json!({"key":map.format_key(key).to_string(),"prefabIndex":index,
-                    "path":p.path,"projectedPath":target,"placementCount":uses,"unused":uses==0,
+                    "prefabsInEntry":objects.len(),"path":p.path,"projectedPath":target,"placementCount":uses,"unused":uses==0,
                     "overrideCount":p.vars.len(),"requiresOverrideReview":!p.vars.is_empty()});
                 let size=row.to_string().len();
                 if rows.len()<8192&&bytes+size<=2*1024*1024{bytes+=size;rows.push(row);}
