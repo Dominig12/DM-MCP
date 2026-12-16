@@ -1251,7 +1251,7 @@ impl ReverseIndex {
         }
         let virtual_calls=self.virtual_callers(ctx,tree,&key,0,1);
         let start=offset.min(total);let end=start+rows.len();
-        Ok(json!({"status":"review_required","procedure":key.value(),"parameters":signature,
+        Ok(json!({"status":"review_required","procedure":key.value(),"declarationLocation":loc(ctx,p.get().location),"parameters":signature,
             "newOrder":slots,"orderChanged":changed,"arityChanged":arity_changed,"varargs":p.is_varargs(),
             "addedParameters":added,"removedParameterIndices":removed,"bodyNameEvidence":body_evidence,
             "hasDefaultsOrConstraints":params.iter().any(|v|v.default.is_some()||v.in_list.is_some()),

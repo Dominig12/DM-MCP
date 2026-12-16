@@ -127,3 +127,7 @@ IMPLEMENTED (pending CI): retained-index/added-name request, removed parameter a
 ## CI regression: field declaration coordinates
 
 Build/test runs 49739765904 and 49740423292 compiled but failed the positive strict rename fixture: a native declaration point at the initializer delimiter yielded one use edit and an omitted declaration. Added unique same-line candidate reconciliation with independent native definition identity and declaration resolution verification, preserving approximate review behavior otherwise. Regression asserts the declaration is included. CI pending. BlueMoon 16a97ef passed.
+
+## Signature source range evidence
+
+CI 276a3a0 passed Windows/Linux integration and BlueMoon (49741438991 / 49741439323). Added optional physical source inspection for declaration and up to 16 call rows: bounded same-line balanced range scanner, count check, independent native procedure identity verification and original file hashes. Regression exercises declaration, literal and nested argument ranges. Also validates added parameter names with the host's reserved-name guard. Pending CI; no edits generated or applied.

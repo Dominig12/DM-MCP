@@ -164,9 +164,13 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> ProcedureSummary(string path,string name,int? definitionIndex=null,int offset=0,int limit=30,long? expectedRevision=null,CancellationToken cancellationToken=default)
         => workspace.Graph("procedure_summary",path,name,false,offset,limit,cancellationToken,definitionIndex,expectedRevision:expectedRevision);
 
-    [McpServerTool(Name = "dm_prepare_signature_change"), Description("Read-only signature migration impact. newOrder contains distinct retained zero-based original indices, with -1 for each new parameter; addedParameters supplies new names in slot order. Omitted original indices are removals. Reports dependent calls, dropped arguments/effects, new slots, body name evidence, dependencies and family risks. No automatic edits or safety guarantee. Pass expectedRevision for pages.")]
-    public Task<string> PrepareSignatureChange(string path,string name,int[] newOrder,string[]? addedParameters=null,int? definitionIndex=null,int offset=0,int limit=30,long? expectedRevision=null,CancellationToken cancellationToken=default)
-        => workspace.Graph("signature_change",path,name,false,offset,limit,cancellationToken,definitionIndex,code:JsonSerializer.Serialize(new {newOrder,addedParameters=addedParameters??Array.Empty<string>()}),expectedRevision:expectedRevision);
+    [McpServerTool(Name = "dm_prepare_signature_change"), Description("Read-only signature migration impact. newOrder contains distinct retained zero-based original indices, with -1 for each new parameter; addedParameters supplies new names in slot order. Omitted original indices are removals. Reports dependent calls, dropped arguments/effects, new slots, body name evidence, dependencies and family risks. Optional includeSourceRanges checks bounded same-line parameter/argument ranges against native identity. No automatic edits or safety guarantee. Pass expectedRevision for pages.")]
+    public async Task<string> PrepareSignatureChange(string path,string name,int[] newOrder,string[]? addedParameters=null,int? definitionIndex=null,int offset=0,int limit=30,long? expectedRevision=null,bool includeSourceRanges=false,CancellationToken cancellationToken=default)
+    {
+        foreach(var added in addedParameters??[])RenamePreview.ValidateName(added);
+        var preview=await workspace.Graph("signature_change",path,name,false,offset,limit,cancellationToken,definitionIndex,code:JsonSerializer.Serialize(new {newOrder,addedParameters=addedParameters??Array.Empty<string>()}),expectedRevision:expectedRevision);
+        return includeSourceRanges?await SignatureSourceRanges.Enrich(workspace,preview,cancellationToken):preview;
+    }
 
     [McpServerTool(Name = "dm_get_interprocedural_flow"), Description("Inspect bounded outgoing call argument-to-parameter candidates and direct single-return parameter expression dependencies in statically selected callees. Dynamic targets, opaque/named/expanded arguments and unsupported return bodies are explicit. One-hop syntactic evidence, not transitive or runtime data flow. Pass expectedRevision for pages.")]
     public Task<string> InterproceduralFlow(string path,string name,int? definitionIndex=null,int offset=0,int limit=30,long? expectedRevision=null,CancellationToken cancellationToken=default)

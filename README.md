@@ -407,3 +407,7 @@ The signature preview accepts a retained-index list with `-1` placeholders, plus
 #### Verified field declaration token reconciliation
 
 Native field declaration points sometimes land at the initializer delimiter instead of the identifier. For a unique same-line ASCII candidate the host now re-queries native definition at the candidate token, requiring the original SymbolId and `field_declaration` resolution before substituting the exact token location. Other approximate locations and ambiguous candidates remain review-only. The original semantic identity is retained (including its parser-coordinate convention); the projected identity accounts for token length changes.
+
+#### Signature source ranges
+
+Pass `includeSourceRanges=true` to `dm_prepare_signature_change` to request physical source evidence for the selected declaration and up to 16 call rows on the current page. Each verified candidate includes the original file SHA-256, one-based line and exclusive column ranges, exact parenthesis-interior text and individual slot text/ranges. The host checks a bounded single-line ASCII lexical subset with balanced parentheses/brackets, matching AST slot count and an independently resolved procedure SymbolId. Declaration candidates additionally require declaration resolution; ambiguous, varargs, multiline, string/comment/macro-like, omitted-slot and unmodeled call syntax remain review-only. This is not a general DM lexer, editable plan or proof that reordering preserves semantics.

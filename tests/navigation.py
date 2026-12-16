@@ -409,6 +409,20 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert nested["argumentOrderEvidence"]["status"]=="review_required",nested
         literal=by_source["signature_effect_literal"]
         assert literal["argumentOrderEvidence"]["status"]=="no_explicit_effect_observed",literal
+        ranged=call("dm_prepare_signature_change",path="/",name="signature_effect_target",newOrder=[1,0],limit=100,includeSourceRanges=True)
+        ranges=ranged["sourceRanges"]
+        assert not ranges["complete"] and not ranges["writesPerformed"],ranges
+        declaration=ranges["declaration"]
+        assert declaration["status"]=="verified_source_candidate" and declaration["expectedText"]=="a,b",ranges
+        assert [s["text"] for s in declaration["slots"]]==["a","b"],declaration
+        range_by_source={ranged["calls"]["items"][r["pageIndex"]]["call"]["source"]["name"]:r["range"] for r in ranges["calls"]}
+        literal_range=range_by_source["signature_effect_literal"]
+        assert literal_range["status"]=="verified_source_candidate" and literal_range["expectedText"]=="1,2",literal_range
+        assert [s["text"] for s in literal_range["slots"]]==["1","2"],literal_range
+        source_line=(root/literal_range["file"]).read_text(encoding="utf-8").splitlines()[literal_range["line"]-1]
+        assert source_line[literal_range["startColumn"]-1:literal_range["endColumnExclusive"]-1]==literal_range["expectedText"],literal_range
+        nested_range=range_by_source["signature_effect_nested"]
+        assert nested_range["status"]=="verified_source_candidate" and [s["text"] for s in nested_range["slots"]]==["boundary_add(i,1)","i"],nested_range
         named_effect=by_source["signature_effect_named"]
         assert named_effect["boundary"]["arguments"][0]["effects"]["writes"]==["i"],named_effect
         assert named_effect["argumentOrderEvidence"]["status"]=="not_projected",named_effect
