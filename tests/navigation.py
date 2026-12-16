@@ -1232,6 +1232,22 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         typed_move=call("dm_prepare_type_move_patch",path="/datum/type_move_isolated",destinationPath="/datum/type_move_isolated_new")
         assert typed_move["status"]=="review_required" and not typed_move["writesPerformed"],typed_move
         assert len(typed_move["coveredImplicitDependencies"])==18,typed_move
+        # A map not in the edited set is still part of the observed snapshot.
+        # External modification must invalidate the reviewed receipt.
+        typed_plan=typed_move["plan"]
+        typed_hashes={f["file"]:f["afterSha256"] for f in typed_plan["files"]}
+        typed_originals={f:(root/f).read_bytes() for f in typed_hashes}
+        unrelated_map=root/"type_move_transaction.dmm"
+        unrelated_bytes=unrelated_map.read_bytes()
+        unrelated_map.write_bytes(unrelated_bytes+b"\n// changed after review\n")
+        time.sleep(.3)
+        stale_typed=call("dm_apply_type_move_patch",planId=typed_plan["id"],semanticValidationId=typed_plan["semanticValidationId"],expectedAfterHashes=typed_hashes,acknowledgeCoverage=True)
+        assert stale_typed["status"] in {"stale","precondition_failed"} and not stale_typed["writesPerformed"],stale_typed
+        assert all((root/f).read_bytes()==v for f,v in typed_originals.items())
+        assert call("dm_refactor_recovery_status")["status"]=="empty"
+        unrelated_map.write_bytes(unrelated_bytes)
+        time.sleep(.3)
+        call("dm_refresh_index")
         denied_move=call("dm_prepare_type_move_patch",path="/datum/type_move_source",destinationPath="/datum/type_move_destination_parent/moved")
         assert denied_move["status"]=="review_only" and not denied_move["writesPerformed"],denied_move
         prepared_move=call("dm_prepare_type_move_patch",path="/datum/type_move_transaction",destinationPath="/datum/type_move_transaction_new")
@@ -1252,8 +1268,29 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         state=call("dm_refactor_recovery_status")
         assert state["status"]=="applied_present" and len(state["files"])==2,state
         assert call("dm_apply_type_move_patch",**args)["status"]=="plan_missing_or_replaced"
-        rolled=call("dm_refactor_rollback",rollbackId=state["rollbackId"],expectedRevision=state["currentRevision"],acknowledgeRollback=True)
-        assert rolled["status"]=="rolled_back" and rolled["restoredFiles"]==2,rolled
+        # Reproduce an interrupted mixed-file write without terminating
+        # the worker mid-rename: only the DM file retains the applied hash.
+        map_name=next(f for f in move_hashes if f.endswith(".dmm"))
+        dm_name=next(f for f in move_hashes if f.endswith(".dm"))
+        (root/map_name).write_bytes(move_originals[map_name])
+        time.sleep(.3)
+        mixed=call("dm_refactor_recovery_status")
+        assert mixed["status"]=="partially_applied" and mixed["rollbackId"]==state["rollbackId"],mixed
+        assert {f["file"]:f["status"] for f in mixed["files"]}=={map_name:"original_present",dm_name:"applied_present"},mixed
+        # A third-party map change prevents any rollback write.
+        external=move_originals[map_name]+b"\n// external map conflict\n"
+        (root/map_name).write_bytes(external)
+        time.sleep(.3)
+        conflict=call("dm_refactor_recovery_status")
+        assert conflict["status"]=="content_conflict",conflict
+        rejected=call("dm_refactor_rollback",rollbackId=state["rollbackId"],expectedRevision=conflict["currentRevision"],acknowledgeRollback=True)
+        assert rejected["status"]=="precondition_failed" and not rejected["writesPerformed"],rejected
+        assert (root/map_name).read_bytes()==external and hashlib.sha256((root/dm_name).read_bytes()).hexdigest()==move_hashes[dm_name]
+        (root/map_name).write_bytes(move_originals[map_name])
+        time.sleep(.3)
+        mixed=call("dm_refactor_recovery_status")
+        rolled=call("dm_refactor_rollback",rollbackId=state["rollbackId"],expectedRevision=mixed["currentRevision"],acknowledgeRollback=True)
+        assert rolled["status"]=="rolled_back" and rolled["restoredFiles"]==1,rolled
         assert all((root/f).read_bytes()==v for f,v in move_originals.items())
         assert call("dm_refactor_recovery_discard",rollbackId=state["rollbackId"],acknowledgeDiscard=True)["status"]=="discarded"
         print("Native navigation, reviewed rename, signature and type move application, multi-file recovery and single residency passed",flush=True)

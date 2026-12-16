@@ -333,3 +333,7 @@ IMPLEMENTED (pending CI): two tools retain and apply only internally generated, 
 ## Type Move: declaration-backed implicit typed-null coverage
 
 IMPLEMENTED (pending CI): folded typed nulls with exact declaration identity/type and matching verified field range are accounted for separately, requiring the actual source line to be a bare declaration without an initializer. Does not manufacture a physical range or change previous inventory counters. Transaction eligibility uses complete accounted-for evidence; unresolved/explicit cases remain review-only. Positive fixture expects 18 reconciled nulls and 26 unchanged physical DM edits. Prior Build #124 and BlueMoon #118 passed; first transaction package integrated separately as bb18f32 for CI #125.
+
+## Type Move: mixed recovery and stale project receipt regression
+
+IMPLEMENTED (pending CI): regression mutates an otherwise unchanged map after type-move preparation and checks refusal before any source writes or journal creation. Reproduces mixed original/applied DM+DMM recovery state, verifies map conflict prevents all rollback writes, then restores only the still-applied DM file. This simulates interruption via a controlled on-disk fixture; it does not kill a process during the actual file replacement.
