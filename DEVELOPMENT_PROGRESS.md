@@ -345,3 +345,7 @@ IMPLEMENTED (pending CI): parent-preserved comparison narrowly accounts for newl
 ## Type Move: parent-preserved transaction variant
 
 IMPLEMENTED (pending CI): complete anchored parent-preservation proposals with consistent isolated type and joint map comparison can be retained as a transaction. The plan includes insertion identities, intermediate and final hashes, and counts insertions toward the edit cap. Apply reconstructs the path-only output, checks its hash, replays validated insertions, and checks final reviewed hashes before shared journal/write. Cross-parent DM+DMM regression verifies rejection of intermediate hashes, application and exact rollback. No unverified parent rewrite.
+
+## Type Move: absolute member owner ranges
+
+IMPLEMENTED (pending CI): active header scanner inventories explicit absolute proc/verb/var member owner prefixes, reconciles each with the native member definition, and shares existing file/row/byte caps. Host stages only the owner range with exact original file hash; unresolved member candidates block apply. Fixture moves a type with absolute field and procedure definitions in a separate file and checks isolated semantic consistency. Build #125 and BlueMoon #119 passed; previous four-commit package sent to main as be2aecd for Build #126.

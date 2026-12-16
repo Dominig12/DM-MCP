@@ -39,6 +39,8 @@ internal sealed class TypeMovePatches(Workspace workspace)
             var headers=root.GetProperty("headerEvidence");
             if(headers.GetProperty("status").GetString()!="bounded_header_evidence"||
                 headers.GetProperty("scanLimited").GetBoolean()||headers.GetProperty("omittedRows").GetInt32()!=0||
+                headers.GetProperty("memberOmittedRows").GetInt32()!=0||
+                headers.GetProperty("memberVerified").GetInt32()!=headers.GetProperty("memberTotalObserved").GetInt32()||
                 headers.GetProperty("items").GetArrayLength()==0||
                 headers.GetProperty("items").EnumerateArray().Any(h=>h.GetProperty("status").GetString()!="active_absolute_header"))
                 return Reject("verified_active_absolute_headers_required");

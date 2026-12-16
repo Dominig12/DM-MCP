@@ -187,7 +187,7 @@ internal static class TypeMoveTextPlan
             var headerEvidence=headerDoc.RootElement.Clone();
             if(workspace.CurrentRevision!=revision||headerEvidence.GetProperty("revision").GetInt64()!=revision)
                 return Reject("stale","header_inventory_changed");
-            int headerCandidates=0;
+            int headerCandidates=0,memberCandidates=0;
             if(!headerEvidence.TryGetProperty("error",out _))
             {
                 if(headerEvidence.GetProperty("status").GetString()!="bounded_header_evidence")
@@ -220,6 +220,36 @@ internal static class TypeMoveTextPlan
                     candidates.Add(new(source.file,source.sha256,line,column,column+oldPath.Length,oldPath,target,identity));
                     headerCandidates++;
                 }
+                var members=headerEvidence.GetProperty("memberItems");
+                if(members.GetArrayLength()+rows.GetArrayLength()>128||
+                    members.GetArrayLength()+headerEvidence.GetProperty("memberOmittedRows").GetInt32()!=headerEvidence.GetProperty("memberTotalObserved").GetInt32())
+                    return Reject("review_only","invalid_member_inventory_count");
+                foreach(var member in members.EnumerateArray())
+                {
+                    if(member.GetProperty("status").GetString()!="active_absolute_member")
+                    {review.Add(new {inventory="type_move_headers",reason="absolute_member_unverified",member=member.Clone()});continue;}
+                    var old=member.GetProperty("owner").GetString()!;
+                    var target=member.GetProperty("projectedOwner").GetString()!;
+                    var identity=member.GetProperty("symbolId").GetString()!;
+                    if((old!=path&&!old.StartsWith(path+"/",StringComparison.Ordinal))||
+                        target!=destinationPath+old[path.Length..]||
+                        identity!=JsonSerializer.Serialize(new object[]{1,"type",old})||
+                        member.GetProperty("memberSymbolId").ValueKind!=JsonValueKind.String)
+                        return Reject("review_only","invalid_member_projection");
+                    var point=member.GetProperty("location");
+                    var physical=loader.Load(workspace.FileInRoot(point.GetProperty("file").GetString()!,".dm"));
+                    int line=point.GetProperty("line").GetInt32();
+                    if(physical.sha256!=member.GetProperty("sha256").GetString()||line<1||line>physical.lines.Length||
+                        point.GetProperty("column").GetInt32()!=1)return Reject("stale","member_source_changed");
+                    var text=physical.lines[line-1];
+                    var suffix=text.StartsWith(old,StringComparison.Ordinal)?text[old.Length..]:"";
+                    if(!text.All(char.IsAscii)||!(suffix.StartsWith("/proc/",StringComparison.Ordinal)||
+                        suffix.StartsWith("/verb/",StringComparison.Ordinal)||suffix.StartsWith("/var/",StringComparison.Ordinal)))
+                        return Reject("review_only","member_text_mismatch");
+                    candidates.Add(new(physical.file,physical.sha256,line,1,old.Length+1,old,target,identity));
+                    memberCandidates++;
+                }
+                if(headerEvidence.GetProperty("memberOmittedRows").GetInt32()!=0)review.Add(new {inventory="type_move_headers",reason="absolute_member_inventory_truncated"});
             }
             else review.Add(new {inventory="type_move_headers",reason="header_inventory_unavailable"});
             // Parent preservation is an explicit review proposal, not
@@ -277,7 +307,7 @@ internal static class TypeMoveTextPlan
             if(workspace.CurrentRevision!=revision)return Reject("stale","workspace_revision_changed");
             return JsonSerializer.Serialize(new {status="partial_text_candidates",revision,sourcePath=path,destinationPath,
                 edits=edits.Select((e,i)=>new {id=i+1,e.file,e.sha256,e.line,e.startColumn,e.endColumnExclusive,e.expectedText,e.newText,e.symbolId}),
-                files,inventories,headerEvidence,headerCandidates,inheritanceReview,reviewSites=review,duplicateObservations=candidates.Count-edits.Count,
+                files,inventories,headerEvidence,headerCandidates,memberCandidates,inheritanceReview,reviewSites=review,duplicateObservations=candidates.Count-edits.Count,
                 allObservedRowsInspected=inventories.All(i=>i.allObservedRowsInspected),
                 allObservedRowsVerified=inventories.All(i=>i.allObservedRowsVerified),
                 coveredImplicitDependencies=coveredImplicit,

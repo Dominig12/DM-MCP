@@ -1173,16 +1173,45 @@ impl PositionIndex{
         let mut scanned=0usize;let mut failed=0usize;let mut bytes=0usize;let mut row_bytes=0usize;
         let mut rows=Vec::new();let mut total=0usize;let mut verified=0usize;let mut reopened=0usize;
         let mut diagnostics=0usize;let mut limited=false;
+        let mut member_rows=Vec::new();let mut member_total=0usize;let mut member_verified=0usize;
         for path in order.into_iter().take(MAX_FILES){
             let data=match read_position_source(path){Ok(data)=>data,Err(_)=>{failed+=1;continue;}};
             if data.len()>MAX_BYTES.saturating_sub(bytes){limited=true;break;}
             bytes+=data.len();scanned+=1;
             if priority.contains_key(path){priority_scanned+=1;}
             let mut candidates=Vec::new();
+            let mut members=Vec::new();
             for (index,line) in data.split(|b|*b==b'\n').enumerate(){
                 if line.len()>2048||!line.is_ascii(){continue;}
                 let text=std::str::from_utf8(line).expect("ASCII");
                 let header=text.trim();
+                // Explicit absolute member syntax only, at column one.
+                // The owner prefix, not the member or its typed suffix,
+                // is the range to migrate.
+                if text.starts_with('/')&&header.starts_with(source)&&
+                    header.as_bytes().get(source.len())==Some(&b'/'){
+                    let owner_marker=["/proc/","/verb/","/var/"].iter()
+                        .filter_map(|m|header.find(*m).map(|i|(i,*m))).min_by_key(|(i,_)|*i);
+                    if let Some((at,marker))=owner_marker{
+                        let own=&header[..at];
+                        if super::within_move_path(own,source)&&super::valid_move_path(own){
+                            let rest=&header[at+marker.len()..];
+                            let end=rest.find(|c:char|!(c.is_ascii_alphanumeric()||c=='_'||c=='/')).unwrap_or(rest.len());
+                            let member_path=&rest[..end];
+                            let name=member_path.rsplit('/').next().unwrap_or("");
+                            let after=rest[end..].trim_start();
+                            let is_proc=marker!="/var/";
+                            let grammar=!name.is_empty()&&super::valid_move_path(&format!("/{}",member_path))&&
+                                if is_proc{!member_path.contains('/')&&after.starts_with('(')}
+                                else{after.is_empty()||after.starts_with('=')};
+                            let Some(line)=u32::try_from(index+1).ok()else{limited=true;break;};
+                            if members.len()+candidates.len()>=MAX_ROWS{limited=true;break;}
+                            let column=at+marker.len()+member_path.len().saturating_sub(name.len())+1;
+                            members.push((line,column as u16,own.to_owned(),name.to_owned(),is_proc,grammar));
+                            continue;
+                        }
+                    }
+                }
                 if !super::within_move_path(header,source)||!super::valid_move_path(header){continue;}
                 let start=text.find(header).expect("trimmed substring");
                 let point=start+header.rfind('/').expect("absolute path")+2;
@@ -1190,11 +1219,33 @@ impl PositionIndex{
                 if candidates.len()>=MAX_ROWS{limited=true;break;}
                 candidates.push((line,point as u16,start+1,header.to_owned()));
             }
-            if candidates.is_empty(){continue;}
+            if candidates.is_empty()&&members.is_empty(){continue;}
             let f=match self.load(ctx,history,&path.to_string_lossy()){Ok(f)=>f,Err(_)=>{failed+=1;continue;}};
             if f.source!=data{failed+=1;continue;}
             diagnostics=diagnostics.saturating_add(f.errors);
             let source_hash=format!("{:x}",Sha256::digest(&data));
+            for (line,column,own,name,is_proc,grammar) in members{
+                let location=dm::Location{file:f.file,line,column};
+                let owner_point=dm::Location{column:(own.rfind('/').unwrap_or(0)+2) as u16,..location};
+                let macro_origin=[location,owner_point].iter().any(|point|
+                    f.annotations.get_location(*point).any(|(_,a)|matches!(a,Annotation::MacroUse{..}|Annotation::MacroDefinition(_)|Annotation::ProcBody(..))));
+                let (value,_)=resolve_point(f,tree,location,false);
+                let identity=value.as_ref().and_then(symbol_id);
+                let confirmed=grammar&&f.errors==0&&!macro_origin&&identity.is_some()&&
+                    value.as_ref().is_some_and(|v|v["owner"].as_str()==Some(own.as_str())&&v["name"].as_str()==Some(name.as_str())&&
+                        v["location"]["line"].as_u64()==Some(line as u64)&&
+                        if is_proc{v["kind"]=="proc"&&v["resolution"]=="procedure_declaration"}
+                        else{v["kind"]=="var"&&v["resolution"]=="field_declaration"});
+                member_total+=1;if confirmed{member_verified+=1;}
+                let row=json!({"owner":own,"projectedOwner":format!("{}{}",destination,&own[source.len()..]),
+                    "name":name,"kind":if is_proc{"procedure"}else{"field"},"memberSymbolId":identity,
+                    "symbolId":type_id(&own),"location":loc(&f.context,dm::Location{column:1,..location}),
+                    "sha256":source_hash,"status":if confirmed{"active_absolute_member"}else{"review_only"}});
+                let size=row.to_string().len();
+                if rows.len()+member_rows.len()<MAX_ROWS&&size<=MAX_ROW_BYTES.saturating_sub(row_bytes){
+                    member_rows.push(row);row_bytes+=size;
+                }else{limited=true;}
+            }
             for (line,column,start,header) in candidates{
                 let location=dm::Location{file:f.file,line,column};
                 let mut tree_path=false;let mut type_path=false;let mut excluded_context=false;
@@ -1218,12 +1269,15 @@ impl PositionIndex{
                     "sha256":source_hash,"primaryDeclaration":primary,"status":if confirmed{"active_absolute_header"}else{"review_only"},
                     "treePathAnnotation":tree_path,"typePathAnnotation":type_path,"requiresReview":true});
                 let size=row.to_string().len();
-                if rows.len()<MAX_ROWS&&size<=MAX_ROW_BYTES.saturating_sub(row_bytes){rows.push(row);row_bytes+=size;}
+                if rows.len()+member_rows.len()<MAX_ROWS&&size<=MAX_ROW_BYTES.saturating_sub(row_bytes){rows.push(row);row_bytes+=size;}
                 else{limited=true;}
             }
         }
         let retained=rows.len();
+        let member_retained=member_rows.len();
         Ok(json!({"status":"bounded_header_evidence","items":rows,"totalObserved":total,"retained":retained,
+            "memberItems":member_rows,"memberTotalObserved":member_total,"memberVerified":member_verified,
+            "memberOmittedRows":member_total-member_retained,
             "omittedRows":total-retained,"activeFiles":total_files,"scannedFiles":scanned,"failedFiles":failed,
             "excludedFiles":excluded,"bytesRead":bytes,"annotationDiagnostics":diagnostics,
             "priorityFiles":priority.len(),"priorityFilesScanned":priority_scanned,
