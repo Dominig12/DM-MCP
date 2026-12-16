@@ -980,7 +980,7 @@ impl ReverseIndex {
         for (i,&old) in order.iter().enumerate(){new_index[old]=i;}
         let changed=order.iter().enumerate().any(|(i,&old)|i!=old);
         let signature:Vec<_>=params.iter().enumerate().map(|(i,v)|json!({
-            "oldIndex":i,"newIndex":new_index[i],"name":v.name,"location":loc(ctx,v.location),
+            "oldIndex":i,"newIndex":new_index[i],"name":v.name.as_str(),"location":loc(ctx,v.location),
             "typePath":v.var_type.type_path.iter().map(|s|s.to_string()).collect::<Vec<_>>(),
             "hasDefault":v.default.is_some(),"hasInputConstraint":v.in_list.is_some()
         })).collect();
