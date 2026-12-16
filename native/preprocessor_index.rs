@@ -3,6 +3,7 @@ use super::loc;
 use dreammaker as dm;
 use dm::annotation::{Annotation,AnnotationTree};
 use dm::preprocessor::DefineHistory;
+use dm::lexer::{Token,Punctuation};
 use serde_json::{Value,json};
 use std::collections::{BTreeMap,BTreeSet,HashMap,VecDeque};
 use std::path::{Path,PathBuf};
@@ -14,6 +15,14 @@ struct Definition {
     variadic: bool,
     text: String,
     truncated: bool,
+    replacement_tokens: usize,
+    parameter_usage: Option<Vec<ParameterUsage>>,
+}
+#[derive(Default)]
+struct ParameterUsage {
+    identifier_occurrences: usize,
+    stringify_adjacent: usize,
+    paste_adjacent: usize,
 }
 struct Use {
     location: dm::Location,
@@ -66,10 +75,30 @@ impl PreprocessorIndex {
             let full=define.display_with_name(name).to_string();
             let truncated=full.chars().count()>8000;
             let text=if truncated{full.chars().take(8000).collect()}else{full};
+            // Count tokens in the original definition, not emitted expansion
+            // tokens. Bound work for unusually large substitutions/arity.
+            let parameter_usage=if define.params.len()<=32&&define.subst.len()<=4096{
+                let mut usage:Vec<ParameterUsage>=(0..define.params.len()).map(|_|ParameterUsage::default()).collect();
+                for (i,token) in define.subst.iter().enumerate(){
+                    if let Token::Ident(ident,_)=token{
+                        if let Some(index)=define.params.iter().position(|p|p==ident){
+                            let row=&mut usage[index];
+                            row.identifier_occurrences+=1;
+                            let previous=i.checked_sub(1).and_then(|j|define.subst.get(j));
+                            let next=define.subst.get(i+1);
+                            if matches!(previous,Some(Token::Punct(Punctuation::Hash))){row.stringify_adjacent+=1;}
+                            if matches!(previous,Some(Token::Punct(Punctuation::TokenPaste)))||
+                                matches!(next,Some(Token::Punct(Punctuation::TokenPaste))){row.paste_adjacent+=1;}
+                        }
+                    }
+                }
+                Some(usage)
+            }else{None};
             result.macros.entry(name.to_string()).or_default().push(Definition{
                 location:define.location,end:span.end,
                 parameters:define.params.iter().map(|p|p.to_string()).collect(),
                 variadic:define.variadic,text,truncated,
+                replacement_tokens:define.subst.len(),parameter_usage,
             });
             result.definition_count+=1;
         }
@@ -94,6 +123,36 @@ impl PreprocessorIndex {
         for uses in result.uses.values_mut(){uses.sort_by_key(|u|(u.location,u.definition));}
         result.includes.sort_by(|a,b|(a.location,&a.target).cmp(&(b.location,&b.target)));
         result
+    }
+    // A branch annotation carries the actual definition Location. Existing
+    // file IDs are preserved by the cloned branch context. Never fall back
+    // to the latest spelling when the exact historical identity is absent.
+    pub(super) fn argument_parameter_evidence(&self,name:&str,location:dm::Location,
+        argument_index:usize,argument_count:usize,slot_grammar_matches:bool)->Value{
+        let Some(defs)=self.macros.get(name) else{return json!({"status":"definition_unavailable"});};
+        let first=defs.partition_point(|d|d.location<location);
+        let Some(d)=defs.get(first).filter(|d|d.location==location) else{
+            return json!({"status":"definition_unavailable"});
+        };
+        if defs.get(first+1).is_some_and(|other|other.location==location){
+            return json!({"status":"ambiguous_definition"});
+        }
+        let count=d.parameters.len();
+        if count==0{return json!({"status":"object_like_definition","parameterCount":0});}
+        if !slot_grammar_matches{return json!({"status":"unsupported_slot_grammar","parameterCount":count,"variadic":d.variadic});}
+        let arity_matches=if d.variadic{argument_count>=count-1}else{argument_count==count};
+        if !arity_matches||argument_index>=argument_count{
+            return json!({"status":"argument_count_mismatch","parameterCount":count,"variadic":d.variadic});
+        }
+        let index=if d.variadic{argument_index.min(count-1)}else{argument_index};
+        let usage=d.parameter_usage.as_ref().and_then(|v|v.get(index)).map(|u|json!({
+            "identifierOccurrences":u.identifier_occurrences,"stringifyAdjacent":u.stringify_adjacent,
+            "tokenPasteAdjacent":u.paste_adjacent}));
+        json!({"status":"historical_parameter_candidate","parameterIndex":index,
+            "parameterName":d.parameters[index],"parameterCount":count,"variadic":d.variadic,
+            "variadicSlot":d.variadic&&index==count-1,"replacementTokenCount":d.replacement_tokens,
+            "replacementUsage":usage,"usageScanLimited":d.parameter_usage.is_none(),
+            "expansionVerified":false})
     }
     pub(super) fn references_to_macro(&self,ctx:&dm::Context,target:&Value,offset:usize,limit:usize)->Value{
         let name=target["name"].as_str().unwrap_or("");
