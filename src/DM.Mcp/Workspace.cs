@@ -358,12 +358,12 @@ public sealed class Workspace : IDisposable
         catch { DropGraph(); throw; }
         finally { gate.Release(); }
     }
-    internal async Task<JsonElement> ExportSnapshotDependencies(string executable,long expectedRevision,CancellationToken token,bool environment=false,string[]? shardFiles=null,
+    internal async Task<SnapshotExport> ExportSnapshotDependencies(string executable,long expectedRevision,CancellationToken token,bool environment=false,string[]? shardFiles=null,
         bool collectSemanticDependencies=false,
         JsonElement? restoreShards=null,
         bool collectEditFingerprints=false,
         SemanticEditFingerprints.Observation? expectedEdits=null,string[]? editBodyFiles=null,
-        Func<JsonElement,CancellationToken,Task<(bool accepted,int[]? restoreIndices)>>? acceptWorker=null)
+        Func<SnapshotExport,CancellationToken,Task<(bool accepted,int[]? restoreIndices)>>? acceptWorker=null)
     {
         using var timeout=CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(300));
@@ -384,7 +384,7 @@ public sealed class Workspace : IDisposable
             var result=response.GetProperty("result");
             if(result.GetProperty("partial").GetBoolean()||CurrentRevision!=expectedRevision)
                 throw new InvalidOperationException("Cannot save baseline from partial or changed parse.");
-            if(shardFiles is null)return result.Clone();
+            if(shardFiles is null)return new SnapshotExport(result);
             JsonElement? editFingerprints=null;
             double? editFingerprintMs=null;
             if(collectEditFingerprints)
@@ -474,20 +474,20 @@ public sealed class Workspace : IDisposable
                     symbolCount=header.GetProperty("symbolCount").GetInt32(),uses,counts});
             }
             if(CurrentRevision!=expectedRevision)throw new InvalidOperationException("Workspace changed during shard capture.");
-            var combined=JsonSerializer.Deserialize<Dictionary<string,JsonElement>>(result.GetRawText())!;
-            combined["capturedShards"]=JsonSerializer.SerializeToElement(shards);
-            combined["includeFreeShards"]=JsonSerializer.SerializeToElement(includeFreeShards);
-            combined["retainedShards"]=JsonSerializer.SerializeToElement(retainedShards);
-            if(dependencyParts.Count>0)combined["semanticDependencyParts"]=JsonSerializer.SerializeToElement(dependencyParts);
-            if(editFingerprints.HasValue)combined["editFingerprints"]=editFingerprints.Value;
-            combined["captureMetrics"]=JsonSerializer.SerializeToElement(new {
+            var combined=new SnapshotExport(result);
+            combined.SetValue("capturedShards",shards);
+            combined.SetValue("includeFreeShards",includeFreeShards);
+            combined.SetValue("retainedShards",retainedShards);
+            if(dependencyParts.Count>0)combined.SetValue("semanticDependencyParts",dependencyParts);
+            if(editFingerprints.HasValue)combined.Set("editFingerprints",editFingerprints.Value);
+            combined.SetValue("captureMetrics",new {
                 workerStartupAndParseMs=initMs,dependencyExportMs=dependencyMs,editFingerprintMs,
                 shardExportMs=Stopwatch.GetElapsedTime(shardStarted).TotalMilliseconds,
                 workerPeakWorkingSetBytes=fresh.Sample()?.peakWorkingSetBytes,
                 shardBuilds=shards.Count,retainedShards,workerStarts=1});
             // The caller's final hash scan and exact row comparison run under
             // this gate. No query can observe the candidate worker beforehand.
-            var decision=acceptWorker is not null?await acceptWorker(JsonSerializer.SerializeToElement(combined),timeout.Token):default;
+            var decision=acceptWorker is not null?await acceptWorker(combined,timeout.Token):default;
             if(decision.accepted)
             {
                 if(restoreShards.HasValue)
@@ -504,8 +504,8 @@ public sealed class Workspace : IDisposable
                         retainedShards=restored.GetProperty("result").GetProperty("restoredShards").GetInt32();
                         if(retainedShards!=indices.Length)throw new InvalidOperationException("Incomplete reference shard restore.");
                     }
-                    combined["retainedShards"]=JsonSerializer.SerializeToElement(retainedShards);
-                    combined["captureMetrics"]=JsonSerializer.SerializeToElement(new {
+                    combined.SetValue("retainedShards",retainedShards);
+                    combined.SetValue("captureMetrics",new {
                         workerStartupAndParseMs=initMs,editFingerprintMs,restoreMs=Stopwatch.GetElapsedTime(importStarted).TotalMilliseconds,
                         workerPeakWorkingSetBytes=fresh.Sample()?.peakWorkingSetBytes,
                         shardBuilds=0,retainedShards,workerStarts=1});
@@ -520,7 +520,7 @@ public sealed class Workspace : IDisposable
                 graphStarts++;
                 lastGraphInitMs=initMs;
             }
-            return JsonSerializer.SerializeToElement(combined);
+            return combined;
         }
         finally{fresh?.Dispose();gate.Release();}
     }
