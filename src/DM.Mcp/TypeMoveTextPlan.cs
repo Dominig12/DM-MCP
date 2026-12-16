@@ -138,7 +138,7 @@ internal static class TypeMoveTextPlan
                                     }
                                 }
                                 review.Add(new {inventory=method,pageOffset=offset,pageIndex=index,
-                                    reason=range.GetProperty("reason").GetString()});
+                                    reason=range.GetProperty("reason").GetString(),evidence=range.Clone()});
                                 continue;
                             }
                             var first=range.Deserialize<Edit>()!;

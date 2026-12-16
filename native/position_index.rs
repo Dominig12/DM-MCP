@@ -569,10 +569,16 @@ fn resolve_point(f:&FileAnnotations,tree:&ObjectTree,location:dm::Location,hover
                                     &&header.start<=p.get().location&&p.get().location<=header.end);
                                 if let Some(p)=defs.next(){
                                     if defs.next().is_none(){
-                                        if let Some(param)=p.get().parameters.iter().find(|p|p.name.as_str()==token
-                                            &&p.location.file==f.file&&p.location.line==location.line
-                                            &&p.location>=span.start
-                                            &&p.location.column<=span.end.column.saturating_add(2)){
+                                        let next_line_closes=after.trim().is_empty()&&
+                                            f.line_starts.get(location.line as usize).is_some_and(|begin|{
+                                                let end=f.line_starts.get(location.line as usize+1).copied().unwrap_or(f.source.len());
+                                                std::str::from_utf8(&f.source[*begin..end]).ok().is_some_and(|line|line.trim_start().starts_with(')'))
+                                            });
+                                        let mut matching=p.get().parameters.iter().filter(|p|p.name.as_str()==token
+                                            &&p.location.file==f.file&&p.location>=span.start&&p.location<=header.end&&
+                                            ((p.location.line==location.line&&p.location.column<=span.end.column.saturating_add(2))||
+                                             (next_line_closes&&p.location.line==location.line.saturating_add(1))));
+                                        if let Some(param)=matching.next().filter(|_|matching.next().is_none()){
                                             target=Some(json!({"kind":"parameter","name":token,"location":loc(ctx,param.location),
                                                 "resolution":"parameter_declaration","declaredType":param.var_type.type_path.iter().map(|n|n.to_string()).collect::<Vec<_>>()}));
                                         }
