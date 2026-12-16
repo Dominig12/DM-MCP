@@ -83,6 +83,8 @@ with tempfile.TemporaryDirectory() as temp:
         restored=h.call("dm_reference_cache_validate",expectedBundleId=bundle["id"],restore=True)
         assert restored["status"]=="restored" and restored["persistedRowsImported"],restored
         assert restored["retainedShards"]==1 and restored["metrics"]["shardBuilds"]==0,restored
+        assert all(restored["hostMetrics"][key]>=0 for key in ("beforeScanMs","afterScanMs","verificationMs")),restored
+        assert 1<=restored["hostMetrics"]["hashConcurrency"]<=8,restored
         restored_refs=h.call("dm_find_references",file="nested.dm",line=4,column=17)
         assert restored_refs["items"]==refs["items"] and restored_refs["symbol"]==refs["symbol"],restored_refs
         assert restored_refs["semanticReferenceIndex"]["restoredFiles"]==1,restored_refs
