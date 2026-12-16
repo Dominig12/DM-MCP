@@ -29,6 +29,8 @@ internal static class TypeMoveTextPlan
         var inventories=new List<Inventory>();
         var review=new List<object>();
         var inheritanceRows=new List<JsonElement>();
+        var deferredTypes=new List<(JsonElement row,int offset,int index,JsonElement range)>();
+        var relativeCoverage=new List<object>();
         var verifiedFields=new Dictionary<FieldKey,Edit>();
         var coveredImplicit=new List<object>();
         var accountedByInventory=new Dictionary<string,int>(StringComparer.Ordinal);
@@ -36,6 +38,7 @@ internal static class TypeMoveTextPlan
         static FieldKey Key(JsonElement row,string identity)=>new(row.GetProperty("owner").GetString()!,
             row.GetProperty("name").GetString()!,row.GetProperty("referencedPath").GetString()!,
             row.GetProperty("projectedPath").GetString()!,identity);
+        string RelativeFile(string file)=>Path.GetRelativePath(workspace.Root,workspace.FileInRoot(file,".dm")).Replace('\\','/');
         bool ValidRevision(JsonElement root)=>!root.TryGetProperty("error",out _)&&root.GetProperty("revision").GetInt64()==revision;
         try
         {
@@ -105,6 +108,12 @@ internal static class TypeMoveTextPlan
                             if(range.GetProperty("status").GetString()!="verified_source_candidate")
                             {
                                 var row=page.GetProperty("items")[index];
+                                if(method=="type_move"&&row.GetProperty("kind").GetString()=="moved_type"&&
+                                    range.GetProperty("reason").GetString()=="unsupported_or_ambiguous_source_syntax")
+                                {
+                                    deferredTypes.Add((row.Clone(),offset,index,range.Clone()));
+                                    continue;
+                                }
                                 if(method=="type_move_constants"&&row.GetProperty("kind").GetString()=="typed_null"&&
                                     row.GetProperty("targetResolved").GetBoolean()&&
                                     row.TryGetProperty("typedNullDeclarationSymbolId",out var nullId)&&nullId.ValueKind==JsonValueKind.String&&
@@ -228,7 +237,8 @@ internal static class TypeMoveTextPlan
                     headerCandidates++;
                 }
                 var members=headerEvidence.GetProperty("memberItems");
-                if(members.GetArrayLength()+rows.GetArrayLength()>128||
+                var relatives=headerEvidence.GetProperty("relativeItems");
+                if(members.GetArrayLength()+rows.GetArrayLength()+relatives.GetArrayLength()>128||
                     members.GetArrayLength()+headerEvidence.GetProperty("memberOmittedRows").GetInt32()!=headerEvidence.GetProperty("memberTotalObserved").GetInt32())
                     return Reject("review_only","invalid_member_inventory_count");
                 foreach(var member in members.EnumerateArray())
@@ -257,8 +267,49 @@ internal static class TypeMoveTextPlan
                     memberCandidates++;
                 }
                 if(headerEvidence.GetProperty("memberOmittedRows").GetInt32()!=0)review.Add(new {inventory="type_move_headers",reason="absolute_member_inventory_truncated"});
+                if(relatives.GetArrayLength()+headerEvidence.GetProperty("relativeOmittedRows").GetInt32()!=headerEvidence.GetProperty("relativeTotalObserved").GetInt32())
+                    return Reject("review_only","invalid_relative_header_inventory_count");
+                foreach(var relative in relatives.EnumerateArray())
+                {
+                    if(relative.GetProperty("status").GetString()!="covered_by_absolute_ancestor")
+                    {review.Add(new {inventory="type_move_headers",reason="relative_header_unverified",relative=relative.Clone()});continue;}
+                    var old=relative.GetProperty("path").GetString()!;
+                    var target=relative.GetProperty("projectedPath").GetString()!;
+                    var anchor=relative.GetProperty("anchorPath").GetString()!;
+                    var point=relative.GetProperty("location");
+                    var physical=loader.Load(workspace.FileInRoot(point.GetProperty("file").GetString()!,".dm"));
+                    int line=point.GetProperty("line").GetInt32(),column=point.GetProperty("column").GetInt32();
+                    int anchorLine=relative.GetProperty("anchorLine").GetInt32(),parentLine=relative.GetProperty("parentLine").GetInt32();
+                    var spelling=relative.GetProperty("spelling").GetString()!;
+                    if(old==path||!old.StartsWith(path+"/",StringComparison.Ordinal)||
+                        !(anchor==path||anchor.StartsWith(path+"/",StringComparison.Ordinal))||
+                        !old.StartsWith(anchor+"/",StringComparison.Ordinal)||target!=destinationPath+old[path.Length..]||
+                        relative.GetProperty("symbolId").GetString()!=JsonSerializer.Serialize(new object[]{1,"type",old})||
+                        physical.sha256!=relative.GetProperty("sha256").GetString()||line<1||line>physical.lines.Length||
+                        anchorLine<1||anchorLine>parentLine||parentLine>=line||column<=1||
+                        physical.lines[line-1].Trim()!=spelling||physical.lines[line-1].IndexOf(spelling,StringComparison.Ordinal)+1!=column||
+                        !candidates.Any(e=>Paths.Equals(e.file,physical.file)&&e.sha256==physical.sha256&&e.line==anchorLine&&
+                            e.startColumn==1&&e.expectedText==anchor&&e.newText==destinationPath+anchor[path.Length..]))
+                        return Reject("review_only","relative_header_anchor_mismatch");
+                    relativeCoverage.Add(new {file=physical.file,line,path=old,projectedPath=target,anchorLine,anchorPath=anchor,
+                        status="covered_by_absolute_ancestor",additionalEditRequired=false});
+                    if(relative.GetProperty("primaryDeclaration").GetBoolean())
+                    {
+                        var matching=deferredTypes.Where(d=>d.row.GetProperty("path").GetString()==old&&
+                            d.row.GetProperty("location").GetProperty("line").GetInt32()==line&&
+                            Paths.Equals(RelativeFile(d.row.GetProperty("location").GetProperty("file").GetString()!),physical.file)).ToArray();
+                        if(matching.Length==1)
+                        {
+                            deferredTypes.Remove(matching[0]);
+                            accountedByInventory["type_move"]=accountedByInventory.GetValueOrDefault("type_move")+1;
+                        }
+                    }
+                }
+                if(headerEvidence.GetProperty("relativeOmittedRows").GetInt32()!=0)review.Add(new {inventory="type_move_headers",reason="relative_header_inventory_truncated"});
             }
             else review.Add(new {inventory="type_move_headers",reason="header_inventory_unavailable"});
+            foreach(var pending in deferredTypes)review.Add(new {inventory="type_move",pageOffset=pending.offset,pageIndex=pending.index,
+                reason=pending.range.GetProperty("reason").GetString(),evidence=pending.range});
             // Parent preservation is an explicit review proposal, not
             // a single-line text edit. It is not passed to the shared
             // text engine or the isolated trial at this stage.
@@ -317,7 +368,7 @@ internal static class TypeMoveTextPlan
                 files,inventories,headerEvidence,headerCandidates,memberCandidates,inheritanceReview,reviewSites=review,duplicateObservations=candidates.Count-edits.Count,
                 allObservedRowsInspected=inventories.All(i=>i.allObservedRowsInspected),
                 allObservedRowsVerified=inventories.All(i=>i.allObservedRowsVerified),
-                coveredImplicitDependencies=coveredImplicit,
+                coveredImplicitDependencies=coveredImplicit,coveredRelativeHeaders=relativeCoverage,
                 allObservedRowsAccountedFor=inventories.All(i=>i.allObservedRowsInspected&&
                     i.verified+accountedByInventory.GetValueOrDefault(i.kind)==i.pageItems)&&review.Count==0,
                 mapsInspected=false,preprocessorOriginsVerified=false,allDeclarationReopeningsVerified=false,

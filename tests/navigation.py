@@ -45,6 +45,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         fixture.write("/datum/type_move_reopen_probe\n    var/reopen_second = 2\n#if 0\n/datum/type_move_reopen_probe\n    var/reopen_inactive = 3\n#endif\n")
     with (root/"probe.dm").open("a",encoding="utf-8") as fixture:
         fixture.write("/datum/type_move_reopen_probe\n    var/reopen_first = 1\n")
+        fixture.write("/datum/type_move_relative\n    var/relative_marker = 1\n    child\n        var/child_marker = 2\n        grandchild\n            var/grandchild_marker = 3\n")
         fixture.write("/datum/type_move_absolute_members\n    var/absolute_member_marker = 1\n")
         fixture.write("/datum/type_move_multiline\n    var/multiline_marker = 1\n/datum/type_move_multiline_consumer\n    proc/echo_multiline(\n        datum/type_move_multiline/input,\n        datum/type_move_multiline/second\n    ) as /datum/type_move_multiline\n        return input\n")
         fixture.write("/datum/type_move_multiline_literal\n    var/multiline_literal_marker = 1\n/datum/type_move_multiline_literal_consumer\n    var/list/paths = list(\n        /datum/type_move_multiline_literal,\n        /datum/type_move_multiline_literal = list(\n            /datum/type_move_multiline_literal\n        )\n    )\n")
@@ -642,6 +643,11 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         for e in multiline_literal["edits"]:
             physical=(root/e["file"]).read_text(encoding="utf-8").splitlines()[e["line"]-1]
             assert physical[e["startColumn"]-1:e["endColumnExclusive"]-1]==e["expectedText"],e
+        relative_trial=call("dm_prepare_type_move_text_plan",path="/datum/type_move_relative",destinationPath="/datum/type_move_relative_new",expectedRevision=move["revision"],semanticCheck=True)
+        assert relative_trial["semantic"]["status"]=="observed_type_shape_consistent",relative_trial
+        assert relative_trial["allObservedRowsAccountedFor"] and len(relative_trial["edits"])==1,relative_trial
+        assert {e["path"] for e in relative_trial["coveredRelativeHeaders"]}=={"/datum/type_move_relative/child","/datum/type_move_relative/child/grandchild"},relative_trial
+        assert relative_trial["headerEvidence"]["relativeVerified"]==2,relative_trial
         reopened_trial=call("dm_prepare_type_move_text_plan",path="/datum/type_move_reopen_probe",destinationPath="/datum/type_move_reopen_new",expectedRevision=move["revision"],semanticCheck=True)
         assert reopened_trial["semantic"]["status"]=="observed_type_shape_consistent",reopened_trial
         assert not reopened_trial["writesPerformed"] and not reopened_trial["semantic"]["workspaceWritesPerformed"],reopened_trial

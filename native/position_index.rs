@@ -1186,6 +1186,7 @@ impl PositionIndex{
         let mut rows=Vec::new();let mut total=0usize;let mut verified=0usize;let mut reopened=0usize;
         let mut diagnostics=0usize;let mut limited=false;
         let mut member_rows=Vec::new();let mut member_total=0usize;let mut member_verified=0usize;
+        let mut relative_rows=Vec::new();let mut relative_total=0usize;let mut relative_verified=0usize;
         for path in order.into_iter().take(MAX_FILES){
             let data=match read_position_source(path){Ok(data)=>data,Err(_)=>{failed+=1;continue;}};
             if data.len()>MAX_BYTES.saturating_sub(bytes){limited=true;break;}
@@ -1193,10 +1194,36 @@ impl PositionIndex{
             if priority.contains_key(path){priority_scanned+=1;}
             let mut candidates=Vec::new();
             let mut members=Vec::new();
+            let mut relatives=Vec::new();
+            // The nearest enclosing physical statement must itself be
+            // an exact header. Non-header statements break this chain.
+            let mut nesting:Vec<(usize,Option<(String,u32,u32)>)>=Vec::new();
             for (index,line) in data.split(|b|*b==b'\n').enumerate(){
-                if line.len()>2048||!line.is_ascii(){continue;}
+                if line.len()>2048||!line.is_ascii(){nesting.clear();continue;}
                 let text=std::str::from_utf8(line).expect("ASCII");
                 let header=text.trim();
+                if header.is_empty(){continue;}
+                let indent=text.len()-text.trim_start().len();
+                let Some(line_number)=u32::try_from(index+1).ok()else{limited=true;break;};
+                while nesting.last().is_some_and(|(level,_)|*level>=indent){nesting.pop();}
+                let mut scope=None;
+                if indent==0&&super::within_move_path(header,source)&&super::valid_move_path(header)&&tree.find(header).is_some(){
+                    scope=Some((header.to_owned(),line_number,line_number));
+                }else if indent>0&&text[..indent].bytes().all(|b|b==b' ')&&
+                    !header.starts_with('/')&&super::valid_move_path(&format!("/{header}"))&&
+                    !header.split('/').any(|p|matches!(p,"var"|"proc"|"verb")){
+                    if let Some((_,Some((parent,anchor,parent_line))))=nesting.last(){
+                        let full=format!("{parent}/{header}");
+                        if tree.find(&full).is_some(){
+                            if relatives.len()+candidates.len()+members.len()>=MAX_ROWS{limited=true;break;}
+                            let column=indent+header.rsplit_once('/').map_or(0,|(p,_)|p.len()+1)+1;
+                            relatives.push((line_number,column as u16,indent+1,header.to_owned(),full.clone(),*anchor,*parent_line));
+                            scope=Some((full,*anchor,line_number));
+                        }
+                    }
+                }
+                if nesting.len()>=64{limited=true;break;}
+                nesting.push((indent,scope));
                 // Explicit absolute member syntax only, at column one.
                 // The owner prefix, not the member or its typed suffix,
                 // is the range to migrate.
@@ -1231,7 +1258,7 @@ impl PositionIndex{
                 if candidates.len()>=MAX_ROWS{limited=true;break;}
                 candidates.push((line,point as u16,start+1,header.to_owned()));
             }
-            if candidates.is_empty()&&members.is_empty(){continue;}
+            if candidates.is_empty()&&members.is_empty()&&relatives.is_empty(){continue;}
             let f=match self.load(ctx,history,&path.to_string_lossy()){Ok(f)=>f,Err(_)=>{failed+=1;continue;}};
             if f.source!=data{failed+=1;continue;}
             diagnostics=diagnostics.saturating_add(f.errors);
@@ -1255,10 +1282,11 @@ impl PositionIndex{
                     "symbolId":type_id(&own),"location":loc(&f.context,dm::Location{column:1,..location}),
                     "sha256":source_hash,"status":if confirmed{"active_absolute_member"}else{"review_only"}});
                 let size=row.to_string().len();
-                if rows.len()+member_rows.len()<MAX_ROWS&&size<=MAX_ROW_BYTES.saturating_sub(row_bytes){
+                if rows.len()+member_rows.len()+relative_rows.len()<MAX_ROWS&&size<=MAX_ROW_BYTES.saturating_sub(row_bytes){
                     member_rows.push(row);row_bytes+=size;
                 }else{limited=true;}
             }
+            let mut confirmed_headers=BTreeMap::<u32,String>::new();
             for (line,column,start,header) in candidates{
                 let location=dm::Location{file:f.file,line,column};
                 let mut tree_path=false;let mut type_path=false;let mut excluded_context=false;
@@ -1276,14 +1304,41 @@ impl PositionIndex{
                 let primary=ty.is_some_and(|t|!t.location.is_builtins()&&t.location.file==f.file&&t.location.line==line);
                 let confirmed=ty.is_some()&&!excluded_context&&f.errors==0&&(tree_path||(primary&&type_path));
                 total+=1;
-                if confirmed{verified+=1;if !primary{reopened+=1;}}
+                if confirmed{verified+=1;if !primary{reopened+=1;}confirmed_headers.insert(line,header.clone());}
                 let row=json!({"path":header,"projectedPath":format!("{}{}",destination,&header[source.len()..]),
                     "symbolId":type_id(&header),"location":loc(&f.context,dm::Location{column:start as u16,..location}),
                     "sha256":source_hash,"primaryDeclaration":primary,"status":if confirmed{"active_absolute_header"}else{"review_only"},
                     "treePathAnnotation":tree_path,"typePathAnnotation":type_path,"requiresReview":true});
                 let size=row.to_string().len();
-                if rows.len()+member_rows.len()<MAX_ROWS&&size<=MAX_ROW_BYTES.saturating_sub(row_bytes){rows.push(row);row_bytes+=size;}
+                if rows.len()+member_rows.len()+relative_rows.len()<MAX_ROWS&&size<=MAX_ROW_BYTES.saturating_sub(row_bytes){rows.push(row);row_bytes+=size;}
                 else{limited=true;}
+            }
+            for (line,column,start,spelling,full,anchor,parent_line) in relatives{
+                let location=dm::Location{file:f.file,line,column};
+                let mut annotated=false;let mut excluded_context=false;
+                for (span,a) in f.annotations.get_location(location){
+                    if span.start.file!=f.file||span.start>location||span.end<location{continue;}
+                    match a{
+                        Annotation::TreePath(false,parts) if span.start.line==line&&parts_path(parts)==format!("/{spelling}")=>annotated=true,
+                        Annotation::ProcBody(..)|Annotation::ProcHeader(..)|Annotation::MacroUse{..}|Annotation::MacroDefinition(_)=>excluded_context=true,
+                        _=>{}
+                    }
+                }
+                let anchored=confirmed_headers.get(&anchor).cloned();
+                let parent=confirmed_headers.get(&parent_line);
+                let confirmed=annotated&&!excluded_context&&f.errors==0&&anchored.is_some()&&
+                    parent.is_some_and(|p|full==format!("{p}/{spelling}"));
+                let primary=tree.find(&full).is_some_and(|t|!t.location.is_builtins()&&t.location.file==f.file&&t.location.line==line);
+                relative_total+=1;
+                if confirmed{relative_verified+=1;confirmed_headers.insert(line,full.clone());}
+                let row=json!({"path":full,"projectedPath":format!("{}{}",destination,&full[source.len()..]),
+                    "symbolId":type_id(&full),"spelling":spelling,"location":loc(&f.context,dm::Location{column:start as u16,..location}),
+                    "sha256":source_hash,"primaryDeclaration":primary,"anchorLine":anchor,"anchorPath":anchored,
+                    "parentLine":parent_line,"status":if confirmed{"covered_by_absolute_ancestor"}else{"review_only"}});
+                let size=row.to_string().len();
+                if rows.len()+member_rows.len()+relative_rows.len()<MAX_ROWS&&size<=MAX_ROW_BYTES.saturating_sub(row_bytes){
+                    relative_rows.push(row);row_bytes+=size;
+                }else{limited=true;}
             }
         }
         let retained=rows.len();
@@ -1291,6 +1346,8 @@ impl PositionIndex{
         Ok(json!({"status":"bounded_header_evidence","items":rows,"totalObserved":total,"retained":retained,
             "memberItems":member_rows,"memberTotalObserved":member_total,"memberVerified":member_verified,
             "memberOmittedRows":member_total-member_retained,
+            "relativeOmittedRows":relative_total-relative_rows.len(),"relativeTotalObserved":relative_total,"relativeVerified":relative_verified,
+            "relativeItems":relative_rows,
             "omittedRows":total-retained,"activeFiles":total_files,"scannedFiles":scanned,"failedFiles":failed,
             "excludedFiles":excluded,"bytesRead":bytes,"annotationDiagnostics":diagnostics,
             "priorityFiles":priority.len(),"priorityFilesScanned":priority_scanned,
@@ -1298,7 +1355,7 @@ impl PositionIndex{
             "activeAbsoluteHeaders":verified,"additionalActiveHeaders":reopened,
             "scanLimited":limited||scanned!=total_files||failed>0||excluded>0||diagnostics>0,
             "complete":false,"writesPerformed":false,"safeToApply":false,
-            "coverage":"Exact standalone absolute type headers in up to 64 observed DM files, 16 MiB source and 128 retained rows. Reconciles active same-line tree-path annotations or original type location plus type-path annotation. Inactive, macro, complex or ambiguous text is review-only. Does not cover relative headers, absolute member declarations, repeated include contexts, or all declaration reopenings. No edits."}))
+            "coverage":"Exact standalone absolute type headers in up to 64 observed DM files, 16 MiB source and 128 retained rows. Reconciles active same-line tree-path annotations or original type location plus type-path annotation. Inactive, macro, complex or ambiguous text is review-only. Also observes explicit absolute members and simple space-indented relative headers under confirmed absolute ancestor headers. Relative roots outside such anchors, repeated include contexts, macro provenance and all declaration reopenings are not covered. No edits."}))
     }
 
     pub(super) fn export_shard(&mut self,ctx:&dm::Context,tree:&ObjectTree,history:&DefineHistory,q:&Value,

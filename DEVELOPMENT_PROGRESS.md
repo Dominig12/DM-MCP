@@ -369,3 +369,7 @@ IMPLEMENTED (pending CI): strict parameter slot grammar accepts null and signed 
 ## Type Move: multiline literal initializer ranges
 
 IMPLEMENTED (pending CI): bounded multiline list initializer adapter preserves physical coordinates for every folded literal occurrence, including associative keys and nested values. Exact field identity stays on declaration line; native type queries use each occurrence line. Host permits ordered additional constant ranges across at most 16 lines with the same hash and symbol. Regression expects one deduplicated constant dependency and three physical leaves plus the type header, with consistent isolated type shape.
+
+## Type Move: relative descendants under an absolute anchor
+
+IMPLEMENTED (pending CI): bounded source scanner observes simple space-indented relative child headers beneath an active absolute ancestor and validates each chain link against native TreePath annotations. The host checks exact physical spelling, original hash and staged ancestor range, accounts primary relative declaration inventory rows separately without redundant edits, and retains review-only evidence otherwise. Regression expects one physical edit moving a three-type subtree with unchanged isolated type shape. Build #128 passed the absolute field regression but failed final multiline parameter coordinates; c63df5c repairs delimiter-vs-token coordinates and preserves diagnostic evidence, integrated into both branches separately.
