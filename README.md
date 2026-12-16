@@ -433,3 +433,7 @@ Signature validation additionally requires direct integer, float or null AST lit
 #### Type move impact preview
 
 `dm_prepare_type_move(path,destinationPath,offset?,limit?,expectedRevision?)` projects a non-root source-backed lexical type subtree onto a disjoint absolute target path. It reports exact destination collisions, existing target parent, moved type inventory and external types inheriting directly or transitively from the subtree through semantic parent edges. It separates the projected preserved parent from the new lexical parent, reporting potential implicit inheritance changes. Bounded to 100,000 inspected types, 2,000,000 inheritance steps and 4,096 retained rows / 2 MiB. No rewriting of references, declarations, maps or macros and no write authorization.
+
+#### Typed declaration dependencies of a type move
+
+`dm_get_type_move_dependencies(path,destinationPath,offset?,limit?,expectedRevision?)` provides independent pagination of declaration-owned fields, procedure parameters and declared return-type paths referring to a lexical subtree, including root/global owners. It reports original/projected owners and referenced paths, parameter/definition indices, parser points, resolved-target status and internal/external counts. Path matching respects segment boundaries. The bounded scan (1,000,000 work units, 8,192 retained rows / 2 MiB) excludes effective inherited copies; local declarations, expression references, maps, dynamic references and physical edit ranges remain separate tasks. No writes.

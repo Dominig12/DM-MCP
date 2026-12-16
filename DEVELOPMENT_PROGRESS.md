@@ -159,3 +159,7 @@ IMPLEMENTED (pending CI): workspace-scoped latest immutable signature plan and s
 ## Type Move: lexical and inheritance inventory
 
 IMPLEMENTED (pending CI): dm_prepare_type_move read-only native projection, destination collision checks, external actual-parent descendants and direct-vs-transitive dependencies, preserved-parent vs lexical-parent evidence, bounded output and revision paging. Tests exercise moved subtree, explicit reparenting outside the subtree, changed implicit parent candidate, collision and invalid overlapping target. 1d75b8d passed both CI workflows; d8a11ed Linux application/recovery passed at observation. Next: typed declaration/reference and map dependency evidence before physical move planning.
+
+## Type Move: typed declaration dependencies
+
+IMPLEMENTED (pending CI): independent dm_get_type_move_dependencies query, shared path validation, bounded declaration-owned field/parameter/return type path inventory including root/global symbols and internal vs external owners, projected paths, unresolved-target and unavailable-location counts. Tests cover internal field, external field, global field and typed parameters with revision-checked pagination. No source ranges or writes. b227161 Linux CI passed at observation; Windows and BlueMoon pending. Next: local declarations, expressions and map references.

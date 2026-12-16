@@ -22,6 +22,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         fixture.write("/proc/signature_defaults(a,b=a,c=b)\n    return a+b+c\n/datum/signature_base\n    proc/signature_family(a,b=2)\n        return a+b\n/datum/signature_child\n    parent_type = /datum/signature_base\n    proc/signature_family(a,b=2)\n        return ..()\n/datum/signature_mismatch\n    parent_type = /datum/signature_base\n    proc/signature_family(a,c=2)\n        return a+c\n/datum/signature_unrelated\n    proc/signature_family(a,b=2)\n        return a+b\n")
         fixture.write("/proc/local_rename_probe()\n    var/rename_outer = 1\n    if(rename_outer)\n        var/rename_inner = 2\n        rename_inner += rename_outer\n    return rename_outer\n/proc/local_rename_unrelated()\n    var/rename_unrelated = 3\n    return rename_unrelated\n")
         fixture.write("/datum/type_move_source\n    var/move_value = 1\n/datum/type_move_source/child\n    var/child_value = 2\n/datum/type_move_external\n    parent_type = /datum/type_move_source/child\n/datum/type_move_external/leaf\n    var/leaf_value = 3\n/datum/type_move_destination_parent\n    var/target_parent_value = 4\n/datum/type_move_conflict\n/datum/type_move_conflict/child\n    var/existing_value = 5\n")
+        fixture.write("/datum/type_move_source\n    var/datum/type_move_source/child/internal_link\n/datum/type_move_destination_parent\n    var/datum/type_move_source/external_link\n    proc/consume_move(datum/type_move_source/child/input)\n        return input\n/var/datum/type_move_source/global_move_link\n/proc/consume_global_move(datum/type_move_source/input)\n    return input\n")
         fixture.write("/datum/access_probe\n    var/access_value = 0\n    proc/test_access()\n        access_value = 1\n        access_value += 2\n        ++access_value\n        if(access_value > 0)\n            src.access_value = access_value + 1\n        return access_value * 2\n")
     # Dedicated fixtures for semantically consistent write/recovery paths.
     with (root/"probe.dm").open("a",encoding="utf-8") as fixture:
@@ -410,6 +411,17 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert conflict_move["status"]=="conflicts_detected" and conflict_move["blockingConflicts"]==2,conflict_move
         invalid_move=call("dm_prepare_type_move",path="/datum/type_move_source",destinationPath="/datum/type_move_source/child/new")
         assert "error" in invalid_move,invalid_move
+        dependencies=call("dm_get_type_move_dependencies",path="/datum/type_move_source",destinationPath="/datum/type_move_destination_parent/moved",limit=100,expectedRevision=move["revision"])
+        assert not dependencies["complete"] and not dependencies["writesPerformed"] and not dependencies["scanLimited"],dependencies
+        assert dependencies["kindCounts"]["field_type"]==3 and dependencies["kindCounts"]["parameter_type"]==2,dependencies
+        assert dependencies["externalOwnerDependencies"]==4 and dependencies["unresolvedTargets"]==0,dependencies
+        by_name={row["name"]:row for row in dependencies["dependencies"]["items"]}
+        assert by_name["internal_link"]["projectedOwner"]=="/datum/type_move_destination_parent/moved",dependencies
+        assert by_name["internal_link"]["projectedPath"]=="/datum/type_move_destination_parent/moved/child",dependencies
+        assert by_name["global_move_link"]["owner"]=="/" and by_name["global_move_link"]["externalOwner"],dependencies
+        assert by_name["consume_move"]["parameterIndex"]==0 and by_name["consume_move"]["projectedPath"].endswith("/moved/child"),dependencies
+        dependency_page=call("dm_get_type_move_dependencies",path="/datum/type_move_source",destinationPath="/datum/type_move_destination_parent/moved",offset=1,limit=1,expectedRevision=dependencies["revision"])
+        assert dependency_page["dependencies"]["items"]==dependencies["dependencies"]["items"][1:2],dependency_page
         signature=call("dm_prepare_signature_change",path="/",name="boundary_add",newOrder=[1,0],limit=100)
         assert not signature["complete"] and not signature["safeToApply"] and not signature["writesPerformed"],signature
         assert signature["orderChanged"] and signature["newOrder"]==[1,0],signature

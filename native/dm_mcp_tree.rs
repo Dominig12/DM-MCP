@@ -48,6 +48,24 @@ fn page(mut items: Vec<Value>, offset: usize, limit: usize) -> Value {
     json!({"total":total,"offset":offset,"nextOffset":if next<total && next>offset {Some(next)}else{None},
            "oversizedItem":next==offset && offset<total,"items":items})
 }
+fn valid_move_path(path:&str)->bool{
+    path.len()<=1024&&path.starts_with('/')&&path[1..].split('/').count()<=64&&
+        path[1..].split('/').all(|part|!part.is_empty()&&part.len()<=128&&
+            part.bytes().enumerate().all(|(i,b)|b==b'_'||b.is_ascii_alphabetic()||(i>0&&b.is_ascii_digit())))
+}
+fn within_move_path(path:&str,base:&str)->bool{
+    path==base||path.strip_prefix(base).is_some_and(|s|s.starts_with('/'))
+}
+fn validate_type_move(ty:TypeRef<'_>,destination:&str)->Result<(),String>{
+    if ty.is_root()||ty.location.is_builtins()||ty.location.file==dm::FileId::UNKNOWN{
+        return Err("Type move requires a source-backed non-root type".into());
+    }
+    if !valid_move_path(destination)||!valid_move_path(&ty.path){return Err("Expected bounded absolute identifier paths".into());}
+    if within_move_path(destination,&ty.path)||within_move_path(&ty.path,destination){
+        return Err("Source and destination must be disjoint type subtrees".into());
+    }
+    Ok(())
+}
 // Type paths and semantic inheritance are distinct in DM. This preview
 // inventories projected lexical descendants and actual parent edges without
 // pretending that a path rewrite preserves inherited behavior.
@@ -56,22 +74,9 @@ fn type_move(ctx:&dm::Context,tree:&ObjectTree,ty:TypeRef<'_>,destination:&str,o
     const MAX_STEPS:usize=2_000_000;
     const MAX_ROWS:usize=4096;
     const MAX_BYTES:usize=2*1024*1024;
-    fn valid(path:&str)->bool{
-        path.len()<=1024&&path.starts_with('/')&&path[1..].split('/').count()<=64&&
-            path[1..].split('/').all(|part|!part.is_empty()&&part.len()<=128&&
-                part.bytes().enumerate().all(|(i,b)|b==b'_'||b.is_ascii_alphabetic()||(i>0&&b.is_ascii_digit())))
-    }
-    fn within(path:&str,base:&str)->bool{
-        path==base||path.strip_prefix(base).is_some_and(|s|s.starts_with('/'))
-    }
-    if ty.is_root()||ty.location.is_builtins()||ty.location.file==dm::FileId::UNKNOWN{
-        return Err("Type move requires a source-backed non-root type".into());
-    }
-    if !valid(destination)||!valid(&ty.path){return Err("Expected bounded absolute identifier paths".into());}
+    validate_type_move(ty,destination)?;
     let source=ty.path.as_str();
-    if within(destination,source)||within(source,destination){
-        return Err("Source and destination must be disjoint type subtrees".into());
-    }
+    let within=within_move_path;
     let project=|path:&str|->String{
         if within(path,source){format!("{}{}",destination,&path[source.len()..])}else{path.to_owned()}
     };
@@ -146,6 +151,93 @@ fn type_move(ctx:&dm::Context,tree:&ObjectTree,ty:TypeRef<'_>,destination:&str,o
         "typesInspected":inspected,"inheritanceSteps":steps,"scanLimited":limited||output_limited,"inventory":items,
         "complete":false,"writesPerformed":false,"safeToApply":false,
         "coverage":"Bounded lexical subtree projection and actual semantic parent chains. Parent equality is only a candidate for implicit inheritance; explicit parent_type syntax is not inferred. Type expressions, typed variables, map instances, macros, dynamic references, declaration ranges and member-binding changes require separate analysis."}))
+}
+// Separate pagination from subtree inventory: a large type may have many
+// more typed declarations than lexical descendants. Only declaration-owned
+// metadata is visited, not effective inherited copies or guessed text hits.
+fn type_move_dependencies(ctx:&dm::Context,tree:&ObjectTree,ty:TypeRef<'_>,destination:&str,offset:usize,limit:usize)->Result<Value,String>{
+    use dm::ast::ProcReturnType;
+    const MAX_WORK:usize=1_000_000;
+    const MAX_ROWS:usize=8192;
+    const MAX_BYTES:usize=2*1024*1024;
+    validate_type_move(ty,destination)?;
+    let source=ty.path.as_str();
+    let project=|p:&str|if within_move_path(p,source){format!("{}{}",destination,&p[source.len()..])}else{p.to_owned()};
+    let mut rows=Vec::new();let mut bytes=0usize;let mut total=0usize;
+    let mut counts=BTreeMap::<&'static str,usize>::new();
+    let mut outside=0usize;let mut unresolved=0usize;let mut unavailable=0usize;
+    let mut work=0usize;let mut types=0usize;let mut limited=false;let mut output_limited=false;
+    let mut add=|kind:&'static str,owner:&str,name:&str,definition:Option<usize>,parameter:Option<usize>,
+        location:dm::Location,target:String|{
+        if !within_move_path(&target,source){return;}
+        total+=1;*counts.entry(kind).or_default()+=1;
+        let external=!within_move_path(owner,source);
+        if external{outside+=1;}
+        let resolved=tree.find(&target).is_some();
+        if !resolved{unresolved+=1;}
+        let physical=!location.is_builtins()&&location.file!=dm::FileId::UNKNOWN;
+        if !physical{unavailable+=1;}
+        let row=json!({"kind":kind,"owner":owner,"projectedOwner":project(owner),"name":name,
+            "definitionIndex":definition,"parameterIndex":parameter,"location":if physical{Some(loc(ctx,location))}else{None},
+            "referencedPath":target,"projectedPath":project(&target),
+            "targetResolved":resolved,"externalOwner":external,"requiresReview":true});
+        let size=row.to_string().len();
+        if rows.len()<MAX_ROWS&&bytes+size<=MAX_BYTES{bytes+=size;rows.push(row);}
+        else{output_limited=true;}
+    };
+    macro_rules! step {($label:lifetime)=>{{
+        if work>=MAX_WORK{limited=true;break $label;}
+        work+=1;
+    }};}
+    'types: for t in tree.iter_types(){
+        step!('types);types+=1;
+        let owner=if t.is_root(){"/"}else{t.path.as_str()};
+        for (name,field) in &t.vars{
+            step!('types);
+            if let Some(decl)=field.declaration.as_ref(){
+                let path=&decl.var_type.type_path;
+                if !path.is_empty(){
+                    let target=format!("/{}",path.iter().map(|p|p.as_str()).collect::<Vec<_>>().join("/"));
+                    add("field_type",owner,name.as_str(),None,None,decl.location,target);
+                }
+            }
+        }
+        for (name,group) in &t.procs{
+            step!('types);
+            if let Some(decl)=group.declaration.as_ref(){
+                if let ProcReturnType::TypePath(path)=&decl.return_type{
+                    if !path.is_empty(){
+                        let target=format!("/{}",path.iter().map(|p|p.as_str()).collect::<Vec<_>>().join("/"));
+                        add("procedure_return_type",owner,name.as_str(),None,None,decl.location,target);
+                    }
+                }
+            }
+            for (index,proc) in group.value.iter().enumerate(){
+                step!('types);
+                for (i,param) in proc.parameters.iter().enumerate(){
+                    step!('types);
+                    let path=&param.var_type.type_path;
+                    if !path.is_empty(){
+                        let target=format!("/{}",path.iter().map(|p|p.as_str()).collect::<Vec<_>>().join("/"));
+                        add("parameter_type",owner,name.as_str(),Some(index),Some(i),param.location,target);
+                    }
+                }
+            }
+        }
+    }
+    rows.sort_by(|a,b|a["owner"].as_str().cmp(&b["owner"].as_str())
+        .then_with(||a["kind"].as_str().cmp(&b["kind"].as_str()))
+        .then_with(||a["name"].as_str().cmp(&b["name"].as_str()))
+        .then_with(||a["definitionIndex"].as_u64().cmp(&b["definitionIndex"].as_u64()))
+        .then_with(||a["parameterIndex"].as_u64().cmp(&b["parameterIndex"].as_u64())));
+    let retained=rows.len();let mut dependencies=page(rows,offset,limit);
+    dependencies["totalObserved"]=json!(total);
+    dependencies["omittedByInventoryCap"]=json!(total-retained);
+    Ok(json!({"sourcePath":source,"destinationPath":destination,"sourceSymbolId":position_index::type_id(source),
+        "status":"review_required","dependencies":dependencies,"kindCounts":counts,"externalOwnerDependencies":outside,
+        "unresolvedTargets":unresolved,"unavailableSourceLocations":unavailable,"typesInspected":types,"work":work,
+        "scanLimited":limited||output_limited,"complete":false,"writesPerformed":false,"safeToApply":false,
+        "coverage":"Bounded declaration-owned field types, procedure parameter types and declared return type paths from the object tree. Includes global scope and members within the moved subtree. Exact lexical path segment matching; source points are declaration metadata, not verified editable ranges. Local variables, type expressions, macros, maps, list element inference and dynamic dependencies are not covered."}))
 }
 fn member(ctx: &dm::Context, ty: TypeRef<'_>, name: &str, proc_kind: bool) -> Option<Value> {
     if proc_kind {
@@ -590,6 +682,7 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse
     let limit=q["limit"].as_u64().unwrap_or(30).clamp(1,100) as usize;
     let mut result = match method {
         "type_move" => type_move(ctx,tree,ty,q["name"].as_str().ok_or("Missing destination type path")?,offset,limit)?,
+        "type_move_dependencies" => type_move_dependencies(ctx,tree,ty,q["name"].as_str().ok_or("Missing destination type path")?,offset,limit)?,
         "var_context" | "var_list" => constant_values::query(ctx,tree,q,offset,limit)?,
         "callees" | "callers" | "callgraph" | "impact" | "dispatch_targets" | "virtual_callers" | "data_flow" | "control_flow" | "reaching_definitions" | "dominators" | "ssa" | "interprocedural_flow" | "procedure_summary" | "signature_change" => call_analysis::query(ctx,tree,q,offset,limit,reverse)?,
         "context" => {
