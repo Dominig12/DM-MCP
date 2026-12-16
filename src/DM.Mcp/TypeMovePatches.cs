@@ -1,16 +1,17 @@
 using System.Text.Json;
 using static SemanticSourceSnapshot;
 
-// Conservative first write tier. No implicit parent insertion or incomplete
-// observed inventories. Plans are generated internally and consumed whole.
+// Conservative write tier. Only fully accounted observed inventories and
+// independently validated parent insertions. Plans are consumed whole.
 internal sealed class TypeMovePatches(Workspace workspace)
 {
     private SemaphoreSlim Control=>workspace.RefactoringTransaction.Control;
     private sealed record SourceEdit(string file,string sha256,int line,int startColumn,int endColumnExclusive,string expectedText,string newText);
     private sealed record MapEdit(string file,int startByte,int endByteExclusive,string expectedText,string newText,string sha256);
-    private sealed record FileHash(string file,string kind,string beforeSha256,string afterSha256);
+    private sealed record FileHash(string file,string kind,string beforeSha256,string afterSha256,string? pathOnlySha256=null);
     private sealed record Plan(string id,string semanticValidationId,long revision,string sourcePath,string destinationPath,
-        string fingerprint,string resourceWorkerHash,SourceEdit[] dmEdits,MapEdit[] mapEdits,FileHash[] files);
+        string fingerprint,string resourceWorkerHash,SourceEdit[] dmEdits,MapEdit[] mapEdits,
+        TypeMoveSemanticProbe.ParentInsertion[] parentInsertions,FileHash[] files);
     private Plan? latest;
     internal void InvalidateAfterWrite()=>latest=null;
     internal async Task<string> Prepare(string path,string destinationPath,long? expectedRevision,CancellationToken token)
@@ -33,9 +34,8 @@ internal sealed class TypeMovePatches(Workspace workspace)
             using var doc=JsonDocument.Parse(preview);
             var root=doc.RootElement;
             string Reject(string detail)=>JsonSerializer.Serialize(new {status="review_only",detail,preview=root,writesPerformed=false,safeToApply=false});
-            if(!root.GetProperty("allObservedRowsAccountedFor").GetBoolean()||root.GetProperty("reviewSites").GetArrayLength()!=0||
-                root.GetProperty("inheritanceReview").GetArrayLength()!=0)
-                return Reject("verified_observed_ranges_and_unchanged_inheritance_required");
+            if(!root.GetProperty("allObservedRowsAccountedFor").GetBoolean()||root.GetProperty("reviewSites").GetArrayLength()!=0)
+                return Reject("verified_observed_ranges_required");
             var headers=root.GetProperty("headerEvidence");
             if(headers.GetProperty("status").GetString()!="bounded_header_evidence"||
                 headers.GetProperty("scanLimited").GetBoolean()||headers.GetProperty("omittedRows").GetInt32()!=0||
@@ -44,20 +44,63 @@ internal sealed class TypeMovePatches(Workspace workspace)
                 return Reject("verified_active_absolute_headers_required");
             var project=root.GetProperty("projectPlan");
             var semantic=root.GetProperty("semantic");
+            var proposals=root.GetProperty("inheritanceReview");
+            var parents=Array.Empty<TypeMoveSemanticProbe.ParentInsertion>();
+            var parentFiles=Array.Empty<JsonElement>();
+            JsonElement comparison=semantic,joint=default;
+            if(proposals.GetArrayLength()>0)
+            {
+                if(!semantic.TryGetProperty("inheritanceTrial",out var trial)||
+                    trial.GetProperty("status").GetString()!="compared"||trial.GetProperty("skipped").GetArrayLength()!=0||
+                    trial.GetProperty("error").ValueKind!=JsonValueKind.Null||
+                    !trial.TryGetProperty("comparison",out comparison)||comparison.ValueKind!=JsonValueKind.Object||
+                    !trial.TryGetProperty("projectMaps",out joint)||joint.ValueKind!=JsonValueKind.Object)
+                    return Reject("complete_parent_preservation_trial_required");
+                parents=trial.GetProperty("proposedInsertions").Deserialize<TypeMoveSemanticProbe.ParentInsertion[]>()!;
+                parentFiles=trial.GetProperty("files").EnumerateArray().ToArray();
+                if(parents.Length!=proposals.GetArrayLength()||parents.Length is <1 or >16||
+                    parents.Select(p=>p.targetPath).Distinct(StringComparer.Ordinal).Count()!=parents.Length)
+                    return Reject("parent_insertion_identity_mismatch");
+                foreach(var parent in parents)
+                {
+                    var matching=proposals.EnumerateArray().Where(q=>q.GetProperty("targetPath").GetString()==parent.targetPath).ToArray();
+                    if(matching.Length!=1||matching[0].GetProperty("proposedAssignment").GetString()!=parent.assignment||
+                        matching[0].GetProperty("anchorSha256").GetString()!=parent.sha256||
+                        matching[0].GetProperty("anchor").GetProperty("line").GetInt32()!=parent.line||
+                        !Paths.Equals(Relative(workspace.Root,workspace.FileInRoot(matching[0].GetProperty("anchor").GetProperty("file").GetString()!,".dm")),parent.file))
+                        return Reject("parent_insertion_identity_mismatch");
+                }
+            }
+            else if(!semantic.TryGetProperty("projectMaps",out joint))
+                return Reject("consistent_joint_semantic_validation_required");
             if(project.GetProperty("status").GetString()!="bounded_project_candidates"||
-                semantic.GetProperty("status").GetString()!="observed_type_shape_consistent"||
-                !semantic.TryGetProperty("projectMaps",out var joint)||
+                comparison.GetProperty("status").GetString()!="observed_type_shape_consistent"||
                 joint.GetProperty("status").GetString()!="observed_joint_shape_consistent"||
-                !semantic.GetProperty("inputsCovered").GetBoolean())
+                !comparison.GetProperty("inputsCovered").GetBoolean())
                 return Reject("consistent_joint_semantic_validation_required");
             var revision=root.GetProperty("revision").GetInt64();
             if(workspace.CurrentRevision!=revision)return Reject("workspace_revision_changed");
             var dm=root.GetProperty("edits").Deserialize<SourceEdit[]>()!;
             var maps=project.GetProperty("mapEdits").Deserialize<MapEdit[]>()!;
             var files=project.GetProperty("files").Deserialize<FileHash[]>()!;
-            if(dm.Length<1||dm.Length+maps.Length>RefactoringText.MaxEdits||files.Length is <1 or >RenameRecoveryJournal.MaxFiles||
+            if(dm.Length<1||dm.Length+maps.Length+parents.Length>RefactoringText.MaxEdits||files.Length is <1 or >RenameRecoveryJournal.MaxFiles||
                 files.Select(f=>f.file).Distinct(Paths).Count()!=files.Length)
                 return Reject("transaction_capacity_exceeded");
+            // The final reviewed hash is the parent-preserved output, not
+            // the intermediate path-only file. Keep both in the receipt.
+            var parentGroups=parents.GroupBy(p=>p.file,Paths).ToArray();
+            if(parentGroups.Length!=parentFiles.Length)return Reject("parent_file_count_mismatch");
+            foreach(var group in parentGroups)
+            {
+                int index=Array.FindIndex(files,f=>Paths.Equals(f.file,group.Key)&&f.kind=="dm");
+                var matched=parentFiles.Where(f=>Paths.Equals(f.GetProperty("file").GetString(),group.Key)).ToArray();
+                if(index<0||matched.Length!=1||matched[0].GetProperty("pathOnlySha256").GetString()!=files[index].afterSha256||
+                    matched[0].GetProperty("insertions").GetInt32()!=group.Count()||
+                    group.Any(p=>p.sha256!=files[index].beforeSha256)||
+                    group.Select(p=>p.line).Distinct().Count()!=group.Count())
+                    return Reject("parent_file_identity_mismatch");
+                files[index]=files[index] with {pathOnlySha256=files[index].afterSha256,afterSha256=matched[0].GetProperty("afterSha256").GetString()!};
+            }
             if(files.Length>1&&!workspace.RefactoringTransaction.PersistentRecovery)return Reject("multi_file_recovery_required");
             if(project.GetProperty("files").EnumerateArray().Sum(f=>f.GetProperty("beforeBytes").GetInt64())>RenameRecoveryJournal.MaxOriginalBytes)
                 return Reject("recovery_capacity_exceeded");
@@ -65,9 +108,10 @@ internal sealed class TypeMovePatches(Workspace workspace)
             var worker=joint.GetProperty("workerSha256").GetString();
             if(string.IsNullOrWhiteSpace(fingerprint)||string.IsNullOrWhiteSpace(worker))return Reject("semantic_fingerprint_missing");
             latest=new(Guid.NewGuid().ToString("N"),Guid.NewGuid().ToString("N"),revision,path,destinationPath,
-                fingerprint,worker,dm,maps,files);
+                fingerprint,worker,dm,maps,parents,files);
             return JsonSerializer.Serialize(new {status="review_required",plan=new {latest.id,latest.semanticValidationId,latest.revision,
-                latest.sourcePath,latest.destinationPath,latest.dmEdits,latest.mapEdits,latest.files},
+                latest.sourcePath,latest.destinationPath,latest.dmEdits,latest.mapEdits,latest.parentInsertions,latest.files,
+                variant=parents.Length==0?"path_only":"parent_preserved"},
                 coveredImplicitDependencies=root.GetProperty("coveredImplicitDependencies"),semantic,writesPerformed=false,safeToApply=false,
                 coverage="All bounded observed candidates and workspace maps verified. Relative headers, dynamic references, macro provenance and runtime equivalence are not proven. Requires explicit coverage acknowledgement and whole reviewed plan."});
         }
@@ -116,6 +160,14 @@ internal sealed class TypeMovePatches(Workspace workspace)
                         if(group.Length==0||group.Any(e=>e.sha256!=file.beforeSha256))return Reject("precondition_failed","inconsistent_dm_plan");
                         changed=RefactoringText.Apply(original,group.Select(e=>new RefactoringText.TextEdit(
                             e.line,e.startColumn,e.endColumnExclusive,e.expectedText,e.newText)));
+                        var parents=plan.parentInsertions.Where(e=>Paths.Equals(e.file,file.file)).OrderByDescending(e=>e.line).ToArray();
+                        if(parents.Length>0)
+                        {
+                            if(Hash(changed)!=file.pathOnlySha256||parents.Any(e=>e.sha256!=file.beforeSha256))
+                                return Reject("precondition_failed","parent_path_only_hash_mismatch");
+                            foreach(var parent in parents)changed=TypeMoveSemanticProbe.InsertParent(changed,parent);
+                        }
+                        else if(file.pathOnlySha256 is not null)return Reject("precondition_failed","missing_parent_insertions");
                     }
                     else if(file.kind=="dmm"&&Path.GetExtension(file.file).Equals(".dmm",StringComparison.OrdinalIgnoreCase))
                     {

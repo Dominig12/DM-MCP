@@ -179,7 +179,7 @@ public sealed class DmTools(Workspace workspace)
         return semanticCheck?await TypeMoveSemanticProbe.Enrich(workspace,preview,cancellationToken):preview;
     }
 
-    [McpServerTool(Name = "dm_prepare_type_move_patch"), Description("Prepare the latest immutable session-local type relocation plan, only for fully verified bounded observed source ranges, exact active absolute headers, unchanged inheritance and consistent joint DM/DMM trial. Automatically includes workspace maps. No writes. Requires exact reviewed hashes and explicit coverage acknowledgement to apply.")]
+    [McpServerTool(Name = "dm_prepare_type_move_patch"), Description("Prepare the latest immutable session-local type relocation plan, only for fully verified bounded observed source ranges, exact active absolute headers and consistent joint DM/DMM trial, including complete anchored parent_type preservation when required. Automatically includes workspace maps. No writes. Requires exact reviewed hashes and explicit coverage acknowledgement to apply.")]
     public Task<string> PrepareTypeMovePatch(string path,string destinationPath,long? expectedRevision=null,CancellationToken cancellationToken=default)
         =>workspace.TypeMovePatches.Prepare(path,destinationPath,expectedRevision,cancellationToken);
 

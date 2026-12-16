@@ -341,3 +341,7 @@ IMPLEMENTED (pending CI): regression mutates an otherwise unchanged map after ty
 ## Type Move: explicit parent-control comparison
 
 IMPLEMENTED (pending CI): parent-preserved comparison narrowly accounts for newly introduced undeclared parent_type control fields and effective control owners only when tied to an anchored insertion and actual ancestor chain, with unchanged declaration metadata. Ordinary fields, signatures, parent edges and body bindings remain strict. Joint map evidence now also supports the parent-preserved variant separately from the path-only trial. Shared deterministic insertion helper exposed internally; still no write authorization in this commit.
+
+## Type Move: parent-preserved transaction variant
+
+IMPLEMENTED (pending CI): complete anchored parent-preservation proposals with consistent isolated type and joint map comparison can be retained as a transaction. The plan includes insertion identities, intermediate and final hashes, and counts insertions toward the edit cap. Apply reconstructs the path-only output, checks its hash, replays validated insertions, and checks final reviewed hashes before shared journal/write. Cross-parent DM+DMM regression verifies rejection of intermediate hashes, application and exact rollback. No unverified parent rewrite.

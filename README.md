@@ -531,3 +531,5 @@ Typed-null reconciliation: a top-level folded typed null can be accounted for wi
 Mixed-file recovery tests additionally cover a changed non-edited map invalidating a type-move receipt, simulated partial application, external map hash conflict refusing rollback, and recovery of only the remaining applied file.
 
 Parent-preservation trials distinguish exact anchored compiler parent_type control-field additions from ordinary member mismatches, and report a separate joint map comparison for the parent-preserved variant when maps are included. Parent edges and ordinary field/body binding checks remain strict.
+
+Cross-parent type move patches can select the parent_preserved variant only when every required proposal has a unique verified anchor, the isolated preservation comparison and joint map comparison are consistent, and no proposal was skipped. Reviewed hashes refer to final preserved bytes; pathOnlySha256 binds the intermediate output. Apply replays exactly the same deterministic insertions before checking final hashes and journaling. Unsupported inheritance remains review-only.

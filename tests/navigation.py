@@ -56,6 +56,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         other_bytes=other_bytes[:start]+other_bytes[start:end].rstrip(b"\r\n")+eol+other_bytes[end:]
     other_path.write_bytes(other_bytes)
     (root/"inactive.dm").write_text('// deliberately not included\n',encoding="utf-8")
+    (root/"type_move_parent_transaction.dmm").write_text('"a" = (/datum/type_move_binding_base/leaf,/turf,/area)\n\n(1,1,1) = {"\na\n"}\n',encoding="utf-8")
     (root/"type_move_transaction.dmm").write_text('"a" = (/datum/type_move_transaction,/turf,/area)\n\n(1,1,1) = {"\na\n"}\n',encoding="utf-8")
     (root/"type_move_isolated.dmm").write_text('"a" = (/datum/type_move_isolated,/turf,/area)\n"b" = (/datum/type_move_isolated_consumer{isolated_literal = /datum/type_move_isolated},/turf,/area)\n\n(1,1,1) = {"\nab\n"}\n',encoding="utf-8")
     (root/"type_move.dmm").write_text('"a" = (/datum/type_move_source{move_value = 7},/datum/type_move_source/child,/turf,/area)\n"b" = (/turf,/area)\n"c" = (/datum/type_move_source/child,/turf,/area)\n\n(1,1,1) = {"\nab\nba\n"}\n',encoding="utf-8")
@@ -1294,6 +1295,29 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         rolled=call("dm_refactor_rollback",rollbackId=state["rollbackId"],expectedRevision=mixed["currentRevision"],acknowledgeRollback=True)
         assert rolled["status"]=="rolled_back" and rolled["restoredFiles"]==1,rolled
         assert all((root/f).read_bytes()==v for f,v in move_originals.items())
+        assert call("dm_refactor_recovery_discard",rollbackId=state["rollbackId"],acknowledgeDiscard=True)["status"]=="discarded"
+        # A cross-parent move must review final parent-preserved hashes,
+        # not the intermediate path-only hashes from the failing trial.
+        parent_move=call("dm_prepare_type_move_patch",path="/datum/type_move_binding_base/leaf",destinationPath="/datum/type_move_binding_destination/leaf")
+        assert parent_move["status"]=="review_required" and not parent_move["writesPerformed"],parent_move
+        parent_plan=parent_move["plan"]
+        assert parent_plan["variant"]=="parent_preserved" and len(parent_plan["parentInsertions"])==1,parent_plan
+        assert parent_move["semantic"]["inheritanceTrial"]["projectMaps"]["status"]=="observed_joint_shape_consistent",parent_move
+        parent_hashes={f["file"]:f["afterSha256"] for f in parent_plan["files"]}
+        parent_before={f:(root/f).read_bytes() for f in parent_hashes}
+        parent_args=dict(planId=parent_plan["id"],semanticValidationId=parent_plan["semanticValidationId"],expectedAfterHashes=parent_hashes,acknowledgeCoverage=True)
+        intermediate={f["file"]:f.get("pathOnlySha256") or f["afterSha256"] for f in parent_plan["files"]}
+        assert intermediate!=parent_hashes,parent_plan
+        refused=call("dm_apply_type_move_patch",**dict(parent_args,expectedAfterHashes=intermediate))
+        assert refused["detail"]=="reviewed_after_hash_mismatch" and not refused["writesPerformed"],refused
+        parent_applied=call("dm_apply_type_move_patch",**parent_args)
+        assert parent_applied["status"]=="applied" and parent_applied["replacedFiles"]==2,parent_applied
+        assert all(hashlib.sha256((root/f).read_bytes()).hexdigest()==h for f,h in parent_hashes.items())
+        assert b"parent_type = /datum/type_move_binding_base" in (root/next(f for f in parent_hashes if f.endswith(".dm"))).read_bytes()
+        state=call("dm_refactor_recovery_status")
+        restored=call("dm_refactor_rollback",rollbackId=state["rollbackId"],expectedRevision=state["currentRevision"],acknowledgeRollback=True)
+        assert restored["status"]=="rolled_back" and restored["restoredFiles"]==2,restored
+        assert all((root/f).read_bytes()==v for f,v in parent_before.items())
         assert call("dm_refactor_recovery_discard",rollbackId=state["rollbackId"],acknowledgeDiscard=True)["status"]=="discarded"
         print("Native navigation, reviewed rename, signature and type move application, multi-file recovery and single residency passed",flush=True)
     finally:
