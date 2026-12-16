@@ -1,13 +1,10 @@
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 
 // Only the host-generated latest plan can be validated. No caller-provided
 // ranges, paths, replacement text or hashes are accepted at validation time.
 internal sealed class RenamePatches(Workspace workspace)
 {
-    private const int MaxBytes=4*1024*1024, MaxEdits=100;
-    private static readonly UTF8Encoding Utf8=new(false,true);
+    private const int MaxBytes=RefactoringText.MaxBytes, MaxEdits=RefactoringText.MaxEdits;
     private static StringComparer Paths=>OperatingSystem.IsWindows()?StringComparer.OrdinalIgnoreCase:StringComparer.Ordinal;
     private readonly SemaphoreSlim control=new(1,1);
     private sealed record Edit(int id,string file,string sha256,int line,int startColumn,int endColumnExclusive,
@@ -63,43 +60,8 @@ internal sealed class RenamePatches(Workspace workspace)
         finally{control.Release();}
     }
 
-    private async Task<byte[]> Read(string file,CancellationToken token)
-    {
-        var full=workspace.FileInRoot(file,".dm");
-        for(FileSystemInfo? item=new FileInfo(full);item is not null;item=item is FileInfo fi?fi.Directory:((DirectoryInfo)item).Parent)
-            if((item.Attributes&FileAttributes.ReparsePoint)!=0)throw new IOException("Linked source paths are unsupported.");
-        await using var stream=new FileStream(full,FileMode.Open,FileAccess.Read,FileShare.Read,65536,true);
-        if(stream.Length>MaxBytes)throw new IOException("Source exceeds 4 MiB limit.");
-        using var buffer=new MemoryStream();
-        var chunk=new byte[65536];int n;
-        while((n=await stream.ReadAsync(chunk.AsMemory(),token))>0)
-        {
-            if(buffer.Length+n>MaxBytes)throw new IOException("Source exceeds 4 MiB limit.");
-            buffer.Write(chunk,0,n);
-        }
-        return buffer.ToArray();
-    }
-    private static string Hash(byte[] bytes)=>Convert.ToHexStringLower(SHA256.HashData(bytes));
-    private static bool Identifier(char c)=>char.IsAsciiLetterOrDigit(c)||c=='_';
-
-    private static (int start,int end) Range(string text,int[] starts,Edit edit)
-    {
-        if(edit.line<1||edit.line>starts.Length)throw new InvalidOperationException("Planned line is outside the file.");
-        int start=starts[edit.line-1];
-        // Preview strips a UTF-8 BOM and normalizes CRLF only for coordinates.
-        // Keep the original text, BOM and all newline bytes in the dry run.
-        if(edit.line==1&&text.StartsWith('\uFEFF'))start++;
-        int end=edit.line<starts.Length?starts[edit.line]-1:text.Length;
-        if(end>start&&text[end-1]=='\r'&&edit.line<starts.Length)end--;
-        var line=text.AsSpan(start,end-start);
-        foreach(var ch in line)if(!char.IsAscii(ch))throw new InvalidOperationException("Non-ASCII planned line.");
-        int a=edit.startColumn-1,b=edit.endColumnExclusive-1;
-        if(a<0||b<a||b>line.Length||b-a!=edit.expectedText.Length||
-            !line[a..b].SequenceEqual(edit.expectedText.AsSpan())||
-            (a>0&&Identifier(line[a-1]))||(b<line.Length&&Identifier(line[b])))
-            throw new InvalidOperationException("Planned token range no longer matches.");
-        return(start+a,start+b);
-    }
+    private Task<byte[]> Read(string file,CancellationToken token)=>RefactoringText.Read(workspace,file,token);
+    private static string Hash(byte[] bytes)=>RefactoringText.Hash(bytes);
     internal Task<string> Validate(string planId,int[] editIds,CancellationToken token,bool semanticCheck=true)
         =>Process(planId,editIds,null,null,false,token,semanticCheck);
 
@@ -191,21 +153,8 @@ internal sealed class RenamePatches(Workspace workspace)
                     if(Hash(bytes)!=entry.Value)return Report("stale","file_hash_changed: "+entry.Key);
                     var chosen=selected.Where(e=>Paths.Equals(e.file,entry.Key)).ToArray();
                     if(chosen.Length==0)continue;
-                    var text=Utf8.GetString(bytes);
-                    var starts=new List<int>{0};
-                    for(int i=0;i<text.Length;i++)if(text[i]=='\n')starts.Add(i+1);
-                    var lines=starts.ToArray();
-                    var ranges=chosen.Select(e=>(edit:e,range:Range(text,lines,e))).OrderByDescending(e=>e.range.start).ToArray();
-                    int boundary=text.Length;
-                    var edited=new StringBuilder(text);
-                    foreach(var item in ranges)
-                    {
-                        if(item.range.end>boundary)throw new InvalidOperationException("Overlapping planned edits.");
-                        boundary=item.range.start;
-                        edited.Remove(item.range.start,item.range.end-item.range.start).Insert(item.range.start,item.edit.newText);
-                    }
-                    var result=Utf8.GetBytes(edited.ToString());
-                    if(result.Length>MaxBytes+MaxEdits*128)throw new IOException("Dry-run output exceeds limit.");
+                    var result=RefactoringText.Apply(bytes,chosen.Select(e=>new RefactoringText.TextEdit(
+                        e.line,e.startColumn,e.endColumnExclusive,e.expectedText,e.newText,true)));
                     if(semanticCheck)proposed.Add(entry.Key,result);
                     if(apply)
                     {

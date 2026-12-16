@@ -126,9 +126,12 @@ internal static class SignatureSourceRanges
         }
         if(workspace.CurrentRevision!=revision)return JsonSerializer.Serialize(new {error="Workspace changed during signature source inspection.",revision=workspace.CurrentRevision});
         var output=JsonSerializer.Deserialize<Dictionary<string,JsonElement>>(preview)!;
-        output["sourceRanges"]=JsonSerializer.SerializeToElement(new {declaration,calls=callRanges,verified,unverified,
+        var sourceRanges=JsonSerializer.SerializeToElement(new {declaration,calls=callRanges,verified,unverified,
             omittedCalls=rows.Length-callRanges.Count,complete=false,writesPerformed=false,
             coverage="Bounded same-line ASCII parenthesized source candidates with matching native procedure identity and original file SHA-256. No argument binding equivalence, macro/continuation/string/comment handling or writable plan. Only the current call page is inspected."});
+        output["sourceRanges"]=sourceRanges;
+        output["textPlan"]=await SignatureTextPlan.Build(workspace,root,sourceRanges,ct);
+        if(workspace.CurrentRevision!=revision)return JsonSerializer.Serialize(new {error="Workspace changed during signature text planning.",revision=workspace.CurrentRevision});
         return JsonSerializer.Serialize(output);
     }
 }

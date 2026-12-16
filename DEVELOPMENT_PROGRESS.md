@@ -131,3 +131,7 @@ Build/test runs 49739765904 and 49740423292 compiled but failed the positive str
 ## Signature source range evidence
 
 CI 276a3a0 passed Windows/Linux integration and BlueMoon (49741438991 / 49741439323). Added optional physical source inspection for declaration and up to 16 call rows: bounded same-line balanced range scanner, count check, independent native procedure identity verification and original file hashes. Regression exercises declaration, literal and nested argument ranges. Also validates added parameter names with the host's reserved-name guard. Pending CI; no edits generated or applied.
+
+## Shared refactoring text staging and signature candidate generation
+
+IMPLEMENTED (pending CI): extracted source reads/hash/UTF-8 exact-range staging into RefactoringText, reused by rename and read-only signature text candidates. Signature text plan reports declaration and literal positional reorder replacements with before/after hashes, incomplete/uncertain sites, and no application authorization. Tests cover two exact replacements, computed output hash, unchanged source and refusal to rewrite effectful calls. Existing rename transaction, semantic receipt and rollback remain in place. Next: shared transaction ownership and signature-specific semantic validation; no signature writes yet.

@@ -17,6 +17,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         fixture.write("/proc/rd_late(amount)\n    amount += 1\n    var/value = amount\n    return value\n")
         fixture.write("/proc/boundary_add(a,b=2)\n    return a+b\n/proc/boundary_caller(x,y)\n    var/result = boundary_add(x,y*2)\n    result += boundary_add(x)\n    return result\n/proc/boundary_named(x)\n    return boundary_add(a=x,b=3)\n/proc/boundary_nested(x)\n    return boundary_add(boundary_add(x,1),2)\n")
         fixture.write("/proc/summary_pick(a,b)\n    return a\n/proc/summary_middle(x,y)\n    var/result = summary_pick(y,x)\n    result = summary_pick(result,x)\n    return result\n/proc/summary_top(a,b,c)\n    return summary_middle(a,b)+summary_pick(c,a)\n/proc/summary_recursive(x)\n    return summary_recursive(x)\n/proc/summary_omitted(x)\n    return boundary_add(x)\n/proc/summary_named(x)\n    return boundary_add(a=x,b=2)\n/proc/summary_branch(x)\n    if(x)\n        return 1\n    return 2\n/proc/summary_overwrite(x,y)\n    var/result = x\n    result = y\n    return result\n")
+        fixture.write("/proc/signature_text_target(a,b)\n    return a-b\n/proc/signature_text_caller()\n    return signature_text_target(10,20)\n")
         fixture.write("/proc/signature_effect_target(a,b)\n    return a+b\n/proc/signature_effect_mutation(i)\n    return signature_effect_target(i++,i)\n/proc/signature_effect_nested(i)\n    return signature_effect_target(boundary_add(i,1),i)\n/proc/signature_effect_literal()\n    return signature_effect_target(1,2)\n/proc/signature_effect_named(i)\n    return signature_effect_target(a=i++,b=i)\n")
         fixture.write("/proc/signature_defaults(a,b=a,c=b)\n    return a+b+c\n/datum/signature_base\n    proc/signature_family(a,b=2)\n        return a+b\n/datum/signature_child\n    parent_type = /datum/signature_base\n    proc/signature_family(a,b=2)\n        return ..()\n/datum/signature_mismatch\n    parent_type = /datum/signature_base\n    proc/signature_family(a,c=2)\n        return a+c\n/datum/signature_unrelated\n    proc/signature_family(a,b=2)\n        return a+b\n")
         fixture.write("/proc/local_rename_probe()\n    var/rename_outer = 1\n    if(rename_outer)\n        var/rename_inner = 2\n        rename_inner += rename_outer\n    return rename_outer\n/proc/local_rename_unrelated()\n    var/rename_unrelated = 3\n    return rename_unrelated\n")
@@ -419,6 +420,18 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         literal_range=range_by_source["signature_effect_literal"]
         assert literal_range["status"]=="verified_source_candidate" and literal_range["expectedText"]=="1,2",literal_range
         assert [s["text"] for s in literal_range["slots"]]==["1","2"],literal_range
+        text_preview=call("dm_prepare_signature_change",path="/",name="signature_text_target",newOrder=[1,0],includeSourceRanges=True,limit=100)
+        text_plan=text_preview["textPlan"]
+        assert text_plan["status"]=="text_candidates_verified" and not text_plan["safeToApply"] and not text_plan["writesPerformed"],text_plan
+        assert [(e["role"],e["expectedText"],e["newText"]) for e in text_plan["edits"]]==[("declaration","a,b","b, a"),("call_arguments","10,20","20, 10")],text_plan
+        import hashlib
+        original_signature_bytes=(root/"other.dm").read_bytes()
+        expected_signature=original_signature_bytes.replace(b"signature_text_target(a,b)",b"signature_text_target(b, a)").replace(b"signature_text_target(10,20)",b"signature_text_target(20, 10)")
+        assert text_plan["files"][0]["afterSha256"]==hashlib.sha256(expected_signature).hexdigest(),text_plan
+        assert (root/"other.dm").read_bytes()==original_signature_bytes
+        risky_plan=ranged["textPlan"]
+        assert risky_plan["status"]=="partial_text_candidates" and len(risky_plan["reviewSites"])>=2,risky_plan
+        assert not risky_plan["safeToApply"],risky_plan
         source_line=(root/literal_range["file"]).read_text(encoding="utf-8").splitlines()[literal_range["line"]-1]
         assert source_line[literal_range["startColumn"]-1:literal_range["endColumnExclusive"]-1]==literal_range["expectedText"],literal_range
         nested_range=range_by_source["signature_effect_nested"]
