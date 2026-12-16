@@ -59,7 +59,7 @@ public sealed class DmTools(Workspace workspace)
     public string IndexChanges(long after=0,long? through=null,int limit=30)
         =>workspace.Changes(after,through,limit);
 
-    [McpServerTool(Name = "dm_get_index_change_impact"), Description("Analyze recorded edits against the retained pre-edit semantic worker without rebuilding it. Reports historical include dependents and macro-use files; full reparse remains required. Run before another graph query discards baseline.")]
+    [McpServerTool(Name = "dm_get_index_change_impact"), Description("Analyze recorded edits against the retained pre-edit semantic worker without rebuilding it. Reports historical include dependents, observed macro-use files and separate candidate replacement-name impact; full reparse remains required. Run before another graph query discards baseline.")]
     public Task<string> IndexChangeImpact(long? expectedBaseRevision=null,long? expectedThrough=null,int offset=0,int limit=30,CancellationToken cancellationToken=default)
         =>workspace.ChangeImpact(expectedBaseRevision,expectedThrough,offset,limit,cancellationToken);
 
