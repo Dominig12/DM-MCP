@@ -203,3 +203,7 @@ IMPLEMENTED (pending CI): whole-tree shape comparison now includes effective fie
 ## Type Move: typed declaration physical candidates
 
 IMPLEMENTED (pending CI): added declaration name/identity metadata to native typed dependency inventory, optional includeSourceRanges for simple field and bare parameter slots, exact syntax/name role/identity verification, parameter declared type validation and slash-preserving ranges. Existing text staging is intentionally unchanged until these new candidates pass CI; complex declarations and return types remain review-only. Added positive regression checks for internal/external fields and typed procedure parameter. 435d235 BlueMoon passed; 92faa9f builds pending/running at observation.
+
+## CI repair: declaration source coordinates on Windows
+
+9ac637a Windows navigation integration failed (49749119189 / 153256873152) with unsupported_or_ambiguous_source_syntax on both moved type headers despite successful direct native definition. Suspected approximate parser end-column vs normalized CRLF line length. Declaration-only range verification now derives coordinates from exact header/declaration grammar and validates native identity/role at the physical identifier, without bounding approximate delimiter column. Expression point checks unchanged. Added bounded rejection coordinate diagnostics and explicit LF/CRLF header regression on each OS. f819697 builds still running at observation; typed range staging remains deferred until integration CI succeeds. Pending CI; root cause hypothesis not yet confirmed.

@@ -26,6 +26,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         fixture.write("/proc/type_move_expression_probe()\n    var/datum/type_move_source/local_link = new /datum/type_move_source\n    var/path = /datum/type_move_source/child\n    return path\n")
         fixture.write("/datum/type_move_destination_parent\n    var/move_constant_path = /datum/type_move_source/child\n    var/list/move_constant_paths = list(/datum/type_move_source, /datum/type_move_source/child, /datum/type_move_source)\n    var/move_path_string = \"/datum/type_move_source\"\n")
         fixture.write("/datum/type_move_isolated\n    var/isolated_move_value = 1\n    var/datum/type_move_destination_parent/isolated_link\n    proc/isolated_proc(datum/type_move_destination_parent/input) as /datum/type_move_destination_parent\n        return input\n")
+        fixture.write("/datum/type_move_eol_lf\n    var/move_eol_marker = 1\n/datum/type_move_eol_crlf\n    var/move_eol_marker = 2\n")
         fixture.write("/datum/type_move_binding_base\n    var/inherited_move_value = 1\n    proc/inherited_move_proc()\n        return inherited_move_value\n/datum/type_move_binding_base/leaf\n    inherited_move_value = 2\n/datum/type_move_binding_destination\n    var/inherited_move_value = 3\n    proc/inherited_move_proc()\n        return inherited_move_value\n")
         fixture.write("/datum/access_probe\n    var/access_value = 0\n    proc/test_access()\n        access_value = 1\n        access_value += 2\n        ++access_value\n        if(access_value > 0)\n            src.access_value = access_value + 1\n        return access_value * 2\n")
     # Dedicated fixtures for semantically consistent write/recovery paths.
@@ -33,6 +34,16 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         fixture.write("/datum/strict_single\n    var/strict_single_value = 1\n    proc/read_single()\n        return strict_single_value\n/datum/strict_multi\n    var/strict_multi_value = 2\n    proc/read_multi()\n        return strict_multi_value\n")
     with (root/"other.dm").open("a",encoding="utf-8") as fixture:
         fixture.write("/datum/strict_multi/proc/read_multi_other()\n    return src.strict_multi_value\n")
+    # Deliberately test both physical newline encodings on each OS, not
+    # only Python's platform default. Preserve all other fixture bytes.
+    other_path=root/"other.dm"
+    other_bytes=other_path.read_bytes()
+    for eol_name,eol in (("lf",b"\n"),("crlf",b"\r\n")):
+        old=b"/datum/type_move_eol_"+eol_name.encode("ascii")
+        start=other_bytes.index(old)
+        end=other_bytes.index(b"\n",start)+1
+        other_bytes=other_bytes[:start]+other_bytes[start:end].rstrip(b"\r\n")+eol+other_bytes[end:]
+    other_path.write_bytes(other_bytes)
     (root/"inactive.dm").write_text('// deliberately not included\n',encoding="utf-8")
     (root/"type_move.dmm").write_text('"a" = (/datum/type_move_source{move_value = 7},/datum/type_move_source/child,/turf,/area)\n"b" = (/turf,/area)\n"c" = (/datum/type_move_source/child,/turf,/area)\n\n(1,1,1) = {"\nab\nba\n"}\n',encoding="utf-8")
     env=dict(os.environ,DM_MCP_ROOT=str(root),DM_MCP_TOOL_GROUPS="all")
@@ -458,6 +469,17 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         header=call("dm_get_definition",file="other.dm",line=header_line,column=len("/datum/")+1)
         assert header["items"][0]["kind"]=="type" and header["items"][0]["owner"]=="/datum/type_move_source",header
         assert header["items"][0]["resolution"]=="type_declaration",header
+        for eol_name in ("lf","crlf"):
+            source_path="/datum/type_move_eol_"+eol_name
+            eol_move=call("dm_prepare_type_move",path=source_path,destinationPath=source_path+"_new",limit=100,expectedRevision=move["revision"],includeSourceRanges=True)
+            assert eol_move["sourceRanges"]["verified"]==1,eol_move
+            candidate=eol_move["sourceRanges"]["items"][0]["range"]
+            original_line=(root/candidate["file"]).read_bytes().splitlines(keepends=True)[candidate["line"]-1]
+            assert original_line.endswith(b"\r\n" if eol_name=="crlf" else b"\n"),candidate
+            if eol_name=="lf":
+                assert not original_line.endswith(b"\r\n"),candidate
+            assert original_line[candidate["startColumn"]-1:candidate["endColumnExclusive"]-1]==source_path.encode("ascii"),candidate
+            assert not candidate["automaticEdit"] and not eol_move["sourceRanges"]["safeToApply"],eol_move
         ranged_move=call("dm_prepare_type_move",path="/datum/type_move_source",destinationPath="/datum/type_move_destination_parent/moved",limit=100,expectedRevision=move["revision"],includeSourceRanges=True)
         move_ranges=ranged_move["sourceRanges"]
         assert not move_ranges["safeToApply"] and not move_ranges["writesPerformed"],move_ranges

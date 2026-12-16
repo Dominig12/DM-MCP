@@ -10,14 +10,20 @@ internal static class TypeMoveSourceRanges
     private static SourceRange? Locate(string line,string path,int point,bool declaration)
     {
         if(line.Length>MaxLine||!line.All(char.IsAscii)||line.IndexOfAny(['"','\'','\\','#','{','}'])>=0||
-            line.Contains("//")||line.Contains("/*")||line.Contains("*/")||point<1||point>line.Length+1)
+            line.Contains("//")||line.Contains("/*")||line.Contains("*/"))
             return null;
         if(declaration)
         {
+            // Parser declaration points can refer to an end-of-header
+            // delimiter rather than a physical identifier (LF vs CRLF).
+            // Exact whole-line spelling plus native identity/role at the
+            // final segment is required; the approximate column is not
+            // used to compute this range.
             if(line.Trim()!=path)return null;
             int start=line.IndexOf(path,StringComparison.Ordinal);
             return new(start+1,start+path.Length+1);
         }
+        if(point<1||point>line.Length+1)return null;
         // Only standalone absolute paths, not the prefix of a longer
         // path or a var/proc declaration. Require uniqueness on the line.
         int found=-1;
@@ -44,11 +50,13 @@ internal static class TypeMoveSourceRanges
     private sealed record TypedRange(SourceRange range,int nameColumn,string expectedText,string newText);
     // Deliberately narrow grammar. Match the complete field declaration
     // prefix or indexed bare parameter slot, never a path substring.
-    private static TypedRange? LocateTyped(string line,string oldPath,string newPath,JsonElement row,int point)
+    private static TypedRange? LocateTyped(string line,string oldPath,string newPath,JsonElement row)
     {
         if(line.Length>MaxLine||!line.All(char.IsAscii)||line.IndexOfAny(['"','\'','\\','#','{','}'])>=0||
-            line.Contains("//")||line.Contains("/*")||line.Contains("*/")||point<1||point>line.Length+1)
+            line.Contains("//")||line.Contains("/*")||line.Contains("*/"))
             return null;
+        // The full declaration grammar, slot index and native declaration
+        // identity determine the range, not the parser delimiter column.
         var name=row.GetProperty("declarationName").GetString()!;
         if(name.Length==0||!name.All(Identifier))return null;
         int start=line.Length-line.TrimStart().Length;
@@ -133,9 +141,16 @@ internal static class TypeMoveSourceRanges
                 var column=point.GetProperty("column").GetInt32();
                 if(line<1||line>source.lines.Length)return Reject("invalid_point");
                 var text=source.lines[line-1];
-                var typed=typedDeclarations?LocateTyped(text,oldPath,newPath,row,column):null;
+                var typed=typedDeclarations?LocateTyped(text,oldPath,newPath,row):null;
                 var range=typedDeclarations?typed?.range:Locate(text,oldPath,column,declarations);
-                if(range is null)return Reject("unsupported_or_ambiguous_source_syntax");
+                if(range is null)
+                {
+                    reviewOnly++;
+                    return new {status="review_only",reason="unsupported_or_ambiguous_source_syntax",
+                        file=source.file,line,parserColumn=column,sourceLineLength=text.Length,
+                        exactAbsoluteHeader=declarations&&text.Trim()==oldPath,
+                        asciiLine=text.All(char.IsAscii)};
+                }
                 var identity=JsonSerializer.Serialize(new object[]{1,"type",oldPath});
                 var declarationId=typedDeclarations?row.GetProperty("declarationSymbolId").GetString():null;
                 if(typedDeclarations&&(declarationId is null||!row.GetProperty("targetResolved").GetBoolean()))
