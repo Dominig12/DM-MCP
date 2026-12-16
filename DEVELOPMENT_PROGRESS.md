@@ -163,3 +163,7 @@ IMPLEMENTED (pending CI): dm_prepare_type_move read-only native projection, dest
 ## Type Move: typed declaration dependencies
 
 IMPLEMENTED (pending CI): independent dm_get_type_move_dependencies query, shared path validation, bounded declaration-owned field/parameter/return type path inventory including root/global symbols and internal vs external owners, projected paths, unresolved-target and unavailable-location counts. Tests cover internal field, external field, global field and typed parameters with revision-checked pagination. No source ranges or writes. b227161 Linux CI passed at observation; Windows and BlueMoon pending. Next: local declarations, expressions and map references.
+
+## Type Move: procedure AST references
+
+IMPLEMENTED (pending CI): optional type-path collector in shared AST visitor, independent dm_get_type_move_expressions endpoint, local/loop/catch type declarations and explicit absolute prefab/new references, bounded work/rows and stable pagination. Tests cover typed local, constructor, literal path and projected path. Field initializers, relative/dynamic syntax, maps and physical edit planning remain separate. Previous 417b70a CI still pending at observation.

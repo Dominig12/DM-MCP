@@ -437,3 +437,7 @@ Signature validation additionally requires direct integer, float or null AST lit
 #### Typed declaration dependencies of a type move
 
 `dm_get_type_move_dependencies(path,destinationPath,offset?,limit?,expectedRevision?)` provides independent pagination of declaration-owned fields, procedure parameters and declared return-type paths referring to a lexical subtree, including root/global owners. It reports original/projected owners and referenced paths, parameter/definition indices, parser points, resolved-target status and internal/external counts. Path matching respects segment boundaries. The bounded scan (1,000,000 work units, 8,192 retained rows / 2 MiB) excludes effective inherited copies; local declarations, expression references, maps, dynamic references and physical edit ranges remain separate tasks. No writes.
+
+#### Procedure AST references for type moves
+
+`dm_get_type_move_expressions(path,destinationPath,offset?,limit?,expectedRevision?)` reuses the native procedure visitor to collect typed locals (including loop and catch declaration candidates), absolute prefab expressions and explicit `new` prefab constructors in procedure bodies/defaults/constraints. Results identify owner procedure, parser point, original/projected path and target resolution. Independent bounded scan and pagination; relative paths, field initializers, implicit/dynamic construction, macro source origins and maps are not covered. No edit ranges or writes.

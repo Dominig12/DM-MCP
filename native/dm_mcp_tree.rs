@@ -683,6 +683,11 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse
     let mut result = match method {
         "type_move" => type_move(ctx,tree,ty,q["name"].as_str().ok_or("Missing destination type path")?,offset,limit)?,
         "type_move_dependencies" => type_move_dependencies(ctx,tree,ty,q["name"].as_str().ok_or("Missing destination type path")?,offset,limit)?,
+        "type_move_expressions" => {
+            let destination=q["name"].as_str().ok_or("Missing destination type path")?;
+            validate_type_move(ty,destination)?;
+            call_analysis::type_move_expressions(ctx,tree,&ty.path,destination,offset,limit)
+        },
         "var_context" | "var_list" => constant_values::query(ctx,tree,q,offset,limit)?,
         "callees" | "callers" | "callgraph" | "impact" | "dispatch_targets" | "virtual_callers" | "data_flow" | "control_flow" | "reaching_definitions" | "dominators" | "ssa" | "interprocedural_flow" | "procedure_summary" | "signature_change" => call_analysis::query(ctx,tree,q,offset,limit,reverse)?,
         "context" => {
