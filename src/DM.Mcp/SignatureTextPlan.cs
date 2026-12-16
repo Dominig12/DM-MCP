@@ -51,7 +51,8 @@ internal static class SignatureTextPlan
                 boundary.GetProperty("argumentCount").GetInt32()!=order.Length||
                 row.GetProperty("requiresDispatchReview").GetBoolean()||
                 row.GetProperty("argumentOrderEvidence").GetProperty("riskyPairs").GetInt32()!=0||
-                boundary.GetProperty("arguments").EnumerateArray().Any(a=>a.GetProperty("effects").GetProperty("classification").GetString()!="literal_syntax"))
+                boundary.GetProperty("arguments").EnumerateArray().Any(a=>a.GetProperty("effects").GetProperty("classification").GetString()!="literal_syntax"||
+                    a.GetProperty("literalValue").ValueKind!=JsonValueKind.Object))
             {reasons.Add(new {pageIndex=index,reason="argument_mapping_or_evaluation_requires_review"});continue;}
             if(!Add(item.GetProperty("range"),order,"call_arguments"))
                 reasons.Add(new {pageIndex=index,reason="call_range_unverified"});

@@ -147,3 +147,7 @@ Source-range commit b974bda passed Windows/Linux build and integration tests (49
 ## Isolated signature semantic validation (first subset)
 
 IMPLEMENTED (pending CI): shared SemanticSourceSnapshot capture/fingerprint primitives, signature semanticCheck for verified bare-parameter global permutations and literal exact callers, isolated before/after native queries, projected parameter reference set and call inventory comparison, source/worker recheck. Body name evidence now includes implicit argument-list candidates for permutation requests. Positive and unsupported regression fixtures. No write permission or receipt yet; observed correspondence is not complete semantic equivalence.
+
+## Signature validator CI repair and literal correspondence
+
+75e552c passed both workflows (49743437890 / 49743437974). d93a36c Linux build failed CS4007 at SequenceEqual(await Scan(...)); split the asynchronous snapshot read from comparison. Strengthened signature validation with direct AST integer/float/null literal identities, per-name argument mapping comparisons across parsed copies and parameter declaration location checks. Added assertions for literal identities and preserved literal mapping. Pending CI; no signature application API yet.

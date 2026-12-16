@@ -360,6 +360,18 @@ fn argument_order_evidence(args:&[Value],new_index:&[usize],changed:bool,eligibl
         "invertedPairs":pairs,"riskyPairs":risky,"omitted":pairs-rows.len(),"items":rows,
         "complete":false,"coverage":"Hypothetical positional permutation only, even for opaque arguments. Bare slot labels are syntactic, not alias or binding identities. Calls, operators, unknown forms and truncation require review. No purity or runtime evaluation order proof."})
 }
+// Restricted AST literal identity for signature correspondence checks.
+ // Do not infer a value from a source spelling or an effect classification.
+fn signature_literal(e:&Expression)->Value{
+    let Expression::Base{term,follow}=e else{return Value::Null;};
+    if !follow.is_empty(){return Value::Null;}
+    match &term.elem{
+        Term::Int(n)=>json!({"kind":"int","value":n.to_string()}),
+        Term::Float(n)=>json!({"kind":"float","value":n.to_string()}),
+        Term::Null=>json!({"kind":"null"}),
+        _=>Value::Null,
+    }
+}
 fn boundary_details(target:Option<ProcRef<'_>>,args:Option<&[Expression]>,kind:&str,location:dm::Location)->Value{
     let params:Vec<String>=target.map(|p|p.get().parameters.iter().take(MAX_BOUNDARY_ARGS).map(|v|v.name.to_string()).collect()).unwrap_or_default();
     let parameter_count=target.map(|p|p.get().parameters.len());
@@ -376,7 +388,7 @@ fn boundary_details(target:Option<ProcRef<'_>>,args:Option<&[Expression]>,kind:&
                 "sameFileAsCall":l.file==location.file,
                 "parameterIndices":params.iter().enumerate().filter_map(|(i,p)|(p==name).then_some(i)).collect::<Vec<_>>(),
                 "resolution":"syntactic_candidate"}));
-            summaries.push(json!({"index":i,"inputs":inputs,"opaque":opaque,"inputsTruncated":truncated,"namedLabel":label,"effects":argument_effects(e)}));
+            summaries.push(json!({"index":i,"inputs":inputs,"opaque":opaque,"inputsTruncated":truncated,"namedLabel":label,"effects":argument_effects(e),"literalValue":signature_literal(e)}));
         }
     }
     let status=if target.is_none(){"unresolved_target"}

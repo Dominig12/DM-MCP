@@ -432,7 +432,9 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         semantic_signature=call("dm_prepare_signature_change",path="/",name="signature_text_target",newOrder=[1,0],semanticCheck=True,limit=100)
         signature_report=semantic_signature["semantic"]
         assert signature_report["status"]=="observed_signature_consistent",signature_report
-        assert signature_report["inputsCovered"] and signature_report["callInventoryMatches"],signature_report
+        assert signature_report["inputsCovered"] and signature_report["callInventoryMatches"] and signature_report["literalParameterMappingMatches"],signature_report
+        literal_values=semantic_signature["calls"]["items"][0]["boundary"]["arguments"]
+        assert [arg["literalValue"] for arg in literal_values]==[{"kind":"int","value":"10"},{"kind":"int","value":"20"}],literal_values
         assert len(signature_report["parameterChecks"])==2 and all(r["matches"] and r["beforeReferences"]==1 for r in signature_report["parameterChecks"]),signature_report
         assert not signature_report["complete"] and not signature_report["workspaceWritesPerformed"],signature_report
         assert (root/"other.dm").read_bytes()==original_signature_bytes

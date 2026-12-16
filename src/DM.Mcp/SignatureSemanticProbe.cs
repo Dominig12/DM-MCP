@@ -9,7 +9,7 @@ internal static class SignatureSemanticProbe
     private sealed record Point(string file,int line,int column);
     private sealed record Reference(Point point,string access);
     private sealed record Parameter(string name,Reference[] references);
-    private sealed record Call(string caller,Point point,int count,string resolution);
+    private sealed record Call(string caller,Point point,int count,string resolution,string parameterValues);
     private sealed record Observation(string[] inputs,Parameter[] parameters,Call[] calls);
     private static Point ReadPoint(JsonElement p,string root)
     {
@@ -62,7 +62,8 @@ internal static class SignatureSemanticProbe
         var evidenceOrder=identityOrder.Reverse().ToArray();
         var report=await Query(new {method="signature_change",path="/",name,definitionIndex,offset=0,limit=100,
             code=JsonSerializer.Serialize(new {newOrder=evidenceOrder,addedParameters=Array.Empty<string>()})});
-        var actual=report.GetProperty("parameters").EnumerateArray().Select(p=>Str(p,"name")).ToArray();
+        var parameters=report.GetProperty("parameters").EnumerateArray().ToArray();
+        var actual=parameters.Select(p=>Str(p,"name")).ToArray();
         var body=report.GetProperty("bodyNameEvidence");
         var calls=report.GetProperty("calls");
         var items=calls.GetProperty("items").EnumerateArray().ToArray();
@@ -80,6 +81,7 @@ internal static class SignatureSemanticProbe
                 name=JsonSerializer.Serialize(new {line,column=parameterColumns[i]}),offset=0,limit=100});
             var symbol=refs.GetProperty("symbol");
             if(symbol.ValueKind!=JsonValueKind.Object||Str(symbol,"kind")!="parameter"||Str(symbol,"name")!=names[i]||
+                ReadPoint(symbol.GetProperty("location"),copy)!=ReadPoint(parameters[i].GetProperty("location"),copy)||
                 Int(refs,"annotationDiagnostics")!=0||Flag(refs,"accessScanTruncated"))
                 throw new InvalidOperationException("Parameter declaration or reference scan not verified.");
             var rows=refs.GetProperty("items").EnumerateArray().Select(r=>new Reference(
@@ -92,11 +94,23 @@ internal static class SignatureSemanticProbe
         foreach(var row in items)
         {
             var call=row.GetProperty("call");var boundary=row.GetProperty("boundary");
+            var args=boundary.GetProperty("arguments").EnumerateArray().ToArray();
             if(Str(call,"resolution")!="exact"||Str(boundary,"mappingStatus")!="positional_candidate"||
-                Int(boundary,"argumentCount")!=names.Length||
-                boundary.GetProperty("arguments").EnumerateArray().Any(a=>Str(a.GetProperty("effects"),"classification")!="literal_syntax"))
+                Int(boundary,"argumentCount")!=names.Length||args.Length!=names.Length||
+                args.Any(a=>Str(a.GetProperty("effects"),"classification")!="literal_syntax"||
+                    a.GetProperty("literalValue").ValueKind!=JsonValueKind.Object))
                 throw new InvalidOperationException("Nonliteral or unresolved incoming call.");
-            incoming.Add(new(Str(call.GetProperty("source"),"symbolId"),ReadPoint(call.GetProperty("location"),copy),names.Length,Str(call,"resolution")));
+            var values=new SortedDictionary<string,string>(StringComparer.Ordinal);
+            for(int i=0;i<args.Length;i++)
+            {
+                var parameter=args[i].GetProperty("parameter");
+                if(Int(parameter,"index")!=i||Str(parameter,"name")!=names[i])
+                    throw new InvalidOperationException("Native argument-to-parameter projection mismatch.");
+                var literal=args[i].GetProperty("literalValue");
+                values.Add(names[i],literal.GetRawText());
+            }
+            incoming.Add(new(Str(call.GetProperty("source"),"symbolId"),ReadPoint(call.GetProperty("location"),copy),
+                names.Length,Str(call,"resolution"),JsonSerializer.Serialize(values)));
         }
         return new(inputs,observations.ToArray(),incoming.ToArray());
     }
@@ -163,7 +177,8 @@ internal static class SignatureSemanticProbe
                         }
                         var modified=await Observe(workspace,executable,copy,dme,Str(procedure,"name"),Str(procedure,"symbolId"),
                             Int(procedure,"definitionIndex"),decl.file,decl.line,afterColumns.ToArray(),afterNames,ct);
-                        if(workspace.CurrentRevision!=revision||!sources.SequenceEqual(await Scan(workspace.Root,null,ct))||
+                        var finalSources=await Scan(workspace.Root,null,ct);
+                        if(workspace.CurrentRevision!=revision||!sources.SequenceEqual(finalSources)||
                             !Paths.Equals(dme,Relative(workspace.Root,workspace.Dme()))||workerHash!=await WorkerHash(executable,ct))
                         {report=Report("stale","Inputs changed during isolated validation.");return true;}
                         var covered=baseline.inputs.All(manifest.ContainsKey)&&modified.inputs.All(manifest.ContainsKey)&&
@@ -174,12 +189,15 @@ internal static class SignatureSemanticProbe
                             return new {p.name,beforeReferences=p.references.Length,afterReferences=next.references.Length,
                                 matches=projected.SetEquals(next.references)};
                         }).ToArray();
-                        var callMatches=baseline.calls.Select(c=>c with {point=Project(c.point,edits)}).ToHashSet().SetEquals(modified.calls);
-                        var consistent=covered&&callMatches&&parameterChecks.All(p=>p.matches);
+                        var projectedCalls=baseline.calls.Select(c=>c with {point=Project(c.point,edits)}).ToArray();
+                        var callMatches=projectedCalls.Select(c=>(c.caller,c.point,c.count,c.resolution)).ToHashSet()
+                            .SetEquals(modified.calls.Select(c=>(c.caller,c.point,c.count,c.resolution)));
+                        var literalMappingMatches=projectedCalls.Length==modified.calls.Length&&projectedCalls.ToHashSet().SetEquals(modified.calls);
+                        var consistent=covered&&callMatches&&literalMappingMatches&&parameterChecks.All(p=>p.matches);
                         report=new {status=consistent?"observed_signature_consistent":"signature_mismatch_observed",complete=false,workspaceWritesPerformed=false,
-                            inputFingerprint=Fingerprint(sources,dme,executable,workerHash),inputsCovered=covered,callInventoryMatches=callMatches,
+                            inputFingerprint=Fingerprint(sources,dme,executable,workerHash),inputsCovered=covered,callInventoryMatches=callMatches,literalParameterMappingMatches=literalMappingMatches,
                             baselineCalls=baseline.calls.Length,modifiedCalls=modified.calls.Length,parameterChecks,
-                            coverage="Two bounded isolated native parses, matching parameter name reference sets and exact literal-call inventory. Literal replacements checked by staged bytes. No runtime, full binding coverage, argument expansion, implicit callbacks or evaluation equivalence proof; no write authorization."};
+                            coverage="Two bounded isolated native parses, matching parameter declaration locations, name reference sets, exact literal-call inventory and parsed numeric/null literal values associated with each parameter name. Staged output hashes checked. No runtime, full binding coverage, argument expansion, implicit callbacks or evaluation equivalence proof; no write authorization."};
                         return true;
                     },timeout.Token);
                     if(!accepted)report=Report("stale","Workspace revision changed.");
