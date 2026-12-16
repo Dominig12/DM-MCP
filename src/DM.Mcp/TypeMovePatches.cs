@@ -114,46 +114,11 @@ internal sealed class TypeMovePatches(Workspace workspace)
             // The physical ranges and isolated shape are not a macro
             // expansion trace. Inspect every retained DM edit against the
             // same live revision before issuing a write-capable receipt.
-            var originRows=new object[dm.Length];
-            int incompleteOrigin=0,originRequests=0;
-            foreach(var group in dm.Select((edit,index)=>(edit,index)).GroupBy(x=>x.edit.file,Paths))
-            {
-                foreach(var batch in group.Chunk(8))
-                {
-                    ct.ThrowIfCancellationRequested();
-                    var rawOrigin=await workspace.Graph("native_source_origin",workspace.FileInRoot(group.Key,".dm"),
-                        JsonSerializer.Serialize(new {ranges=batch.Select(x=>new {x.edit.line,x.edit.startColumn,x.edit.endColumnExclusive})}),
-                        false,0,1,ct,expectedRevision:revision);
-                    originRequests++;
-                    using var originDoc=JsonDocument.Parse(rawOrigin);
-                    var answer=originDoc.RootElement;
-                    if(answer.TryGetProperty("error",out _)||
-                        !answer.TryGetProperty("revision",out var originRevision)||originRevision.GetInt64()!=revision||
-                        !answer.TryGetProperty("items",out var items)||items.GetArrayLength()!=batch.Length)
-                        return Reject("source_origin_range_unavailable_or_changed");
-                    for(int i=0;i<batch.Length;i++)
-                    {
-                        var (edit,index)=batch[i];
-                        var origin=items[i];
-                        if(origin.GetProperty("sha256").GetString()!=edit.sha256||
-                            origin.GetProperty("line").GetInt32()!=edit.line||
-                            origin.GetProperty("startColumn").GetInt32()!=edit.startColumn||
-                            origin.GetProperty("endColumnExclusive").GetInt32()!=edit.endColumnExclusive||
-                            origin.GetProperty("sourceText").GetString()!=edit.expectedText)
-                            return Reject("source_origin_range_unavailable_or_changed");
-                        var status=origin.GetProperty("status").GetString();
-                        var overlaps=origin.GetProperty("macroOverlaps");
-                        if(overlaps.GetArrayLength()>0)
-                            return JsonSerializer.Serialize(new {status="review_only",detail="observed_macro_overlap",
-                                edit,sourceOrigin=origin,preview=root,writesPerformed=false,safeToApply=false});
-                        if(status!="no_macro_overlap_observed")incompleteOrigin++;
-                        originRows[index]=new {edit.file,edit.line,edit.startColumn,edit.endColumnExclusive,status};
-                    }
-                }
-            }
-            if(workspace.CurrentRevision!=revision)return Reject("workspace_revision_changed");
-            var sourceOriginEvidence=new {checkedRanges=originRows.Length,incompleteRanges=incompleteOrigin,requests=originRequests,
-                observedOverlaps=0,items=originRows,complete=false,preprocessorOriginVerified=false};
+            var sourceOriginEvidence=await RefactoringSourceOrigin.Check(workspace,dm.Select(e=>
+                new RefactoringSourceOrigin.Range(e.file,e.sha256,e.line,e.startColumn,e.endColumnExclusive,e.expectedText)).ToArray(),revision,ct);
+            if(sourceOriginEvidence.failure is not null)
+                return JsonSerializer.Serialize(new {status="review_only",detail=sourceOriginEvidence.failure,
+                    sourceOriginEvidence,preview=root,writesPerformed=false,safeToApply=false});
             latest=new(Guid.NewGuid().ToString("N"),Guid.NewGuid().ToString("N"),revision,path,destinationPath,
                 fingerprint,worker,dm,maps,parents,files);
             return JsonSerializer.Serialize(new {status="review_required",plan=new {latest.id,latest.semanticValidationId,latest.revision,
