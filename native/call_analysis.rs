@@ -886,7 +886,24 @@ const MAX_SUMMARY_EXPR:usize=8192;
 const MAX_SUMMARY_BLOCK_DEPTH:usize=16;
 const MAX_SUMMARY_LOOP_ITERATIONS:usize=32;
 const MAX_SUMMARY_RECURSION_ROUNDS:usize=32;
-struct SummaryBlock{returns:u32,falls_through:bool,may_return:bool,control:u32}
+struct SummaryExit{values:BTreeMap<String,u32>,control:u32}
+impl SummaryExit{
+    fn merge(target:&mut Option<Self>,source:Self){
+        if let Some(current)=target{
+            current.control|=source.control;
+            for (name,mask) in source.values{*current.values.entry(name).or_default()|=mask;}
+        }else{*target=Some(source);}
+    }
+    fn join_bindings(&self,target:&mut BTreeMap<String,u32>,include_control:bool){
+        for (name,mask) in target.iter_mut(){
+            if let Some(value)=self.values.get(name){
+                *mask|=*value|if include_control{self.control}else{0};
+            }
+        }
+    }
+}
+struct SummaryBlock{returns:u32,falls_through:bool,may_return:bool,control:u32,
+    breaks:Option<SummaryExit>,continues:Option<SummaryExit>}
 #[derive(Clone)]
 struct ProcedureSummary{
     params:Vec<String>,
@@ -1011,7 +1028,8 @@ impl<'a> SummaryAnalysis<'a>{
         }
         let code=p.get().code.as_ref().ok_or("no_body")?;
         let mut statements=0;
-        let result=self.block_summary(p,code,&mut env,depth,0,0,&mut statements,calls)?;
+        let result=self.block_summary(p,code,&mut env,depth,0,0,false,&mut statements,calls)?;
+        if result.breaks.is_some()||result.continues.is_some(){return Err("jump_outside_loop");}
         if result.falls_through||!result.may_return{return Err("no_explicit_final_return");}
         Ok(result.returns)
     }
@@ -1020,11 +1038,12 @@ impl<'a> SummaryAnalysis<'a>{
     // Include predicate masks in conditional writes and returns, even
     // when both arms happen to compute equal values (may-dependency).
     fn block_summary(&mut self,p:ProcRef<'a>,code:&Block,env:&mut BTreeMap<String,u32>,depth:usize,
-        nesting:usize,mut control:u32,statements:&mut usize,calls:&mut BTreeSet<Key>)->Result<SummaryBlock,&'static str>{
+        nesting:usize,mut control:u32,in_loop:bool,statements:&mut usize,calls:&mut BTreeSet<Key>)->Result<SummaryBlock,&'static str>{
         if nesting>=MAX_SUMMARY_BLOCK_DEPTH{
             self.limits.insert("block_depth");return Err("block_depth");
         }
         let mut returns=0;let mut may_return=false;
+        let mut breaks=None;let mut continues=None;
         for statement in code.iter(){
             if *statements>=MAX_SUMMARY_STMTS{
                 self.limits.insert("statement_capacity");return Err("statement_capacity");
@@ -1050,18 +1069,28 @@ impl<'a> SummaryAnalysis<'a>{
                 }
                 Statement::Return(Some(e))=>{
                     returns|=control|self.expression(p,e,env,depth,0,calls)?;
-                    return Ok(SummaryBlock{returns,falls_through:false,may_return:true,control});
+                    return Ok(SummaryBlock{returns,falls_through:false,may_return:true,control,breaks,continues});
+                }
+                Statement::Break(None)|Statement::Continue(None)=>{
+                    if !in_loop{return Err("jump_outside_loop");}
+                    let exit=SummaryExit{values:env.clone(),control};
+                    if matches!(&statement.elem,Statement::Break(None)){SummaryExit::merge(&mut breaks,exit);}
+                    else{SummaryExit::merge(&mut continues,exit);}
+                    return Ok(SummaryBlock{returns,falls_through:false,may_return,control,breaks,continues});
                 }
                 Statement::If{arms,else_arm}=>{
                     let mut joined=BTreeMap::<String,u32>::new();
-                    let mut fallthrough=false;let mut arm_returns=false;
+                    let mut fallthrough=false;let mut arm_returns=false;let mut arm_jumps=false;
                     let mut predicates=control;
                     let mut continuing_control=control;
                     for (condition,block) in arms{
                         predicates|=self.expression(p,&condition.elem,env,depth,0,calls)?;
                         let mut local=env.clone();
-                        let branch=self.block_summary(p,block,&mut local,depth,nesting+1,predicates,statements,calls)?;
+                        let branch=self.block_summary(p,block,&mut local,depth,nesting+1,predicates,in_loop,statements,calls)?;
                         returns|=branch.returns;arm_returns|=branch.may_return;
+                        arm_jumps|=branch.breaks.is_some()||branch.continues.is_some();
+                        if let Some(exit)=branch.breaks{SummaryExit::merge(&mut breaks,exit);}
+                        if let Some(exit)=branch.continues{SummaryExit::merge(&mut continues,exit);}
                         if branch.falls_through{
                             fallthrough=true;continuing_control|=branch.control;
                             for name in env.keys(){*joined.entry(name.clone()).or_default()|=local[name];}
@@ -1069,47 +1098,75 @@ impl<'a> SummaryAnalysis<'a>{
                     }
                     let mut local=env.clone();
                     let branch=if let Some(block)=else_arm{
-                        self.block_summary(p,block,&mut local,depth,nesting+1,predicates,statements,calls)?
-                    }else{SummaryBlock{returns:0,falls_through:true,may_return:false,control:predicates}};
+                        self.block_summary(p,block,&mut local,depth,nesting+1,predicates,in_loop,statements,calls)?
+                    }else{SummaryBlock{returns:0,falls_through:true,may_return:false,control:predicates,breaks:None,continues:None}};
                     returns|=branch.returns;arm_returns|=branch.may_return;
+                    arm_jumps|=branch.breaks.is_some()||branch.continues.is_some();
+                    if let Some(exit)=branch.breaks{SummaryExit::merge(&mut breaks,exit);}
+                    if let Some(exit)=branch.continues{SummaryExit::merge(&mut continues,exit);}
                     if branch.falls_through{
                         fallthrough=true;continuing_control|=branch.control;
                         for name in env.keys(){*joined.entry(name.clone()).or_default()|=local[name];}
                     }
                     may_return|=arm_returns;
-                    if !fallthrough{return Ok(SummaryBlock{returns,falls_through:false,may_return,control});}
+                    if !fallthrough{return Ok(SummaryBlock{returns,falls_through:false,may_return,control,breaks,continues});}
                     *env=joined;
                     // If only some paths return, later statements are
                     // control-dependent on choosing a surviving path.
-                    if arm_returns{control|=predicates|continuing_control;}
+                    if arm_returns||arm_jumps{control|=predicates|continuing_control;}
                 }
-                Statement::While{condition,block}=>{
-                    // Head is the union of the zero-iteration entry and
-                    // every observed backedge. Never remove a head bit:
-                    // a later iteration may still observe that value.
+                Statement::While{condition,block}|Statement::DoWhile{condition,block}=>{
+                    let post_test=matches!(&statement.elem,Statement::DoWhile{..});
                     let mut head=env.clone();
                     let mut loop_control=control;
                     let mut loop_returns=0;
                     let mut loop_may_return=false;
+                    let mut exits:Option<SummaryExit>=None;
                     let mut converged=false;
                     for _ in 0..MAX_SUMMARY_LOOP_ITERATIONS{
                         self.loop_iterations+=1;
-                        let predicate=loop_control|self.expression(p,&condition.elem,&head,depth,0,calls)?;
+                        let predicate=if post_test{loop_control}else{
+                            loop_control|self.expression(p,&condition.elem,&head,depth,0,calls)?
+                        };
+                        if !post_test{
+                            SummaryExit::merge(&mut exits,SummaryExit{values:head.clone(),control:0});
+                        }
                         let mut local=head.clone();
-                        let branch=self.block_summary(p,block,&mut local,depth,nesting+1,predicate,statements,calls)?;
+                        let branch=self.block_summary(p,block,&mut local,depth,nesting+1,predicate,true,statements,calls)?;
                         loop_returns|=branch.returns;
                         loop_may_return|=branch.may_return;
+                        if let Some(exit)=branch.breaks{
+                            // A conditional break chooses an exit rather than
+                            // a future iteration. Keep its selection evidence.
+                            let mut values=head.keys().map(|name|(name.clone(),0)).collect();
+                            exit.join_bindings(&mut values,true);
+                            SummaryExit::merge(&mut exits,SummaryExit{values,control:exit.control});
+                        }
+                        let mut back=None;
+                        if branch.falls_through{
+                            let values=head.keys().map(|name|(name.clone(),local[name])).collect();
+                            SummaryExit::merge(&mut back,SummaryExit{values,control:branch.control});
+                        }
+                        if let Some(exit)=branch.continues{
+                            let mut values=head.keys().map(|name|(name.clone(),0)).collect();
+                            exit.join_bindings(&mut values,true);
+                            SummaryExit::merge(&mut back,SummaryExit{values,control:exit.control});
+                        }
                         let mut next=head.clone();
                         let mut next_control=loop_control;
-                        if branch.falls_through{
-                            for (name,mask) in next.iter_mut(){*mask|=local[name];}
-                            next_control|=branch.control;
+                        if let Some(mut back)=back{
+                            if post_test{
+                                back.control|=self.expression(p,&condition.elem,&back.values,depth,0,calls)?;
+                                // A do-while normal exit must pass through
+                                // the body at least once, unlike while.
+                                SummaryExit::merge(&mut exits,SummaryExit{values:back.values.clone(),control:0});
+                            }
+                            back.join_bindings(&mut next,false);
+                            next_control|=back.control;
                         }
                         if next==head&&next_control==loop_control{
                             converged=true;
-                            // Choosing an exit instead of an early return
-                            // can affect which subsequent return is reached.
-                            if loop_may_return{control|=predicate;}
+                            if loop_may_return{control|=predicate|loop_control;}
                             break;
                         }
                         head=next;loop_control=next_control;
@@ -1117,15 +1174,22 @@ impl<'a> SummaryAnalysis<'a>{
                     if !converged{
                         self.limits.insert("loop_fixed_point");return Err("loop_fixed_point");
                     }
-                    *env=head;
                     returns|=loop_returns;may_return|=loop_may_return;
-                    // Zero iterations always remain a candidate normal exit.
+                    if let Some(exit)=exits{
+                        // Project away body locals. Break/continue states
+                        // have already included conservative selection bits.
+                        let mut joined=env.keys().map(|name|(name.clone(),0)).collect();
+                        exit.join_bindings(&mut joined,false);
+                        *env=joined;
+                    }else{
+                        return Ok(SummaryBlock{returns,falls_through:false,may_return,control,breaks,continues});
+                    }
                     // No termination, trip-count or constant-condition proof.
                 }
                 _=>return Err("unsupported_statement"),
             }
         }
-        Ok(SummaryBlock{returns,falls_through:true,may_return,control})
+        Ok(SummaryBlock{returns,falls_through:true,may_return,control,breaks,continues})
     }
     fn expression(&mut self,p:ProcRef<'a>,e:&Expression,env:&BTreeMap<String,u32>,depth:usize,nesting:usize,calls:&mut BTreeSet<Key>)->Result<u32,&'static str>{
         if nesting>=64||self.work>=MAX_SUMMARY_EXPR{
@@ -1208,7 +1272,7 @@ fn procedure_summary(ctx:&dm::Context,tree:&ObjectTree,p:ProcRef,offset:usize,li
         "terminationProven":false,"limitsReached":analysis.limits,
         "maxProcedures":MAX_SUMMARY_PROCS,"maxCallDepth":MAX_SUMMARY_DEPTH,"maxStatementsPerProcedure":MAX_SUMMARY_STMTS,
         "maxLocalSlots":MAX_SUMMARY_LOCALS,"maxExpressions":MAX_SUMMARY_EXPR,"maxBlockDepth":MAX_SUMMARY_BLOCK_DEPTH,"maxLoopIterations":MAX_SUMMARY_LOOP_ITERATIONS,"maxRecursionRounds":MAX_SUMMARY_RECURSION_ROUNDS,
-        "coverage":"Transitive syntactic may-dependencies on explicit parameters through locals, if/else joins, bounded while-loop fixed points, early returns, scalar expressions and exactly resolved global calls with full positional arity. Includes predicate dependencies conservatively. Recursive exact-global-call SCCs use bounded synchronous monotone summary rounds. Masks describe possible normal returns only; an empty mask does not establish that a normal return exists. Rejects other loop forms, break/continue/goto, switch, exceptions, virtual/dynamic dispatch, defaults/omitted arguments, named arguments, implicit return and nonlocal writes/reads. Loop termination and exact iteration counts are not proven. Operator/runtime side effects and exceptions are not modeled. Per-query memo only; no purity or runtime guarantee."}))
+        "coverage":"Transitive syntactic may-dependencies on explicit parameters through locals, if/else joins, bounded while/do-while fixed points with unlabeled break/continue, early returns, scalar expressions and exactly resolved global calls with full positional arity. Includes predicate dependencies conservatively. Recursive exact-global-call SCCs use bounded synchronous monotone summary rounds. Masks describe possible normal returns only; an empty mask does not establish that a normal return exists. Rejects other loop forms, labeled jumps/goto, switch, exceptions, virtual/dynamic dispatch, defaults/omitted arguments, named arguments, implicit return and nonlocal writes/reads. Loop termination and exact iteration counts are not proven. Operator/runtime side effects and exceptions are not modeled. Per-query memo only; no purity or runtime guarantee."}))
 }
 fn find<'a>(tree:&'a ObjectTree,key:&Key)->Option<ProcRef<'a>>{
     tree.find(&key.owner)?.iter_self_procs().find(|p|p.name()==key.name && p.index()==key.index)
