@@ -449,3 +449,7 @@ IMPLEMENTED (pending CI): retain parsed native export fields in SnapshotExport r
 ## Bounded native UTF-8 framing
 
 IMPLEMENTED (pending CI): shared NativeJsonFrames for semantic and resource workers, direct UTF-8 serialization/parsing over process streams, buffered split/multiple-frame reads, 32 MiB request/response transport bound and byte-based IPC metrics. Reject incomplete, malformed or oversized frames; preserve returned JSON ownership and cancellation. Standalone .NET regression executable runs on both CI platforms in addition to the six MCP suites. No legacy character-count contract. At observation bdac540 Linux and BlueMoon passed, Windows pending; newer workflows not yet verified. No local .NET SDK or Rust compiler in this execution environment; actual throughput/memory gains unmeasured.
+
+## Pinned semantic fingerprint observations
+
+IMPLEMENTED (pending CI): cache one closed-input native environment projection for explicitly pinned fingerprint pagination (30-second non-sliding lifetime). Check workspace revision, DME, analyzer path and content hash, whole source fingerprint and inventory exclusions; repeat both content scans. Hits bypass native parsing and leave the resident graph untouched. Unpinned observations, reference capture, validation and restore remain fresh. Added cross-process miss, pinned hit, resident graph preservation and same-size preserved-timestamp source change regression checks. Reference v4 revision bdac540 passed Windows/Linux/BlueMoon; native UTF-8 revision ed6602a still running. No measured latency gain yet.
