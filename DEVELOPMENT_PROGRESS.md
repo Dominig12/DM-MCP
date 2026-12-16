@@ -235,3 +235,7 @@ The persistent dev branch contains three implementation commits (69d54b6, d9e9c5
 ## CI repair and type move inventory accounting
 
 229a43e Linux integration (49756946636 / 153282010132) passed native compilation and reached the late navigation test, but failed at line 915: the typed-field regression reused the original field-reference result variable for a definition response. The actual edited reference result contained one expected read. Renamed the declaration result and strengthened the retained field identity assertion. The text plan now rejects inconsistent page totals, premature termination and missing/duplicate range rows, and exposes observed-row inspection/verification counts separately from full migration completeness. Regression checks partial and multi-page inventories. No write permission or semantic equivalence claim. Pending CI.
+
+## Type Move: local declarations and explicit return types
+
+IMPLEMENTED (pending CI): narrow physical range grammar for standalone typed local declarations and bare procedure headers with explicit absolute return type suffix. Rechecks native local/procedure declaration role, same file/line, declared type, and name (plus procedure owner for return types); returns declaration identity as evidence. Uses existing bounded staging and isolated shape trial. Regression expects local and return ranges to stage in the same-parent migration fixture, with adjusted multi-page counts. No loop/catch/multiline/complex syntax support or authorization. 3ed5cc2 CI was in progress at observation.

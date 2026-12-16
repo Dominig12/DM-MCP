@@ -106,6 +106,53 @@ internal static class TypeMoveSourceRanges
         }
         return result;
     }
+    // A standalone local has the same physical var/type/name spelling
+    // as a field but must independently resolve as a lexical declaration.
+    private static TypedRange? LocateLocal(string line,string oldPath,string newPath,JsonElement row)
+    {
+        if(line.Length>MaxLine||!line.All(char.IsAscii)||line.IndexOfAny(['"','\'','\\','#','{','}'])>=0||
+            line.Contains("//")||line.Contains("/*")||line.Contains("*/")||line.Contains(';'))
+            return null;
+        var name=row.GetProperty("name").GetString();
+        if(string.IsNullOrEmpty(name)||!name.All(Identifier))return null;
+        int start=line.Length-line.TrimStart().Length;
+        var declaration="var"+oldPath+"/"+name;
+        if(!line.AsSpan(start).StartsWith(declaration,StringComparison.Ordinal))return null;
+        int end=start+declaration.Length;
+        var tail=line.AsSpan(end);
+        if(!tail.IsEmpty&&tail[0]!=' '&&tail[0]!='\t'&&tail[0]!='=')return null;
+        var suffix=tail.TrimStart();
+        if(!suffix.IsEmpty&&(suffix[0]!='='||suffix.Length==1||suffix[1]=='='))return null;
+        // A comma can introduce a second declaration; keep this subset
+        // narrow rather than guessing the AST statement boundary.
+        if(suffix.Contains(','))return null;
+        int pathStart=start+3;
+        return new(new(pathStart+1,pathStart+oldPath.Length+1),pathStart+oldPath.Length+2,oldPath,newPath);
+    }
+    private static TypedRange? LocateReturn(string line,string oldPath,string newPath,JsonElement row)
+    {
+        if(line.Length>MaxLine||!line.All(char.IsAscii)||line.IndexOfAny(['"','\'','\\','#','{','}'])>=0||
+            line.Contains("//")||line.Contains("/*")||line.Contains("*/"))
+            return null;
+        int start=line.Length-line.TrimStart().Length;
+        int open=line.IndexOf('(',start),close=line.LastIndexOf(')');
+        if(open<=start||close<=open||line.IndexOf('(',open+1)>=0||line.IndexOf(')',open+1)!=close)return null;
+        var header=line[start..open].TrimEnd();
+        var name=row.GetProperty("name").GetString()!;
+        if(header!=name&&header!="proc/"+name&&header!="verb/"+name&&
+            header!="/proc/"+name&&header!="/verb/"+name)return null;
+        var parameters=line[(open+1)..close].Trim();
+        if(parameters.Length!=0&&parameters.Split(',').Any(slot=>
+            slot.Trim().Split('/').Any(part=>part.Length==0||!part.All(Identifier))))return null;
+        int a=close+1;
+        if(a>=line.Length||!char.IsWhiteSpace(line[a]))return null;
+        while(a<line.Length&&char.IsWhiteSpace(line[a]))a++;
+        if(!line.AsSpan(a).StartsWith("as",StringComparison.Ordinal)||a+2>=line.Length||!char.IsWhiteSpace(line[a+2]))return null;
+        a+=2;
+        while(a<line.Length&&char.IsWhiteSpace(line[a]))a++;
+        if(line[a..].TrimEnd()!=oldPath)return null;
+        return new(new(a+1,a+oldPath.Length+1),start+header.LastIndexOf('/')+2,oldPath,newPath);
+    }
     private static SourceRange? LocateParent(string line,string oldPath)
     {
         if(line.Length>MaxLine||!line.All(char.IsAscii)||line.IndexOfAny(['"','\'','\\','#','{','}'])>=0||
@@ -136,9 +183,11 @@ internal static class TypeMoveSourceRanges
             object Reject(string reason){reviewOnly++;return new {status="review_only",reason};}
             var kind=row.GetProperty("kind").GetString();
             bool parentAssignment=typedDeclarations&&kind=="explicit_parent_type";
-            bool memberDeclaration=typedDeclarations&&!parentAssignment;
-            if(typedDeclarations?kind is not ("field_type" or "parameter_type" or "explicit_parent_type"):
-                declarations?kind!="moved_type":kind is not ("type_expression" or "constructor_type"))
+            bool returnDeclaration=typedDeclarations&&kind=="procedure_return_type";
+            bool memberDeclaration=typedDeclarations&&!parentAssignment&&!returnDeclaration;
+            bool localDeclaration=!typedDeclarations&&!declarations&&kind=="local_type";
+            if(typedDeclarations?kind is not ("field_type" or "parameter_type" or "explicit_parent_type" or "procedure_return_type"):
+                declarations?kind!="moved_type":kind is not ("type_expression" or "constructor_type" or "local_type"))
                 return Reject("unsupported_source_role");
             if(probes>=MaxProbes)return Reject("probe_budget_exceeded");
             probes++;
@@ -155,8 +204,10 @@ internal static class TypeMoveSourceRanges
                 var column=point.GetProperty("column").GetInt32();
                 if(line<1||line>source.lines.Length)return Reject("invalid_point");
                 var text=source.lines[line-1];
-                var typed=memberDeclaration?LocateTyped(text,oldPath,newPath,row):null;
-                var range=parentAssignment?LocateParent(text,oldPath):memberDeclaration?typed?.range:Locate(text,oldPath,column,declarations);
+                var typed=memberDeclaration?LocateTyped(text,oldPath,newPath,row):
+                    localDeclaration?LocateLocal(text,oldPath,newPath,row):returnDeclaration?LocateReturn(text,oldPath,newPath,row):null;
+                var range=parentAssignment?LocateParent(text,oldPath):
+                    memberDeclaration||localDeclaration||returnDeclaration?typed?.range:Locate(text,oldPath,column,declarations);
                 if(range is null)
                 {
                     reviewOnly++;
@@ -167,12 +218,12 @@ internal static class TypeMoveSourceRanges
                 }
                 var identity=JsonSerializer.Serialize(new object[]{1,"type",oldPath});
                 var declarationId=memberDeclaration?row.GetProperty("declarationSymbolId").GetString():null;
-                if((memberDeclaration&&declarationId is null)||(typedDeclarations&&!row.GetProperty("targetResolved").GetBoolean()))
+                if((memberDeclaration&&declarationId is null)||((typedDeclarations||localDeclaration)&&!row.GetProperty("targetResolved").GetBoolean()))
                     return Reject("unresolved_declaration_or_type");
-                var expectedIdentity=memberDeclaration?declarationId:identity;
-                var expectedKind=memberDeclaration?(kind=="field_type"?"var":"parameter"):"type";
+                var expectedIdentity=memberDeclaration?declarationId:localDeclaration||returnDeclaration?null:identity;
+                var expectedKind=memberDeclaration?(kind=="field_type"?"var":"parameter"):localDeclaration?"local":returnDeclaration?"proc":"type";
                 var expectedRole=memberDeclaration?(kind=="field_type"?"field_declaration":"parameter_declaration"):
-                    declarations?"type_declaration":"absolute_type";
+                    localDeclaration?"local_declaration":returnDeclaration?"procedure_declaration":declarations?"type_declaration":"absolute_type";
                 int lastSegment=typed?.nameColumn??range.startColumn+oldPath.LastIndexOf('/')+1;
                 // Resolve the complete path on the final identifier, not
                 // merely a common ancestor prefix.
@@ -187,18 +238,35 @@ internal static class TypeMoveSourceRanges
                         annotationDiagnostics=answer.RootElement.TryGetProperty("annotationDiagnostics",out var diagnostics)?diagnostics.GetInt32():(int?)null};
                 }
                 var symbol=items[0];
-                if(symbol.GetProperty("symbolId").GetString()!=expectedIdentity||
+                bool SameDeclarationLine()
+                {
+                    if(!symbol.TryGetProperty("location",out var location)||location.ValueKind!=JsonValueKind.Object)return false;
+                    return location.GetProperty("file").GetString()==point.GetProperty("file").GetString()&&
+                        location.GetProperty("line").GetInt32()==line;
+                }
+                bool DeclaredPath(string property)=>symbol.TryGetProperty(property,out var type)&&type.ValueKind==JsonValueKind.Array&&
+                    "/"+string.Join("/",type.EnumerateArray().Select(p=>p.GetString()))==oldPath;
+                if((expectedIdentity is not null&&symbol.GetProperty("symbolId").GetString()!=expectedIdentity)||
                     symbol.GetProperty("kind").GetString()!=expectedKind||
                     symbol.GetProperty("resolution").GetString()!=expectedRole||
                     (typedDeclarations&&kind=="field_type"&&symbol.GetProperty("owner").GetString()!=row.GetProperty("owner").GetString())||
-                    (typedDeclarations&&kind=="parameter_type"&&(!symbol.TryGetProperty("declaredType",out var declaredType)||
-                        "/"+string.Join("/",declaredType.EnumerateArray().Select(p=>p.GetString()))!=oldPath)))
+                    (typedDeclarations&&kind=="parameter_type"&&!DeclaredPath("declaredType"))||
+                    (localDeclaration&&(!SameDeclarationLine()||!DeclaredPath("declaredType")||
+                        symbol.GetProperty("name").GetString()!=row.GetProperty("name").GetString()))||
+                    (returnDeclaration&&(!SameDeclarationLine()||!DeclaredPath("declaredReturnType")||
+                        symbol.GetProperty("name").GetString()!=row.GetProperty("name").GetString()||
+                        symbol.GetProperty("owner").GetString()!=row.GetProperty("owner").GetString())))
                 {
                     reviewOnly++;
                     return new {status="review_only",reason="symbol_identity_or_role_mismatch",
                         expectedSymbolId=expectedIdentity,actualSymbolId=symbol.GetProperty("symbolId").GetString(),
                         expectedResolution=expectedRole,
                         actualResolution=symbol.GetProperty("resolution").GetString()};
+                }
+                if(localDeclaration||returnDeclaration)
+                {
+                    declarationId=symbol.GetProperty("symbolId").GetString();
+                    if(string.IsNullOrEmpty(declarationId))return Reject("unresolved_declaration_identity");
                 }
                 checkedFiles[source.file]=source.sha256;
                 verified++;
@@ -223,8 +291,8 @@ internal static class TypeMoveSourceRanges
         output["sourceRanges"]=JsonSerializer.SerializeToElement(new {items=results,verified,reviewOnly,probes,
             complete=false,writesPerformed=false,safeToApply=false,
             coverage=typedDeclarations?
-                "Bounded simple same-line field and bare parameter type ranges confirmed against native declaration identity/role, and explicit literal parent_type assignments confirmed against native type identity/role. Return types, implicit parent changes, complex syntax, macro origin and multiline declarations remain review-only. Current page only; no write authorization.":
-                "Bounded same-line ASCII absolute-path candidates with native type identity, declaration/expression role and original file SHA-256. No macro origin, multiline context, typed declaration boundaries, all reopenings or inheritance rewrite proof. Current page only; no automatic edits."});
+                "Bounded simple same-line field and bare parameter type ranges confirmed against native declaration identity/role, and explicit literal parent_type assignments confirmed against native type identity/role. Simple explicit return type suffixes are confirmed against native procedure declaration identity and declared return type. Implicit parent changes, complex syntax, macro origin and multiline declarations remain review-only. Current page only; no write authorization.":
+                "Bounded same-line ASCII absolute-path candidates with native type identity, declaration/expression role and original file SHA-256. Simple standalone typed locals are confirmed against native local declaration role, name, same source line and declared type. Loop/catch locals, macro origin, multiline context, all reopenings and inheritance rewrite proof remain outside coverage. Current page only; no automatic edits."});
         return JsonSerializer.Serialize(output);
     }
 }

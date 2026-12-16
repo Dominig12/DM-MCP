@@ -147,7 +147,7 @@ internal static class TypeMoveTextPlan
                 allObservedRowsVerified=inventories.All(i=>i.allObservedRowsVerified),
                 mapsInspected=false,preprocessorOriginsVerified=false,allDeclarationReopeningsVerified=false,
                 complete=false,writesPerformed=false,safeToApply=false,
-                coverage="Up to four pages of sixteen rows per declaration, procedure expression, typed declaration and folded initializer inventory. Stages verified physical DM ranges, including simple typed fields, bare parameters and literal parent_type references. Reports unvisited pages and oversized or omitted evidence. No implicit parent-preserving insertion, map edits, macro origin proof, complete declaration coverage or semantic validation. No plan ID or apply endpoint."});
+                coverage="Up to four pages of sixteen rows per declaration, procedure expression, typed declaration and folded initializer inventory. Stages verified physical DM ranges, including simple typed fields, bare parameters, standalone typed locals, explicit return type suffixes and literal parent_type references. Reports unvisited pages and oversized or omitted evidence. No implicit parent-preserving insertion, map edits, macro origin proof, complete declaration coverage or semantic validation. No plan ID or apply endpoint."});
         }
         catch(OperationCanceledException) when(token.IsCancellationRequested){throw;}
         catch(OperationCanceledException){return Reject("review_only","text_plan_timeout");}

@@ -30,7 +30,8 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         fixture.write("/datum/type_move_isolated_consumer\n")
         for i in range(18):
             fixture.write(f"    var/datum/type_move_isolated/isolated_link_{i}\n")
-        fixture.write("    proc/consume_isolated(datum/type_move_isolated/input)\n        return input\n")
+        fixture.write("    proc/consume_isolated(datum/type_move_isolated/input)\n        var/datum/type_move_isolated/isolated_local = input\n        return isolated_local\n")
+        fixture.write("/proc/return_isolated_move() as /datum/type_move_isolated\n    return null\n")
         fixture.write("/datum/type_move_binding_base\n    var/inherited_move_value = 1\n    proc/inherited_move_proc()\n        return inherited_move_value\n/datum/type_move_binding_base/leaf\n    inherited_move_value = 2\n/datum/type_move_binding_destination\n    var/inherited_move_value = 3\n    proc/inherited_move_proc()\n        return inherited_move_value\n")
         fixture.write("/datum/access_probe\n    var/access_value = 0\n    proc/test_access()\n        access_value = 1\n        access_value += 2\n        ++access_value\n        if(access_value > 0)\n            src.access_value = access_value + 1\n        return access_value * 2\n")
     # Dedicated fixtures for semantically consistent write/recovery paths.
@@ -518,7 +519,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
             candidate=item["range"]
             row=ranged_expr["references"]["items"][item["pageIndex"]]
             if row["kind"]=="local_type":
-                assert candidate["status"]=="review_only",candidate
+                assert candidate["status"]=="verified_source_candidate" and candidate["declarationSymbolId"],candidate
             if candidate["status"]=="verified_source_candidate":
                 assert candidate["expectedText"]==row["referencedPath"] and candidate["newText"]==row["projectedPath"],candidate
         import hashlib
@@ -554,11 +555,15 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         isolated_report=isolated_move["semantic"]
         assert isolated_report["status"]=="observed_type_shape_consistent",isolated_report
         isolated_dependencies=next(i for i in isolated_move["inventories"] if i["kind"]=="type_move_dependencies")
-        assert isolated_dependencies["totalObserved"]==19 and isolated_dependencies["verified"]==19,isolated_dependencies
+        assert isolated_dependencies["totalObserved"]==20 and isolated_dependencies["verified"]==20,isolated_dependencies
         assert isolated_dependencies["pagesInspected"]==2 and isolated_dependencies["nextOffset"] is None,isolated_dependencies
         assert isolated_dependencies["unvisitedObserved"]==0 and isolated_dependencies["allObservedRowsInspected"],isolated_dependencies
         assert isolated_dependencies["allObservedRowsVerified"],isolated_dependencies
-        assert len(isolated_move["edits"])==20,isolated_move
+        assert len(isolated_move["edits"])==22,isolated_move
+        local_edit=next(e for e in isolated_move["edits"] if "isolated_local" in (root/e["file"]).read_text(encoding="utf-8").splitlines()[e["line"]-1])
+        return_edit=next(e for e in isolated_move["edits"] if "return_isolated_move" in (root/e["file"]).read_text(encoding="utf-8").splitlines()[e["line"]-1])
+        assert local_edit["expectedText"]==return_edit["expectedText"]=="/datum/type_move_isolated",isolated_move
+        assert local_edit["newText"]==return_edit["newText"]=="/datum/type_move_isolated_new",isolated_move
         assert isolated_report["inputsCovered"] and isolated_report["movedBaselineTypes"]==1,isolated_report
         assert isolated_report["parentMismatches"]==0 and isolated_report["memberInventoryMismatches"]==0,isolated_report
         assert isolated_report["fieldTypeMismatches"]==0 and isolated_report["procedureSignatureMismatches"]==0 and isolated_report["procedureParentTargetMismatches"]==0,isolated_report

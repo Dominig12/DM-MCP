@@ -550,7 +550,13 @@ fn resolve_point(f:&FileAnnotations,tree:&ObjectTree,location:dm::Location,hover
                                         &&header.start<=p.get().location&&p.get().location<=header.end);
                                     if let Some(p)=defs.next(){
                                         if defs.next().is_none(){
-                                            target=Some(proc_value(ctx,p,"procedure_declaration"));
+                                            let mut candidate=proc_value(ctx,p,"procedure_declaration");
+                                            if let Some(d)=p.get_declaration(){
+                                                if let dm::ast::ProcReturnType::TypePath(path)=&d.return_type{
+                                                    candidate["declaredReturnType"]=json!(path.iter().map(|n|n.to_string()).collect::<Vec<_>>());
+                                                }
+                                            }
+                                            target=Some(candidate);
                                         }
                                     }
                                 }
