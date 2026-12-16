@@ -40,6 +40,34 @@ dependencies = [
     }
     [IO.File]::WriteAllText($crateManifest, $manifestText.Replace($manifestAnchor, $manifestAnchor + "`n" + 'sha2 = "=0.10.9"'))
     [IO.File]::WriteAllText($lockfile, $lockText.Replace($lockAnchor, $lockAnchor.Substring(0,$lockAnchor.Length-1) + ' "sha2",' + "`n]"))
+    # Both native examples use SHA-256; each package needs its own
+    # direct dependency and matching locked package dependency list.
+    $resourceManifest = Join-Path $checkout 'crates/dmm-tools-cli/Cargo.toml'
+    $resourceText = [IO.File]::ReadAllText($resourceManifest).Replace("`r`n", "`n")
+    $lockText = [IO.File]::ReadAllText($lockfile).Replace("`r`n", "`n")
+    $resourceAnchor = 'serde_json = "1.0.132"'
+    $resourceLockAnchor = @'
+name = "dmm-tools-cli"
+version = "1.12.0"
+dependencies = [
+ "chrono",
+ "clap",
+ "dmm-tools",
+ "dreammaker",
+ "foldhash",
+ "git2",
+ "rayon",
+ "serde",
+ "serde_derive",
+ "serde_json",
+]
+'@
+    $resourceLockAnchor = $resourceLockAnchor.Replace("`r`n", "`n").TrimEnd()
+    if (-not $resourceText.Contains($resourceAnchor) -or -not $lockText.Contains($resourceLockAnchor)) {
+        throw 'Resource SHA-256 dependency anchors changed'
+    }
+    [IO.File]::WriteAllText($resourceManifest, $resourceText.Replace($resourceAnchor, $resourceAnchor + "`n" + 'sha2 = "=0.10.9"'))
+    [IO.File]::WriteAllText($lockfile, $lockText.Replace($resourceLockAnchor, $resourceLockAnchor.Substring(0,$resourceLockAnchor.Length-1) + ' "sha2",' + "`n]"))
     $examples = Join-Path $checkout 'crates/dreamchecker/examples'
     New-Item -ItemType Directory -Force $examples | Out-Null
     Copy-Item (Join-Path $PSScriptRoot '../native/dm_mcp_tree.rs') (Join-Path $examples 'dm_mcp_tree.rs')
