@@ -59,6 +59,32 @@ internal static class TypeMoveSourceRanges
         return owner=="/"?header=="/proc/"+name||header=="/verb/"+name:
             header==owner+"/proc/"+name||header==owner+"/verb/"+name;
     }
+    // Only independent scalar defaults in this tier: no paths, calls,
+    // identifiers other than null, operators, strings or macro tokens.
+    // These expressions are preserved byte-for-byte, never migrated.
+    private static bool ScalarDefault(string text)
+    {
+        if(text=="null")return true;
+        if(text.StartsWith('-')||text.StartsWith('+'))text=text[1..];
+        if(text.Length==0)return false;
+        int dots=0,digits=0;
+        foreach(char c in text)
+        {
+            if(char.IsAsciiDigit(c))digits++;
+            else if(c=='.'&&++dots==1)continue;
+            else return false;
+        }
+        return digits>0;
+    }
+    private static string? ParameterDeclaration(string slot)
+    {
+        var equals=slot.IndexOf('=');
+        var declaration=(equals<0?slot:slot[..equals]).TrimEnd();
+        if(declaration.Length==0||declaration.Split('/').Any(s=>s.Length==0||
+            !(char.IsAsciiLetter(s[0])||s[0]=='_')||!s.All(Identifier)))return null;
+        if(equals>=0&&!ScalarDefault(slot[(equals+1)..].Trim()))return null;
+        return declaration;
+    }
     private static TypedRange? LocateTyped(string line,string oldPath,string newPath,JsonElement row)
     {
         if(line.Length>MaxLine||!line.All(char.IsAscii)||line.IndexOfAny(['"','\'','\\','#','{','}'])>=0||
@@ -107,8 +133,8 @@ internal static class TypeMoveSourceRanges
             while(a<b&&char.IsWhiteSpace(line[a]))a++;
             while(b>a&&char.IsWhiteSpace(line[b-1]))b--;
             if(a==b)return null;
-            var text=line[a..b];
-            if(text.Split('/').Any(s=>s.Length==0||!s.All(Identifier)))return null;
+            var text=ParameterDeclaration(line[a..b]);
+            if(text is null)return null;
             if(slot==wanted)
             {
                 var oldText=oldPath[1..];var newText=newPath[1..];
@@ -163,8 +189,7 @@ internal static class TypeMoveSourceRanges
         var header=line[start..open].TrimEnd();
         if(!ProcedureHeader(header,start,row))return null;
         var parameters=line[(open+1)..close].Trim();
-        if(parameters.Length!=0&&parameters.Split(',').Any(slot=>
-            slot.Trim().Split('/').Any(part=>part.Length==0||!part.All(Identifier))))return null;
+        if(parameters.Length!=0&&parameters.Split(',').Any(slot=>ParameterDeclaration(slot.Trim()) is null))return null;
         int a=close+1;
         if(a>=line.Length||!char.IsWhiteSpace(line[a]))return null;
         while(a<line.Length&&char.IsWhiteSpace(line[a]))a++;

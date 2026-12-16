@@ -361,3 +361,7 @@ IMPLEMENTED (pending CI): recognizes explicit absolute proc/verb owner headers i
 ## Type Move: bounded multiline bare signatures
 
 IMPLEMENTED (pending CI): a logical header adapter reuses the strict existing parameter/return grammar and maps each candidate back to original line/column coordinates. Native declaration identity queries use the physical identifier location, not the edited suffix line. Limits 16 lines/2048 characters; rejects nested parentheses, comments/macros, ambiguous candidates and split path tokens. Regression expects three typed dependencies and four physical DM edits on distinct lines, with unchanged isolated type shape.
+
+## Type Move: independent scalar default arguments
+
+IMPLEMENTED (pending CI): strict parameter slot grammar accepts null and signed decimal numeric defaults without editing their bytes, allowing typed parameter/return migrations in single- and multiline signatures. Rejects path-valued defaults, calls, arbitrary identifiers and operators. Regression expects four verified type dependencies and five total physical edits, with consistent isolated type shape. Build #127 for previous package is in progress.

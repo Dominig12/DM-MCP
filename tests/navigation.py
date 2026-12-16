@@ -47,6 +47,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         fixture.write("/datum/type_move_reopen_probe\n    var/reopen_first = 1\n")
         fixture.write("/datum/type_move_absolute_members\n    var/absolute_member_marker = 1\n")
         fixture.write("/datum/type_move_multiline\n    var/multiline_marker = 1\n/datum/type_move_multiline_consumer\n    proc/echo_multiline(\n        datum/type_move_multiline/input,\n        datum/type_move_multiline/second\n    ) as /datum/type_move_multiline\n        return input\n")
+        fixture.write("/datum/type_move_defaults\n    var/default_marker = 1\n/datum/type_move_defaults_consumer\n    proc/echo_defaults(datum/type_move_defaults/input = null, count = -2.5) as /datum/type_move_defaults\n        return input\n    proc/echo_defaults_multi(\n        datum/type_move_defaults/input = null,\n        count = 3\n    ) as /datum/type_move_defaults\n        return input\n")
         fixture.write("/datum/type_move_explicit_same\n    parent_type = /datum\n    var/move_explicit_marker = 1\n")
     # Deliberately test both physical newline encodings on each OS, not
     # only Python's platform default. Preserve all other fixture bytes.
@@ -626,6 +627,12 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         for e in multiline_edits:
             physical=(root/e["file"]).read_text(encoding="utf-8").splitlines()[e["line"]-1]
             assert physical[e["startColumn"]-1:e["endColumnExclusive"]-1]==e["expectedText"],e
+        defaults_trial=call("dm_prepare_type_move_text_plan",path="/datum/type_move_defaults",destinationPath="/datum/type_move_defaults_new",expectedRevision=move["revision"],semanticCheck=True)
+        defaults_dependencies=next(i for i in defaults_trial["inventories"] if i["kind"]=="type_move_dependencies")
+        assert defaults_dependencies["totalObserved"]==4 and defaults_dependencies["allObservedRowsVerified"],defaults_trial
+        assert defaults_trial["semantic"]["status"]=="observed_type_shape_consistent",defaults_trial
+        assert len(defaults_trial["edits"])==5,defaults_trial
+        assert all("=" not in e["expectedText"] and "=" not in e["newText"] for e in defaults_trial["edits"]),defaults_trial
         reopened_trial=call("dm_prepare_type_move_text_plan",path="/datum/type_move_reopen_probe",destinationPath="/datum/type_move_reopen_new",expectedRevision=move["revision"],semanticCheck=True)
         assert reopened_trial["semantic"]["status"]=="observed_type_shape_consistent",reopened_trial
         assert not reopened_trial["writesPerformed"] and not reopened_trial["semantic"]["workspaceWritesPerformed"],reopened_trial
