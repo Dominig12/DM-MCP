@@ -522,7 +522,8 @@ impl<'a> Visitor<'a> {
         self.type_paths.as_mut().map_or(true,|(_,c)|c.step())
     }
     fn binding_field(&mut self,name:&str,kind:&str,mode:&str,receiver:Option<TypeRef<'a>>,lexical:bool){
-        if self.binding_probe.is_none(){return;}
+        let Some(probe)=self.binding_probe.as_mut()else{return;};
+        if probe.fields.len()>=8192{probe.remaining=0;return;}
         let owner=|t:TypeRef<'_>|if t.is_root(){"/".to_owned()}else{t.path.clone()};
         let mut value_owner=None;let mut declaration_owner=None;
         let mut current=receiver;
@@ -557,6 +558,9 @@ impl<'a> Visitor<'a> {
     }
     fn add_typed(&mut self,location:dm::Location,name:&str,kind:&'static str,resolution:&'static str,target:Option<ProcRef<'a>>,receiver:Option<TypeRef<'a>>,args:Option<&[Expression]>) {
         if self.resource_literals.is_some()||self.accesses.is_some()||self.flow.is_some()||self.type_paths.is_some(){return;}
+        if let Some(probe)=&mut self.binding_probe{
+            if self.sites.len()>=8192{probe.remaining=0;return;}
+        }
         let site=Site {location,name:name.to_owned(),kind,
             resolution:if target.is_some(){resolution}else{"unresolved"},
             target:target.map(Key::of),receiver_type:receiver.map(|ty|ty.path.clone())};
@@ -571,7 +575,7 @@ impl<'a> Visitor<'a> {
         if self.accesses.is_some()||self.flow.is_some()||self.binding_probe.is_some(){
             if let Expression::AssignOp{op:AssignOp::Assign,lhs,rhs}=e{
                 // Named/associative labels are not proven field references.
-                if self.binding_probe.is_none(){self.expr_mode(lhs,"unknown");}
+                if self.binding_probe.is_none()||named_argument_label(e).is_none(){self.expr_mode(lhs,"unknown");}
                 self.expr(rhs);continue;
             }
         }
@@ -729,7 +733,11 @@ impl<'a> Visitor<'a> {
                             self.args(args);
                             receiver=self.return_type(target);
                         }
-                        Follow::StaticField(name)=>{if let Some(c)=&mut self.accesses{c.record(f.location,true,name.as_str(),if terminal==Some(i){slot_mode}else{"read"});}receiver=None;}
+                        Follow::StaticField(name)=>{
+                            if let Some(c)=&mut self.accesses{c.record(f.location,true,name.as_str(),if terminal==Some(i){slot_mode}else{"read"});}
+                            self.binding_field(name,"static_field","unknown",None,false);
+                            receiver=None;
+                        }
                         Follow::Unary(_)|Follow::ProcReference(_)=>{receiver=None;}
                     }
                 }

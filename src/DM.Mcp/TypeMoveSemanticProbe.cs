@@ -85,6 +85,50 @@ internal static class TypeMoveSemanticProbe
         return new(inputs,types,inventory.GetProperty("parseErrors").GetInt32());
     }
 
+    // Detailed ordinal comparison is kept separate from procedure-group
+    // equality. Missing and extra candidate sites are explicit, not
+    // silently paired by name or by shifted source coordinates.
+    private static void CompareBodySites(string typePath,string before,string after,
+        List<object> callChanges,List<object> fieldChanges,ref int callCount,ref int fieldCount)
+    {
+        if(before==after)return;
+        using var baselineDoc=JsonDocument.Parse(before);
+        using var modifiedDoc=JsonDocument.Parse(after);
+        static Dictionary<(string name,string index),JsonElement> Definitions(JsonElement type)
+        {
+            var definitions=new Dictionary<(string name,string index),JsonElement>();
+            foreach(var procedure in type.EnumerateObject())
+                foreach(var definition in procedure.Value.EnumerateObject())
+                    definitions.Add((procedure.Name,definition.Name),definition.Value);
+            return definitions;
+        }
+        static JsonElement[] Sites(JsonElement definition,string kind)=>
+            definition.ValueKind==JsonValueKind.Object?definition.GetProperty(kind).EnumerateArray().ToArray():[];
+        static void CompareSequence(string path,(string name,string index) definition,
+            JsonElement[] expected,JsonElement[] actual,List<object> rows,ref int count)
+        {
+            for(int ordinal=0;ordinal<Math.Max(expected.Length,actual.Length);ordinal++)
+            {
+                JsonElement? oldSite=ordinal<expected.Length?expected[ordinal]:null;
+                JsonElement? newSite=ordinal<actual.Length?actual[ordinal]:null;
+                if(oldSite?.GetRawText()==newSite?.GetRawText())continue;
+                count++;
+                if(rows.Count<32)rows.Add(new {path,procedure=definition.name,definitionIndex=definition.index,ordinal,
+                    change=oldSite is null?"added":newSite is null?"removed":"changed_candidate",
+                    expected=oldSite?.Clone(),actual=newSite?.Clone()});
+            }
+        }
+        var baseline=Definitions(baselineDoc.RootElement);
+        var modified=Definitions(modifiedDoc.RootElement);
+        foreach(var definition in baseline.Keys.Union(modified.Keys).OrderBy(k=>k.name,StringComparer.Ordinal).ThenBy(k=>k.index,StringComparer.Ordinal))
+        {
+            baseline.TryGetValue(definition,out var left);
+            modified.TryGetValue(definition,out var right);
+            CompareSequence(typePath,definition,Sites(left,"calls"),Sites(right,"calls"),callChanges,ref callCount);
+            CompareSequence(typePath,definition,Sites(left,"fields"),Sites(right,"fields"),fieldChanges,ref fieldCount);
+        }
+    }
+
     internal static async Task<string> Enrich(Workspace workspace,string preview,CancellationToken token)
     {
         using var doc=JsonDocument.Parse(preview);
@@ -210,6 +254,8 @@ internal static class TypeMoveSemanticProbe
                 var effectiveFieldChanges=new List<object>();var effectiveProcedureChanges=new List<object>();
                 int effectiveFieldCount=0,effectiveProcedureCount=0;
                 var bodyBindingChanges=new List<object>();int bodyBindingCount=0;
+                var bodyCallChanges=new List<object>();var bodyFieldChanges=new List<object>();
+                int bodyCallCount=0,bodyFieldCount=0;
                 // Compare exact per-member JSON from the deterministic
                 // native maps; retain bounded names, not the full metadata.
                 static string[] Changed(string before,string after)
@@ -241,6 +287,8 @@ internal static class TypeMoveSemanticProbe
                     Compare(pair.Key,expected.effectiveFields,actual.effectiveFields,effectiveFieldChanges,ref effectiveFieldCount);
                     Compare(pair.Key,expected.effectiveProcedures,actual.effectiveProcedures,effectiveProcedureChanges,ref effectiveProcedureCount);
                     Compare(pair.Key,expected.bodyBindings,actual.bodyBindings,bodyBindingChanges,ref bodyBindingCount);
+                    CompareBodySites(pair.Key,expected.bodyBindings,actual.bodyBindings,
+                        bodyCallChanges,bodyFieldChanges,ref bodyCallCount,ref bodyFieldCount);
                 }
                 var remainingOld=actualTypes.Keys.Where(InSubtree).Order(StringComparer.Ordinal).ToArray();
                 bool consistent=covered&&missing.Length==0&&unexpected.Length==0&&parentCount==0&&memberCount==0&&remainingOld.Length==0&&
@@ -256,6 +304,7 @@ internal static class TypeMoveSemanticProbe
                     effectiveFieldMismatches=effectiveFieldCount,effectiveFieldChanges,
                     effectiveProcedureMismatches=effectiveProcedureCount,effectiveProcedureChanges,
                     bodyBindingMismatches=bodyBindingCount,bodyBindingChanges,
+                    bodyCallMismatches=bodyCallCount,bodyCallChanges,bodyFieldMismatches=bodyFieldCount,bodyFieldChanges,
                     complete=false,safeToApply=false,workspaceWritesPerformed=false,
                     coverage="Bounded isolated whole-object-tree projection of paths, actual parent edges, own member inventories, declared field types/flags, procedure signatures (parameter names/types/flags, default/constraint presence, declared return type, body presence), varargs/visibility and parent procedure targets. Includes effective instance field value/declaration owners and declared types, and statically resolved procedure owners/definition indices (globals separately). Also compares bounded traversal-order static call and field binding candidates by procedure definition, including unresolved candidates and lexical-shadow evidence. Does not prove source-site correspondence, exact local identity, default values, field values, dynamic dispatch, maps, macros or runtime semantics. No write authorization."};
                 }

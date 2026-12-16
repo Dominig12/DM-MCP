@@ -622,6 +622,13 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert binding_report["status"]=="type_shape_mismatch_observed",binding_report
         assert binding_report["effectiveFieldMismatches"]>=1 and binding_report["effectiveProcedureMismatches"]>=1,binding_report
         assert binding_report["bodyBindingMismatches"]>=1,binding_report
+        assert binding_report["bodyCallMismatches"]>=1 and binding_report["bodyFieldMismatches"]>=1,binding_report
+        changed_call=next(row for row in binding_report["bodyCallChanges"] if row["procedure"]=="read_binding")
+        assert changed_call["expected"]["target"]["owner"]=="/datum/type_move_binding_base",changed_call
+        assert changed_call["actual"]["target"]["owner"]=="/datum/type_move_binding_destination",changed_call
+        changed_field=next(row for row in binding_report["bodyFieldChanges"] if row["procedure"]=="read_binding")
+        assert changed_field["expected"]["declarationOwner"]=="/datum/type_move_binding_base",changed_field
+        assert changed_field["actual"]["declarationOwner"]=="/datum/type_move_binding_destination",changed_field
         assert any(row["path"]=="/datum/type_move_binding_destination/leaf" and "read_binding" in row["changedMembers"] for row in binding_report["bodyBindingChanges"]),binding_report
         assert any(row["path"]=="/datum/type_move_binding_destination/leaf" and "inherited_move_value" in row["changedMembers"] for row in binding_report["effectiveFieldChanges"]),binding_report
         assert any(row["path"]=="/datum/type_move_binding_destination/leaf" and "inherited_move_proc" in row["changedMembers"] for row in binding_report["effectiveProcedureChanges"]),binding_report
@@ -638,6 +645,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         preserved=preservation_trial["comparison"]
         assert preserved["parentMismatches"]==0 and preserved["effectiveProcedureMismatches"]==0,preserved
         assert preserved["bodyBindingMismatches"]==0,preserved
+        assert preserved["bodyCallMismatches"]==0 and preserved["bodyFieldMismatches"]==0,preserved
         assert not any("inherited_move_value" in row["changedMembers"] for row in preserved["effectiveFieldChanges"]),preserved
         assert not preservation_trial["safeToApply"] and not preservation_trial["workspaceWritesPerformed"],preservation_trial
         assert not isolated_report["safeToApply"] and not isolated_report["workspaceWritesPerformed"],isolated_report

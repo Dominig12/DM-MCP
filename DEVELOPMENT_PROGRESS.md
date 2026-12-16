@@ -271,3 +271,7 @@ IMPLEMENTED (pending CI): independently verifies the path-only output hash befor
 ## Type Move: static body binding comparison
 
 IMPLEMENTED (pending CI): fixed CS0136 build failure (8dd18ca), then added a bounded optional traversal mode to existing AST visitor for static call/field binding candidates. Native shape includes per-definition ordered candidate sequences, projecting structured receiver/target/owner paths. Host compares changed procedure groups; cross-parent fixture includes an inherited field read and call, expecting mismatch before parent preservation and equality after the isolated insertion. Unresolved and lexical candidates are explicit; no exact local identity or runtime guarantee. No write permission.
+
+## Type Move: detailed body-binding mismatch evidence
+
+IMPLEMENTED (pending CI): separates call/field ordinal mismatches, retaining bounded expected/actual candidate rows and explicit added/removed entries. Tightens event caps at collection time and retains unresolved static-field candidates. Regression checks exact old/new inherited call target and field declaration owners, and zero differences after parent preservation. No runtime or exact physical-site equivalence claim.
