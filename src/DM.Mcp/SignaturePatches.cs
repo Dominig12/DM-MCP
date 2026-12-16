@@ -55,10 +55,15 @@ internal sealed class SignaturePatches(Workspace workspace)
                 return Reject("multi_file_recovery_required");
             var fingerprint=semantic.GetProperty("inputFingerprint").GetString();
             if(string.IsNullOrWhiteSpace(fingerprint))return Reject("semantic_fingerprint_missing");
+            var sourceOriginEvidence=await RefactoringSourceOrigin.Check(workspace,edits.Select(e=>
+                new RefactoringSourceOrigin.Range(e.file,e.sha256,e.line,e.startColumn,e.endColumnExclusive,e.expectedText)).ToArray(),revision,ct);
+            if(sourceOriginEvidence.failure is not null)
+                return JsonSerializer.Serialize(new {status="review_only",detail=sourceOriginEvidence.failure,
+                    sourceOriginEvidence,preview=root,writesPerformed=false,safeToApply=false});
             latest=new(Guid.NewGuid().ToString("N"),Guid.NewGuid().ToString("N"),revision,
                 root.GetProperty("procedure").GetProperty("symbolId").GetString()!,fingerprint,edits,files);
             return JsonSerializer.Serialize(new {status="review_required",plan=new {latest.id,latest.semanticValidationId,
-                latest.revision,latest.symbolId,latest.edits,latest.files},semantic,writesPerformed=false,safeToApply=false,
+                latest.revision,latest.symbolId,latest.edits,latest.files},semantic,sourceOriginEvidence,writesPerformed=false,safeToApply=false,
                 coverage="Latest session-local signature plan, all edits required together. Bounded observed semantic correspondence only; no runtime equivalence proof. Explicit write permission, acknowledgement and exact reviewed hashes are required."});
         }
         finally{Control.Release();}
