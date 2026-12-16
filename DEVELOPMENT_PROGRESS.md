@@ -263,3 +263,7 @@ IMPLEMENTED (pending CI): bounded deterministic priority hints from moved Object
 ## Type Move: isolated parent preservation insertion trial
 
 IMPLEMENTED (pending CI): preserves original path-only shape comparison; eligible unique absolute top-level header proposals are separately tried in the isolated copy after verifying manifest hash and corresponding staged edit. Bounded descending-line insertions preserve indentation and physical newline, then reparse and compare actual parent edges and effective member ownership. No normalization of parent_type control-field inventory changes, no workspace writes. Regression asserts original cross-parent mismatch and restored parent/procedure/field binding evidence in inheritanceTrial. Previous 41a5372 CI fully passed.
+
+## Type Move: parent trial output fingerprints
+
+IMPLEMENTED (pending CI): independently verifies the path-only output hash before parent insertion; returns per-file path-only and modified trial hashes, byte lengths and insertion counts. Regression verifies the workspace source remains unchanged. Keeps the path-only observation distinct from the second trial comparison.

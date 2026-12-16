@@ -626,6 +626,12 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         preservation_trial=binding_report["inheritanceTrial"]
         assert preservation_trial["status"]=="compared" and len(preservation_trial["proposedInsertions"])==1,preservation_trial
         assert preservation_trial["proposedInsertions"][0]["assignment"]=="parent_type = /datum/type_move_binding_base",preservation_trial
+        trial_file=preservation_trial["files"][0]
+        staged_file=next(f for f in binding_move["files"] if f["file"]==trial_file["file"])
+        assert trial_file["pathOnlySha256"]==staged_file["afterSha256"],preservation_trial
+        assert trial_file["afterSha256"]!=trial_file["pathOnlySha256"] and trial_file["afterBytes"]>trial_file["beforeBytes"],preservation_trial
+        assert trial_file["insertions"]==1,preservation_trial
+        assert hashlib.sha256((root/trial_file["file"]).read_bytes()).hexdigest()==staged_file["beforeSha256"],preservation_trial
         preserved=preservation_trial["comparison"]
         assert preserved["parentMismatches"]==0 and preserved["effectiveProcedureMismatches"]==0,preserved
         assert not any("inherited_move_value" in row["changedMembers"] for row in preserved["effectiveFieldChanges"]),preserved

@@ -132,11 +132,12 @@ internal static class TypeMoveSemanticProbe
                         throw new InvalidOperationException("Staged output hash mismatch.");
                     await File.WriteAllBytesAsync(path,result,ct);
                 }
-                var modified=await Observe(workspace,executable,copy,dme,ct);
+                var pathOnly=await Observe(workspace,executable,copy,dme,ct);
                 // Keep the ordinary path-only trial as evidence. Run a
                 // second trial only for independently anchored proposals.
                 var insertions=new List<ParentInsertion>();
                 var skippedParents=new List<object>();
+                var preservationFiles=new List<object>();
                 Observation? preserved=null;
                 string? preservationError=null;
                 if(root.TryGetProperty("inheritanceReview",out var proposals))
@@ -170,11 +171,18 @@ internal static class TypeMoveSemanticProbe
                         {
                             var file=Path.Combine(copy,group.Key);
                             var bytes=await File.ReadAllBytesAsync(file,ct);
+                            var pathOnlyHash=Hash(bytes);
+                            var expected=root.GetProperty("files").EnumerateArray().Single(e=>Paths.Equals(e.GetProperty("file").GetString(),group.Key));
+                            if(pathOnlyHash!=expected.GetProperty("afterSha256").GetString())
+                                throw new InvalidOperationException("Parent trial path-only source hash mismatch.");
+                            int beforeBytes=bytes.Length;
                             if(group.Select(e=>e.line).Distinct().Count()!=group.Count())
                                 throw new InvalidOperationException("Duplicate parent trial anchor.");
                             foreach(var insertion in group.OrderByDescending(e=>e.line))
                                 bytes=InsertParent(bytes,insertion);
                             await File.WriteAllBytesAsync(file,bytes,ct);
+                            preservationFiles.Add(new {file=group.Key,pathOnlySha256=pathOnlyHash,
+                                afterSha256=Hash(bytes),beforeBytes,afterBytes=bytes.Length,insertions=group.Count()});
                         }
                         preserved=await Observe(workspace,executable,copy,dme,ct);
                     }
@@ -248,13 +256,14 @@ internal static class TypeMoveSemanticProbe
                     complete=false,safeToApply=false,workspaceWritesPerformed=false,
                     coverage="Bounded isolated whole-object-tree projection of paths, actual parent edges, own member inventories, declared field types/flags, procedure signatures (parameter names/types/flags, default/constraint presence, declared return type, body presence), varargs/visibility and parent procedure targets. Includes effective instance field value/declaration owners and declared types, and statically resolved procedure owners/definition indices (globals separately). Does not compare default values, body use-site bindings, field values, dynamic dispatch, maps, macros or runtime semantics. No write authorization."};
                 }
-                var result=JsonSerializer.SerializeToElement(CompareShapes(modified));
+                var result=JsonSerializer.SerializeToElement(CompareShapes(pathOnly));
                 var details=JsonSerializer.Deserialize<Dictionary<string,JsonElement>>(result.GetRawText())!;
                 if(insertions.Count>0||skippedParents.Count>0)
                 {
                     details["inheritanceTrial"]=JsonSerializer.SerializeToElement(new {
                         status=preserved is not null?"compared":preservationError is not null?"incomplete":"no_supported_insertions",
                         proposedInsertions=insertions,skipped=skippedParents,error=preservationError,
+                        files=preservationFiles,
                         comparison=preserved is not null?CompareShapes(preserved):null,
                         complete=false,safeToApply=false,workspaceWritesPerformed=false});
                 }
