@@ -30,6 +30,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         fixture.write("/datum/type_move_isolated_consumer\n")
         for i in range(18):
             fixture.write(f"    var/datum/type_move_isolated/isolated_link_{i}\n")
+        fixture.write("    var/isolated_literal = /datum/type_move_isolated\n    var/list/isolated_associative = list(/datum/type_move_isolated = list(/datum/type_move_isolated, /datum/type_move_destination_parent))\n")
         fixture.write("    proc/consume_isolated(datum/type_move_isolated/input) as /datum/type_move_isolated\n        var/datum/type_move_isolated/isolated_local = input\n        return isolated_local\n")
         fixture.write("/proc/return_isolated_move() as /datum/type_move_isolated\n    return null\n")
         fixture.write("/datum/type_move_binding_base\n    var/inherited_move_value = 1\n    proc/inherited_move_proc()\n        return inherited_move_value\n/datum/type_move_binding_base/leaf\n    inherited_move_value = 2\n    proc/read_binding()\n        return inherited_move_value + inherited_move_proc()\n/datum/type_move_binding_destination\n    var/inherited_move_value = 3\n    proc/inherited_move_proc()\n        return inherited_move_value\n")
@@ -607,7 +608,9 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert isolated_dependencies["pagesInspected"]==2 and isolated_dependencies["nextOffset"] is None,isolated_dependencies
         assert isolated_dependencies["unvisitedObserved"]==0 and isolated_dependencies["allObservedRowsInspected"],isolated_dependencies
         assert isolated_dependencies["allObservedRowsVerified"],isolated_dependencies
-        assert len(isolated_move["edits"])==23,isolated_move
+        assert len(isolated_move["edits"])==26,isolated_move
+        isolated_constants=next(i for i in isolated_move["inventories"] if i["kind"]=="type_move_constants")
+        assert isolated_constants["totalObserved"]==2 and isolated_constants["allObservedRowsVerified"],isolated_constants
         combined_edits=[e for e in isolated_move["edits"] if "proc/consume_isolated(" in (root/e["file"]).read_text(encoding="utf-8").splitlines()[e["line"]-1]]
         assert len(combined_edits)==2 and len({(e["file"],e["line"]) for e in combined_edits})==1,isolated_move
         first,second=sorted(combined_edits,key=lambda e:e["startColumn"])
@@ -622,6 +625,8 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert isolated_report["fieldTypeMismatches"]==0 and isolated_report["procedureSignatureMismatches"]==0 and isolated_report["procedureParentTargetMismatches"]==0,isolated_report
         assert isolated_report["effectiveFieldMismatches"]==0 and isolated_report["effectiveProcedureMismatches"]==0,isolated_report
         assert isolated_report["bodyBindingMismatches"]==0,isolated_report
+        assert isolated_report["constantPathMismatches"]==0,isolated_report
+        assert isolated_report["constantCoverage"]["baselineLiteralPathFields"]>=2,isolated_report
         # Both parents expose the same member names. Moving the leaf must
         # nevertheless report changed lookup targets (including the field
         # declaration owner despite its preserved local value override).

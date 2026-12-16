@@ -93,15 +93,29 @@ fn type_move_shape(tree:&ObjectTree,q:&Value)->Result<Value,String>{
     let mut effective_work=0usize;
     const MAX_EFFECTIVE_WORK:usize=2_000_000;
     let mut binding_budget=1_000_000usize;
+    let mut constant_budget=1_000_000usize;
+    let mut constant_fields=0usize;let mut literal_constant_fields=0usize;let mut unavailable_constant_fields=0usize;
     for ty in tree.iter_types(){
         if rows.len()>=MAX_TYPES{return Err("Type move shape type capacity exceeded".into());}
         members=members.saturating_add(ty.vars.len()).saturating_add(ty.procs.len());
         if members>MAX_MEMBERS{return Err("Type move shape member capacity exceeded".into());}
         let mut fields:BTreeMap<String,bool>=BTreeMap::new();
         let mut field_types:BTreeMap<String,Value>=BTreeMap::new();
+        let mut constant_paths:BTreeMap<String,Value>=BTreeMap::new();
         for (name,field) in &ty.vars{
             fields.insert(name.to_string(),field.declaration.is_some());
             field_types.insert(name.to_string(),field.declaration.as_ref().map(|d|var_shape(&d.var_type)).unwrap_or(Value::Null));
+            // parent_type is already represented by the actual parent edge;
+            // inserting it deliberately changes the own control field.
+            if name.as_str()!="parent_type"&&!field.value.location.is_builtins()&&field.value.location.file!=dm::FileId::UNKNOWN{
+                if let Some(value)=&field.value.constant{
+                    if let Some(evidence)=type_constant_paths::path_evidence(value,&project,&mut constant_budget)?{
+                        constant_fields+=1;
+                        if !evidence["literalShape"].is_null(){literal_constant_fields+=1;}
+                        constant_paths.insert(name.to_string(),evidence);
+                    }
+                }else if field.value.expression.is_some(){unavailable_constant_fields+=1;}
+            }
         }
         let mut procedures:BTreeMap<String,Value>=BTreeMap::new();
         let mut signatures:BTreeMap<String,Value>=BTreeMap::new();
@@ -178,12 +192,15 @@ fn type_move_shape(tree:&ObjectTree,q:&Value)->Result<Value,String>{
         }
         let row=json!({"path":path,"parent":parent,"fields":fields,"procedures":procedures,
             "fieldTypes":field_types,"procedureSignatures":signatures,"procedureParentTargets":parent_targets,
-            "effectiveFields":effective_fields,"effectiveProcedures":effective_procedures,"bodyBindings":body_bindings});
+            "effectiveFields":effective_fields,"effectiveProcedures":effective_procedures,"bodyBindings":body_bindings,
+            "constantPaths":constant_paths});
         bytes=bytes.saturating_add(row.to_string().len());
         if bytes>MAX_BYTES{return Err("Type move shape export capacity exceeded".into());}
         rows.insert(path,row);
     }
-    Ok(json!({"types":rows.into_values().collect::<Vec<_>>(),"membersInspected":members,"effectiveWork":effective_work}))
+    Ok(json!({"types":rows.into_values().collect::<Vec<_>>(),"membersInspected":members,"effectiveWork":effective_work,
+        "constantPathFields":constant_fields,"literalConstantPathFields":literal_constant_fields,
+        "unavailableInitializerFields":unavailable_constant_fields,"constantWork":1_000_000usize-constant_budget}))
 }
 fn valid_move_path(path:&str)->bool{
     path.len()<=1024&&path.starts_with('/')&&path[1..].split('/').count()<=64&&

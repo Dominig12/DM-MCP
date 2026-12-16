@@ -7,8 +7,9 @@ internal static class TypeMoveSemanticProbe
 {
     private sealed record Edit(string file,string sha256,int line,int startColumn,int endColumnExclusive,string expectedText,string newText);
     private sealed record Shape(string path,string? parent,string fields,string procedures,string fieldTypes,string procedureSignatures,string procedureParentTargets,
-        string effectiveFields,string effectiveProcedures,string bodyBindings);
-    private sealed record Observation(string[] inputs,Shape[] types,int parseErrors);
+        string effectiveFields,string effectiveProcedures,string bodyBindings,string constantPaths);
+    private sealed record Observation(string[] inputs,Shape[] types,int parseErrors,
+        int constantPathFields=0,int literalConstantPathFields=0,int unavailableInitializerFields=0);
     private sealed record ParentInsertion(string file,string sha256,int line,string targetPath,string assignment);
     // Only insert after an exact top-level header with an immediate
     // indented body line. Reuse that indentation and the physical EOL.
@@ -79,10 +80,13 @@ internal static class TypeMoveSemanticProbe
             t.GetProperty("fields").GetRawText(),t.GetProperty("procedures").GetRawText(),
             t.GetProperty("fieldTypes").GetRawText(),t.GetProperty("procedureSignatures").GetRawText(),
             t.GetProperty("procedureParentTargets").GetRawText(),t.GetProperty("effectiveFields").GetRawText(),
-            t.GetProperty("effectiveProcedures").GetRawText(),t.GetProperty("bodyBindings").GetRawText())).ToArray();
+            t.GetProperty("effectiveProcedures").GetRawText(),t.GetProperty("bodyBindings").GetRawText(),
+            t.GetProperty("constantPaths").GetRawText())).ToArray();
         if(types.Length==0||types.Length>8192||types.Select(t=>t.path).Distinct(StringComparer.Ordinal).Count()!=types.Length)
             throw new InvalidOperationException("Invalid bounded type shape inventory.");
-        return new(inputs,types,inventory.GetProperty("parseErrors").GetInt32());
+        return new(inputs,types,inventory.GetProperty("parseErrors").GetInt32(),
+            inventory.GetProperty("constantPathFields").GetInt32(),inventory.GetProperty("literalConstantPathFields").GetInt32(),
+            inventory.GetProperty("unavailableInitializerFields").GetInt32());
     }
 
     // Detailed ordinal comparison is kept separate from procedure-group
@@ -256,6 +260,7 @@ internal static class TypeMoveSemanticProbe
                 var bodyBindingChanges=new List<object>();int bodyBindingCount=0;
                 var bodyCallChanges=new List<object>();var bodyFieldChanges=new List<object>();
                 int bodyCallCount=0,bodyFieldCount=0;
+                var constantPathChanges=new List<object>();int constantPathCount=0;
                 // Compare exact per-member JSON from the deterministic
                 // native maps; retain bounded names, not the full metadata.
                 static string[] Changed(string before,string after)
@@ -286,13 +291,14 @@ internal static class TypeMoveSemanticProbe
                     Compare(pair.Key,expected.procedureParentTargets,actual.procedureParentTargets,parentTargetChanges,ref parentTargetCount);
                     Compare(pair.Key,expected.effectiveFields,actual.effectiveFields,effectiveFieldChanges,ref effectiveFieldCount);
                     Compare(pair.Key,expected.effectiveProcedures,actual.effectiveProcedures,effectiveProcedureChanges,ref effectiveProcedureCount);
+                    Compare(pair.Key,expected.constantPaths,actual.constantPaths,constantPathChanges,ref constantPathCount);
                     Compare(pair.Key,expected.bodyBindings,actual.bodyBindings,bodyBindingChanges,ref bodyBindingCount);
                     CompareBodySites(pair.Key,expected.bodyBindings,actual.bodyBindings,
                         bodyCallChanges,bodyFieldChanges,ref bodyCallCount,ref bodyFieldCount);
                 }
                 var remainingOld=actualTypes.Keys.Where(InSubtree).Order(StringComparer.Ordinal).ToArray();
                 bool consistent=covered&&missing.Length==0&&unexpected.Length==0&&parentCount==0&&memberCount==0&&remainingOld.Length==0&&
-                    fieldTypeCount==0&&signatureCount==0&&parentTargetCount==0&&effectiveFieldCount==0&&effectiveProcedureCount==0&&bodyBindingCount==0;
+                    fieldTypeCount==0&&signatureCount==0&&parentTargetCount==0&&effectiveFieldCount==0&&effectiveProcedureCount==0&&bodyBindingCount==0&&constantPathCount==0;
                 return new {status=consistent?"observed_type_shape_consistent":"type_shape_mismatch_observed",
                     inputsCovered=covered,baselineTypes=baseline.types.Length,modifiedTypes=modified.types.Length,
                     movedBaselineTypes=baseline.types.Count(t=>InSubtree(t.path)),
@@ -303,10 +309,14 @@ internal static class TypeMoveSemanticProbe
                     procedureParentTargetMismatches=parentTargetCount,parentTargetChanges,
                     effectiveFieldMismatches=effectiveFieldCount,effectiveFieldChanges,
                     effectiveProcedureMismatches=effectiveProcedureCount,effectiveProcedureChanges,
+                    constantPathMismatches=constantPathCount,constantPathChanges,
+                    constantCoverage=new {baselinePathFields=baseline.constantPathFields,modifiedPathFields=modified.constantPathFields,
+                        baselineLiteralPathFields=baseline.literalConstantPathFields,modifiedLiteralPathFields=modified.literalConstantPathFields,
+                        baselineUnavailableInitializers=baseline.unavailableInitializerFields,modifiedUnavailableInitializers=modified.unavailableInitializerFields},
                     bodyBindingMismatches=bodyBindingCount,bodyBindingChanges,
                     bodyCallMismatches=bodyCallCount,bodyCallChanges,bodyFieldMismatches=bodyFieldCount,bodyFieldChanges,
                     complete=false,safeToApply=false,workspaceWritesPerformed=false,
-                    coverage="Bounded isolated whole-object-tree projection of paths, actual parent edges, own member inventories, declared field types/flags, procedure signatures (parameter names/types/flags, default/constraint presence, declared return type, body presence), varargs/visibility and parent procedure targets. Includes effective instance field value/declaration owners and declared types, and statically resolved procedure owners/definition indices (globals separately). Also compares bounded traversal-order static call and field binding candidates by procedure definition, including unresolved candidates and lexical-shadow evidence. Does not prove source-site correspondence, exact local identity, default values, field values, dynamic dispatch, maps, macros or runtime semantics. No write authorization."};
+                    coverage="Bounded isolated whole-object-tree projection of paths, actual parent edges, own member inventories, declared field types/flags, procedure signatures (parameter names/types/flags, default/constraint presence, declared return type, body presence), varargs/visibility and parent procedure targets. Includes effective instance field value/declaration owners and declared types, and statically resolved procedure owners/definition indices (globals separately). Also compares bounded traversal-order static call and field binding candidates by procedure definition, including unresolved candidates and lexical-shadow evidence. Compares projected folded field path dependencies, with ordered key/value literal shapes when supported; parent_type is represented by parent edges. Does not prove source-site correspondence, exact local identity, default values, arbitrary scalar or computed field values, dynamic dispatch, maps, macros or runtime semantics. No write authorization."};
                 }
                 var pathOnlyComparison=JsonSerializer.SerializeToElement(CompareShapes(pathOnly));
                 var details=JsonSerializer.Deserialize<Dictionary<string,JsonElement>>(pathOnlyComparison.GetRawText())!;

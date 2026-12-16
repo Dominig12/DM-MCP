@@ -45,3 +45,30 @@ pub(super) fn collect_type_constants(c:&Constant,source:&str,paths:&mut BTreeSet
         _=>{}
     }
 }
+
+// Project only the typed leaves of the bounded literal grammar. JSON
+// object keys describe association roles, not arbitrary source strings.
+fn project_literal_shape(value:&mut serde_json::Value,project:&impl Fn(&str)->String){
+    match value{
+        serde_json::Value::String(path)=>*path=project(path),
+        serde_json::Value::Array(items)=>for item in items{project_literal_shape(item,project);},
+        serde_json::Value::Object(pair)=>for item in pair.values_mut(){project_literal_shape(item,project);},
+        _=>{}
+    }
+}
+pub(super) fn path_evidence(c:&Constant,project:&impl Fn(&str)->String,remaining:&mut usize)
+    ->Result<Option<serde_json::Value>,String>{
+    let initial=(*remaining).min(10_000);
+    let mut budget=initial;
+    let mut truncated=false;
+    let mut paths=BTreeSet::new();
+    // An empty source selects all absolute path-bearing constant nodes.
+    collect_type_constants(c,"",&mut paths,0,&mut budget,&mut truncated);
+    *remaining-=initial-budget;
+    if truncated{return Err("Type move folded constant path scan capacity exceeded".into());}
+    if paths.is_empty(){return Ok(None);}
+    let paths=paths.into_iter().map(|(kind,path)|(kind,project(&path))).collect::<BTreeSet<_>>();
+    let mut shape=super::resource_index::literal_path_shape(c,0,&mut 32usize);
+    if let Some(value)=shape.as_mut(){project_literal_shape(value,project);}
+    Ok(Some(serde_json::json!({"paths":paths,"literalShape":shape})))
+}

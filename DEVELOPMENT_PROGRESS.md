@@ -287,3 +287,7 @@ IMPLEMENTED (pending CI): bounded folded literal path tree preserves positional 
 ## Type Move: associative path-only lists
 
 IMPLEMENTED (pending CI): folded literal shape encodes associative key/value entries without losing positional list shape compatibility. Full source grammar matches association and nesting; each key/value occurrence is independently resolved. Regression includes nested associative values and repeated paths. Prior 5671529 Linux/Windows/release and BlueMoon CI all passed.
+
+## Type Move: folded constant path equivalence
+
+IMPLEMENTED (pending CI): whole-tree shape adds per-field projected folded dependency sets and bounded ordered literal path trees, including associative roles. Reports per-field differences and coverage counts for available path shapes/unavailable initializers. Fails on truncated path traversal; parent_type is represented by actual parent edges rather than comparing its intentional control-field insertion. Positive isolated move now includes a direct literal and nested associative initializer; expects complete observed constant range coverage and zero path mismatches. Arbitrary computed/scalar value equivalence remains outside proof.
