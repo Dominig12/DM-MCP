@@ -152,7 +152,7 @@ public sealed class Workspace : IDisposable
                 historyLost=lost,changeEvents=events.Length,changedPaths=paths.Length,analyzedPaths=selected,
                 pathsTruncated=paths.Length>selected.Length,broadInvalidation=broad,fullReparseRequired=through!=baseline,
                 historicalSnapshot=true,analysis=answer.GetProperty("result"),
-                coverage="Historical pre-edit active include and macro-use relationships only. New/changed directives, implicit dependencies, missed events and runtime dependencies are not predicted. Full semantic reparse remains required."});
+                coverage="Historical pre-edit active include and macro-use relationships plus separate candidate replacement-name impact. Candidate evidence cannot authorize index reuse. New/changed directives, implicit dependencies, missed events and runtime dependencies are not predicted. Full semantic reparse remains required."});
         }
         catch{DropGraph();throw;}
         finally{gate.Release();}
