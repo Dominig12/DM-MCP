@@ -250,9 +250,9 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> RollbackRenamePatch(string rollbackId,long expectedRevision,bool acknowledgeRollback=false,CancellationToken cancellationToken=default)
         =>workspace.RenamePatches.Rollback(rollbackId,expectedRevision,acknowledgeRollback,cancellationToken);
 
-    [McpServerTool(Name = "dm_validate_rename_patch"), Description("Dry-run explicitly selected candidate edit IDs from the latest rename plan. Recheck revision, origin and all planned file hashes, exact token ranges and non-overlap; compute resulting file SHA-256 without writes. Does not verify semantic completeness or authorize application.")]
-    public Task<string> ValidateRenamePatch(string planId,int[] editIds,CancellationToken cancellationToken=default)
-        =>workspace.RenamePatches.Validate(planId,editIds,cancellationToken);
+    [McpServerTool(Name = "dm_validate_rename_patch"), Description("Dry-run explicitly selected candidate edit IDs from the latest rename plan. Recheck revision, hashes, token ranges and non-overlap; compute resulting SHA-256. Optional semanticCheck performs two fresh native parses of a bounded temporary source copy and probes selected token bindings. No workspace writes, full semantic equivalence or application authorization.")]
+    public Task<string> ValidateRenamePatch(string planId,int[] editIds,bool semanticCheck=false,CancellationToken cancellationToken=default)
+        =>workspace.RenamePatches.Validate(planId,editIds,cancellationToken,semanticCheck);
 
     [McpServerTool(Name = "dm_prepare_rename"), Description("Read-only reference-based rename preview at a source identifier. Shows exact-token candidate replacements, approximate locations for manual review, file SHA-256, revision and global name collision hints. Never applies edits or claims complete/safe rename. ASCII identifiers and source lines only. Native mode uses one bounded reference page; referenceFiles adds up to 15 active files for fields/types.")]
     public Task<string> PrepareRename(string file, int line, int column, string newName, int offset = 0, int limit = 30, long? expectedRevision = null, string[]? referenceFiles=null, CancellationToken cancellationToken = default)

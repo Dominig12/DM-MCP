@@ -96,8 +96,8 @@ internal sealed class RenamePatches(Workspace workspace)
             throw new InvalidOperationException("Planned token range no longer matches.");
         return(start+a,start+b);
     }
-    internal Task<string> Validate(string planId,int[] editIds,CancellationToken token)
-        =>Process(planId,editIds,null,null,false,token);
+    internal Task<string> Validate(string planId,int[] editIds,CancellationToken token,bool semanticCheck=false)
+        =>Process(planId,editIds,null,null,false,token,semanticCheck);
 
     internal Task<string> Apply(string planId,int[] editIds,string expectedAfterSha256,bool acknowledgePartialRename,CancellationToken token)
     {
@@ -121,12 +121,12 @@ internal sealed class RenamePatches(Workspace workspace)
         return Process(planId,editIds,null,hashes,true,token);
     }
 
-    private async Task<string> Process(string planId,int[] editIds,string? expectedAfterSha256,Dictionary<string,string>? expectedAfterHashes,bool apply,CancellationToken token)
+    private async Task<string> Process(string planId,int[] editIds,string? expectedAfterSha256,Dictionary<string,string>? expectedAfterHashes,bool apply,CancellationToken token,bool semanticCheck=false)
     {
         if(editIds is null||editIds.Length is <1 or >MaxEdits||editIds.Distinct().Count()!=editIds.Length)
             throw new ArgumentException("Select one to 100 distinct edit IDs.");
         using var timeout=CancellationTokenSource.CreateLinkedTokenSource(token);
-        timeout.CancelAfter(TimeSpan.FromSeconds(60));
+        timeout.CancelAfter(TimeSpan.FromSeconds(semanticCheck?180:60));
         var ct=timeout.Token;
         await control.WaitAsync(ct);
         try
@@ -135,10 +135,10 @@ internal sealed class RenamePatches(Workspace workspace)
             if(plan is null||plan.id!=planId)
                 return JsonSerializer.Serialize(new {status="plan_missing_or_replaced",safeToApply=false,writesPerformed=false});
             var semanticWriteBlocked=plan.scopeConflicts.GetProperty("blockingConflicts").GetInt32()>0;
-            string Report(string status,string? detail=null,object? files=null)=>JsonSerializer.Serialize(new {
+            string Report(string status,string? detail=null,object? files=null,object? semantic=null)=>JsonSerializer.Serialize(new {
                 status,detail,planId=plan.id,plan.revision,currentRevision=workspace.CurrentRevision,plan.symbolId,
                 selectedEdits=editIds.Length,files,safeToApply=false,writesPerformed=false,
-                semanticWriteBlocked,plan.scopeConflicts,
+                semanticWriteBlocked,plan.scopeConflicts,semantic,
                 coverage="Text validation is separate from semantic conflict evidence. Reported blockers prevent writes; absence of blockers does not prove semantic completeness or exclude concurrent external writes."});
             var selected=plan.edits.Where(e=>editIds.Contains(e.id)).ToArray();
             if(selected.Length!=editIds.Length)throw new ArgumentException("Unknown edit ID in current plan.");
@@ -162,6 +162,7 @@ internal sealed class RenamePatches(Workspace workspace)
                 }
                 var files=new List<object>();long total=0;
                 var writes=new List<WriteEntry>();
+                var proposed=new Dictionary<string,byte[]>(Paths);
                 var originals=new List<RenameUndoFile>();
                 long originalBytes=0;
                 foreach(var entry in expected.OrderBy(e=>e.Key,StringComparer.Ordinal))
@@ -187,6 +188,7 @@ internal sealed class RenamePatches(Workspace workspace)
                     }
                     var result=Utf8.GetBytes(edited.ToString());
                     if(result.Length>MaxBytes+MaxEdits*128)throw new IOException("Dry-run output exceeds limit.");
+                    if(semanticCheck)proposed.Add(entry.Key,result);
                     if(apply)
                     {
                         if(result.Length>MaxBytes)return Report("precondition_failed","applied_file_exceeds_rollback_limit");
@@ -203,7 +205,14 @@ internal sealed class RenamePatches(Workspace workspace)
                 }
                 ct.ThrowIfCancellationRequested();
                 if(workspace.CurrentRevision!=plan.revision)return Report("stale","workspace_revision_changed");
-                if(!apply)return Report("text_preconditions_verified",files:files);
+                if(!apply)
+                {
+                    if(!semanticCheck)return Report("text_preconditions_verified",files:files);
+                    var probes=selected.Select(e=>new RenameSemanticProbe.Edit(e.id,e.file,e.line,e.startColumn,e.endColumnExclusive,e.newText.Length)).ToArray();
+                    var semantic=await RenameSemanticProbe.Check(workspace,plan.revision,plan.symbolId,plan.newName,expected,proposed,probes,ct);
+                    if(workspace.CurrentRevision!=plan.revision)return Report("stale","workspace_revision_changed");
+                    return Report("text_preconditions_verified",files:files,semantic:semantic);
+                }
                 var pendingUndo=new RenameUndoReceipt(Guid.NewGuid().ToString("N"),plan.id,originals.ToArray());
                 using var lease=journal.Open();
                 if(lease is null&&writes.Count!=1)throw new InvalidOperationException("Multi-file application requires persistent recovery.");

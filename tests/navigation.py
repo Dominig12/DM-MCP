@@ -506,6 +506,15 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         dry=call("dm_validate_rename_patch",planId=plan["id"],editIds=[chosen[0]["id"]])
         assert dry["status"]=="text_preconditions_verified" and not dry["writesPerformed"] and not dry["safeToApply"],dry
         assert not dry["semanticWriteBlocked"] and dry["scopeConflicts"]["blockingConflicts"]==0 and not dry["scopeConflicts"]["complete"],dry
+        assert dry["semantic"] is None,dry
+        isolated=call("dm_validate_rename_patch",planId=plan["id"],editIds=[chosen[0]["id"]],semanticCheck=True)
+        assert isolated["status"]=="text_preconditions_verified" and not isolated["writesPerformed"],isolated
+        semantic=isolated["semantic"]
+        assert not semantic["complete"] and not semantic["workspaceWritesPerformed"],semantic
+        assert semantic["baseline"]["errors"]==0 and len(semantic["items"])==1,semantic
+        assert semantic["items"][0]["beforeMatchesPlan"] and not semantic["items"][0]["afterMatchesNameAndKind"],semantic
+        assert semantic["bindingMismatches"]==1 and semantic["status"]!="selected_bindings_consistent",semantic
+        assert before_rename==((root/"probe.dm").read_bytes(),(root/"other.dm").read_bytes())
         import hashlib
         data=before_rename[1]
         lines=data.splitlines(keepends=True)

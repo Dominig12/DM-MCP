@@ -91,3 +91,7 @@ IMPLEMENTED (pending CI): AST bare-identifier argument labels, candidate paramet
 ## Pre-edit symbol capture evidence
 
 IMPLEMENTED (pending CI): current SymbolId evidence for exact-token unqualified uses in verified local/parameter body scopes. Reports possible capture of existing references and redirection of renamed references to active inner locals. Bounded scans, unresolved counters and explicit incomplete coverage. Tests exercise parameter capture, nested local rebinding, parameter-to-local rebinding and unrelated procedure isolation. No post-edit reparse or automatic writes; capture is review-only.
+
+## Isolated semantic rename probe
+
+IMPLEMENTED (pending CI): opt-in bounded temporary source copy, two sequential native parses, observed input comparison, selected-token binding probes with same-line column adjustment and final original-source hash scan. No workspace source writes or new application authorization. Regression tests exercise a partial field rename with an unresolved/mismatching modified use and verify original bytes. Whole-program equivalence and unchanged-reference/declaration correspondence remain open.

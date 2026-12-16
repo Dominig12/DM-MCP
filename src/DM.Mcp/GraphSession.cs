@@ -5,6 +5,7 @@ internal sealed class GraphSession : IDisposable
 {
     private readonly Process process;
     public bool IsAlive => !process.HasExited;
+    internal JsonElement Initialization { get; private set; }
     internal ProcessSample? Sample() => ProcessTelemetry.Sample(process);
     public GraphSession(ProcessStartInfo start)
     {
@@ -21,6 +22,7 @@ internal sealed class GraphSession : IDisposable
     public async Task Initialize(CancellationToken token)
     {
         var ready = await Read(token);
+        Initialization = ready;
         if (!ready.GetProperty("ready").GetBoolean())
             throw new InvalidOperationException("Semantic tree parse failed: " + ready.GetRawText());
     }
