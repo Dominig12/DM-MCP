@@ -430,6 +430,25 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert blocked_dry["status"]=="text_preconditions_verified",blocked_dry
         blocked_apply=call("dm_apply_rename_patch",planId=blocked["id"],editIds=blocked_ids,expectedAfterSha256=blocked_dry["files"][0]["afterSha256"],acknowledgePartialRename=True)
         assert blocked_apply["status"]=="precondition_failed" and blocked_apply["detail"]=="same_owner_member_conflict" and not blocked_apply["writesPerformed"],blocked_apply
+        # Same spelling in a different procedure is not a parameter conflict.
+        add_header=next(i for i,v in enumerate(source_lines,1) if v.startswith("/proc/boundary_add("))
+        arg_line=add_header+1
+        arg_col=source_lines[arg_line-1].index("a+b")+1
+        parameter_collision=call("dm_prepare_rename",file="probe.dm",line=arg_line,column=arg_col,newName="b")
+        assert parameter_collision["resolved"],parameter_collision
+        scope=parameter_collision["scopeConflicts"]
+        assert scope["status"]=="blocking_conflict" and scope["kind"]=="parameter" and scope["blockingConflicts"]==1,scope
+        assert scope["parameterListChecked"] and not scope["lexicalScopesChecked"] and not scope["complete"],scope
+        assert scope["items"][0]["procedure"]=="boundary_add" and scope["items"][0]["name"]=="b",scope
+        free=call("dm_prepare_rename",file="probe.dm",line=arg_line,column=arg_col,newName="x")
+        assert free["scopeConflicts"]["status"]=="no_parameter_conflicts_observed",free
+        parameter_plan=call("dm_prepare_rename_patch",file="probe.dm",line=arg_line,column=arg_col,newName="b")["plan"]
+        parameter_ids=[e["id"] for e in parameter_plan["edits"]]
+        parameter_dry=call("dm_validate_rename_patch",planId=parameter_plan["id"],editIds=parameter_ids)
+        assert parameter_dry["status"]=="text_preconditions_verified",parameter_dry
+        parameter_apply=call("dm_apply_rename_patch",planId=parameter_plan["id"],editIds=parameter_ids,
+            expectedAfterSha256=parameter_dry["files"][0]["afterSha256"],acknowledgePartialRename=True)
+        assert parameter_apply["status"]=="precondition_failed" and parameter_apply["detail"]=="same_procedure_parameter_conflict" and not parameter_apply["writesPerformed"],parameter_apply
         exact=[v for v in rename["locations"]["items"] if v["status"]=="exact_token_candidate"]
         assert any(v["file"]=="probe.dm" and v["line"]==5 for v in exact),rename
         assert any(v["file"]=="other.dm" and v["line"]==2 for v in exact),rename

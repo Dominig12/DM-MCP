@@ -203,6 +203,39 @@ fn local_declaration(f:&FileAnnotations,location:dm::Location,name:&str,before:&
     Some(json!({"kind":"local","name":name,"location":loc(&f.context,*point),"resolution":"local_declaration",
         "declaredType":v.type_path.iter().map(|n|n.to_string()).collect::<Vec<_>>() }))
 }
+// The declaration identity is the anchor: a parameter with the same spelling
+// in another override or procedure cannot contribute a blocking conflict.
+fn parameter_rename_conflicts(f:&FileAnnotations,tree:&ObjectTree,location:dm::Location,target:&Value,new_name:&str)->Value{
+    let unsupported=|reason:&str|json!({"status":"unsupported","reason":reason,"kind":"parameter",
+        "blockingConflicts":0,"total":0,"items":[],"complete":false,"lexicalScopesChecked":false});
+    let old_name=target["name"].as_str().unwrap_or("");
+    let mut contexts:Vec<_>=f.annotations.get_location(location).filter(|(s,a)|s.start.file==f.file
+        &&(s.end.file==f.file||(s.end.file==dm::FileId::UNKNOWN&&matches!(a,Annotation::ProcBody(..))))
+        &&s.start<=location&&location<=s.end&&matches!(a,Annotation::ProcBody(..)|Annotation::ProcHeader(..))).collect();
+    contexts.sort_by_key(|(span,_)|(std::cmp::Reverse(span.start),span.end));
+    let Some((ty,name))=contexts.iter().find_map(|(_,a)|match a{
+        Annotation::ProcBody(p,_)|Annotation::ProcHeader(p,_)=>proc_owner(tree,p),_=>None
+    }) else{return unsupported("No enclosing procedure annotation.");};
+    let mut matching=None;
+    for (i,p) in ty.iter_self_procs().filter(|p|p.name()==name.as_str()&&p.get().location.file==f.file).enumerate(){
+        if i>=4096||p.get().parameters.len()>4096{return unsupported("Procedure or parameter scan limit.");}
+        if p.get().parameters.iter().any(|v|v.name.as_str()==old_name&&source_location(&f.context,v.location)==target["location"]){
+            if matching.is_some(){return unsupported("Ambiguous parameter declaration owner.");}
+            matching=Some(p);
+        }
+    }
+    let Some(p)=matching else{return unsupported("Parameter declaration owner could not be verified.");};
+    let rows:Vec<_>=p.get().parameters.iter().filter(|v|old_name!=new_name&&v.name.as_str()==new_name).take(100)
+        .map(|v|json!({"kind":"parameter","name":new_name,"owner":owner(ty),"procedure":name,
+            "definitionIndex":p.index(),"location":source_location(&f.context,v.location),
+            "relation":"same_procedure","reason":"existing_parameter_name","blocking":true})).collect();
+    let total=p.get().parameters.iter().filter(|v|old_name!=new_name&&v.name.as_str()==new_name).count();
+    json!({"status":if total>0{"blocking_conflict"}else{"no_parameter_conflicts_observed"},
+        "kind":"parameter","owner":owner(ty),"procedure":name,"definitionIndex":p.index(),
+        "oldName":old_name,"newName":new_name,"blockingConflicts":total,"total":total,"omitted":total-rows.len(),
+        "items":rows,"complete":false,"lexicalScopesChecked":false,"parameterListChecked":true,
+        "coverage":"Exact-name parameters in the verified procedure definition only. Local scopes, named arguments, dynamic dispatch and changed reference binding are not checked."})
+}
 fn resolve_point(f:&FileAnnotations,tree:&ObjectTree,location:dm::Location,hover:bool)->(Option<Value>,bool){
     let ctx=&f.context;
         // At EOF the parser may close contextual ranges using UNKNOWN as
@@ -1058,9 +1091,13 @@ impl PositionIndex{
                 v["symbolHandle"]=json!(json!({"version":1,"symbolId":id,"file":path,"line":line,"column":column}).to_string());
             }else{v["symbolHandle"]=Value::Null;}
         }
+        let parameter_conflicts=if q["method"]=="native_rename_conflicts"{
+            target.as_ref().filter(|v|v["kind"]=="parameter").map(|v|
+                parameter_rename_conflicts(f,tree,location,v,point["newName"].as_str().unwrap_or("")))
+        }else{None};
         let status=if target.is_some(){"resolved_candidate"}else if recognized{"unresolved"}else{"unsupported_position"};
         Ok(json!({"file":path,"line":line,"column":column,"status":status,"total":target.is_some() as usize,
-            "items":target.into_iter().collect::<Vec<_>>(),"annotationDiagnostics":f.errors,
+            "items":target.into_iter().collect::<Vec<_>>(),"parameterConflicts":parameter_conflicts,"annotationDiagnostics":f.errors,
             "coverage":"Active-branch parser annotations. Static candidates are not runtime dispatch targets. Checked same-line dot chains use declared field types; dynamic colon, complex receivers, relative paths and unsupported positions may be unresolved; no textual name guessing."}))
     }
 }

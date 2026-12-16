@@ -147,7 +147,8 @@ internal sealed class RenamePatches(Workspace workspace)
                 throw new ArgumentException("Reviewed hash mapping must exactly match selected files.");
             if(workspace.CurrentRevision!=plan.revision)return Report("stale","workspace_revision_changed");
             if(apply&&plan.scopeConflicts.GetProperty("blockingConflicts").GetInt32()>0)
-                return Report("precondition_failed","same_owner_member_conflict");
+                return Report("precondition_failed",plan.scopeConflicts.TryGetProperty("kind",out var conflictKind)&&conflictKind.GetString()=="parameter"
+                    ?"same_procedure_parameter_conflict":"same_owner_member_conflict");
             try
             {
                 var expected=new Dictionary<string,string>(Paths){{plan.originFile,plan.originSha256}};

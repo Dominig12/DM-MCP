@@ -203,7 +203,11 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse
         if method=="native_rename_conflicts"{
             let options:Value=serde_json::from_str(q["name"].as_str().unwrap_or("{}")).map_err(|e|e.to_string())?;
             let target=result["items"].as_array().and_then(|a|a.first()).cloned().unwrap_or(Value::Null);
-            let mut evidence=rename_member_conflicts(ctx,tree,&target,options["newName"].as_str().ok_or("Missing new name")?)?;
+            let mut evidence=if result["parameterConflicts"].is_object(){
+                result["parameterConflicts"].clone()
+            }else{
+                rename_member_conflicts(ctx,tree,&target,options["newName"].as_str().ok_or("Missing new name")?)?
+            };
             evidence["symbolId"]=target["symbolId"].clone();
             evidence["annotationDiagnostics"]=result["annotationDiagnostics"].clone();
             result=evidence;

@@ -71,3 +71,7 @@ IMPLEMENTED (pending CI): schema 2 journal with schema 1 compatibility, mandator
 ## Member-scope rename conflicts
 
 IMPLEMENTED (pending CI): native exact-name same-kind member conflict evidence anchored to actual declaration owner and inheritance. Same-owner existing member blocks write operations; ancestor/descendant names and old procedure family are review evidence. Bounded scans and explicit unsupported lexical/macro/dynamic scope coverage. Regression tests cover descendant conflict, same-owner procedure collision and refusal to apply a text-valid conflicting plan. No complete rename safety proof.
+
+## Parameter-scope rename conflicts
+
+IMPLEMENTED (pending CI): declaration-anchored same-procedure parameter-name conflict evidence, bounded scan and distinct write refusal. Tests cover a conflicting parameter, a name used only in another procedure, text-valid dry run and blocked application. Local variable scopes and named arguments remain unsupported; no complete lexical safety proof.
