@@ -370,4 +370,30 @@ with tempfile.TemporaryDirectory() as temp:
             assert legacy_diff["replacementCandidateImpact"] is None and not legacy_diff["semanticReuseAllowed"],legacy_diff
         finally:
             snapshot_path.write_bytes(raw)
+    # A replacement value edit alone need not alter the candidate graph.
+    with Host() as h:
+        fresh=h.call("dm_snapshot_compare",expectedSnapshot=saved_impact["id"],compareFresh=True)
+        comparison=fresh["freshReplacementComparison"]
+        assert comparison["status"]=="compared" and comparison["observedProjectionEqual"],comparison
+        assert not comparison["semanticReuseAllowed"] and not fresh["semanticReuseAllowed"],fresh
+    # Change graph edges and usage counts without replacing the saved baseline.
+    (root/"wrapper.dm").write_text("#define IMPACT_MIDDLE IMPACT_LEAF\n#define IMPACT_ROOT IMPACT_LEAF\n#define IMPACT_NEW IMPACT_LEAF\n",encoding="utf-8")
+    (root/"consumer.dm").write_text("/datum/impact_probe\n    var/value = IMPACT_ROOT\n    var/second = IMPACT_ROOT\n    var/third = IMPACT_NEW\n",encoding="utf-8")
+    with Host() as h:
+        fresh=h.call("dm_snapshot_compare",expectedSnapshot=saved_impact["id"],compareFresh=True,limit=100)
+        comparison=fresh["freshReplacementComparison"]
+        assert comparison["status"]=="compared" and not comparison["observedProjectionEqual"],comparison
+        assert not comparison["complete"] and not comparison["semanticReuseAllowed"],comparison
+        edges={(e["from"],e["to"],e["status"]) for e in comparison["edges"]["items"]}
+        assert ("IMPACT_ROOT","IMPACT_MIDDLE","removed_from_projection") in edges,edges
+        assert ("IMPACT_ROOT","IMPACT_LEAF","added_to_projection") in edges,edges
+        assert ("IMPACT_NEW","IMPACT_LEAF","added_to_projection") in edges,edges
+        assert any(d["name"]=="IMPACT_NEW" and d["file"]=="wrapper.dm" and d["status"]=="added_to_projection" for d in comparison["definitions"]["items"]),comparison
+        uses={(u["name"],u["file"],u["beforeSites"],u["afterSites"]) for u in comparison["uses"]["items"]}
+        assert ("IMPACT_ROOT","consumer.dm",1,2) in uses and ("IMPACT_NEW","consumer.dm",0,1) in uses,uses
+        page=h.call("dm_snapshot_compare",expectedSnapshot=saved_impact["id"],expectedFingerprint=fresh["currentFingerprint"],
+            compareFresh=True,expectedFreshProjectionFingerprint=comparison["freshProjectionFingerprint"],offset=1,limit=1)
+        assert page["freshReplacementComparison"]["edges"]["items"]==comparison["edges"]["items"][1:2],page
+        h.deny("dm_snapshot_compare",compareFresh=True,expectedFreshProjectionFingerprint="bad")
+        assert h.call("dm_snapshot_info")["snapshot"]["id"]==saved_impact["id"]
     print("Persistent snapshot, semantic dependency and cross-process invalidation checks passed",flush=True)
