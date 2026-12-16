@@ -632,8 +632,12 @@ fn resolve_point(f:&FileAnnotations,tree:&ObjectTree,location:dm::Location,hover
         if let Some((token,before,after))=source_identifier(f,location){
             let prefix=before.trim_start();
             let global=prefix.starts_with("/var/");
+            let absolute_owner=if before==prefix&&!global&&prefix.starts_with('/'){
+                prefix.split_once("/var/").map(|(owner,_)|owner)
+                    .filter(|owner|super::valid_move_path(owner))
+            }else{None};
             let suffix=after.trim_start();
-            if (global||prefix.starts_with("var/"))&&(suffix.is_empty()||suffix.starts_with('=')){
+            if (global||absolute_owner.is_some()||prefix.starts_with("var/"))&&(suffix.is_empty()||suffix.starts_with('=')){
                 let start=dm::Location{column:1,..location};
                 let end=dm::Location{column:u16::MAX,..location};
                 let mut found:Option<Value>=None;
@@ -648,12 +652,14 @@ fn resolve_point(f:&FileAnnotations,tree:&ObjectTree,location:dm::Location,hover
                     for count in 0..full.len(){
                         let Some(t)=type_for(tree,&full[..count]) else{continue;};
                         if global&&!t.is_root(){continue;}
+                        if absolute_owner.is_some_and(|owner|t.path!=owner){continue;}
                         let Some(v)=t.get().vars.get(token) else{continue;};
                         let Some(d)=v.declaration.as_ref() else{continue;};
                         if d.location.file!=f.file||d.location.line!=location.line||d.location.is_builtins(){continue;}
                         if d.var_type.type_path.is_empty(){continue;}
-                        let expected=format!("{}var/{}/",if global{"/"}else{""},
-                            d.var_type.type_path.iter().map(|n|n.as_str()).collect::<Vec<_>>().join("/"));
+                        let type_path=d.var_type.type_path.iter().map(|n|n.as_str()).collect::<Vec<_>>().join("/");
+                        let expected=if let Some(owner)=absolute_owner{format!("{owner}/var/{type_path}/")}
+                            else{format!("{}var/{type_path}/",if global{"/"}else{""})};
                         if prefix!=expected{continue;}
                         let mut candidate=var_value(ctx,t,token,v.value.location,"field_declaration");
                         candidate["declaredType"]=json!(d.var_type.type_path.iter().map(|n|n.to_string()).collect::<Vec<_>>());
