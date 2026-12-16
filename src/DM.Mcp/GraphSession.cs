@@ -11,6 +11,7 @@ internal sealed class GraphSession : IDisposable
     internal ProcessSample? Sample() => ProcessTelemetry.Sample(process);
     public GraphSession(ProcessStartInfo start)
     {
+        start.StandardInputEncoding=new System.Text.UTF8Encoding(false);
         process = Process.Start(start) ?? throw new InvalidOperationException("Could not start dm-mcp-tree.");
         process.ErrorDataReceived += (_, e) => { if (e.Data is not null) Console.Error.WriteLine(e.Data); };
         process.BeginErrorReadLine();
