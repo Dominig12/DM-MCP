@@ -554,7 +554,8 @@ pub(super) fn query(ctx:&dm::Context,p:ProcRef,offset:usize,limit:usize)->Result
         "successors":n.edges.iter().map(|e|json!({"target":e.target,"kind":e.kind})).collect::<Vec<_>>()
     })).collect();
     Ok(json!({
-        "procedure":{"owner":if p.ty().is_root(){"/".to_owned()}else{p.ty().path.clone()},"name":p.name(),"definitionIndex":p.index()},
+        "procedure":{"owner":if p.ty().is_root(){"/".to_owned()}else{p.ty().path.clone()},"name":p.name(),"definitionIndex":p.index(),
+            "symbolId":super::position_index::proc_id(&p.ty().path,p.name(),p.index())},
         "hasBody":has_body,"entry":ENTRY,"exit":EXIT,"unknown":UNKNOWN,"edgeCount":edge_count,
         "nodes":page(rows,offset,limit),"unsupportedConstructs":b.unsupported,
         "allStatementKindsModeled":has_body&&b.unsupported.is_empty(),"complete":false,
@@ -630,7 +631,8 @@ pub(super) fn reaching(ctx:&dm::Context,p:ProcRef,name:&str,binding_node:Option<
     }
     let code=p.get().code.as_ref().ok_or("Procedure has no parsed body")?;
     let params=p.get().parameters.iter().filter(|v|v.name.as_str()==name).count();
-    let procedure=json!({"owner":if p.ty().is_root(){"/".to_owned()}else{p.ty().path.clone()},"name":p.name(),"definitionIndex":p.index()});
+    let procedure=json!({"owner":if p.ty().is_root(){"/".to_owned()}else{p.ty().path.clone()},"name":p.name(),"definitionIndex":p.index(),
+        "symbolId":super::position_index::proc_id(&p.ty().path,p.name(),p.index())});
     // Discover candidate declaration IDs from exactly the same CFG that
     // callers inspect. Selection must never alter node allocation order.
     let mut discovery=Builder::new(None,None,false);
@@ -840,7 +842,8 @@ pub(super) fn dominators(ctx:&dm::Context,p:ProcRef,offset:usize,limit:usize)->R
         "dominanceFrontier":d.frontier[id]
     })).collect();
     Ok(json!({
-        "procedure":{"owner":if p.ty().is_root(){"/".to_owned()}else{p.ty().path.clone()},"name":p.name(),"definitionIndex":p.index()},
+        "procedure":{"owner":if p.ty().is_root(){"/".to_owned()}else{p.ty().path.clone()},"name":p.name(),"definitionIndex":p.index(),
+            "symbolId":super::position_index::proc_id(&p.ty().path,p.name(),p.index())},
         "entry":ENTRY,"reachableNodes":d.rpo.len(),"unreachableNodes":b.nodes.len()-d.rpo.len(),
         "nodes":page(rows,offset,limit),"passes":d.passes,"work":d.work,
         "maxWork":MAX_DOMINANCE_WORK,"maxFrontierEntries":MAX_FRONTIER_ENTRIES,

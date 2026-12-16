@@ -86,20 +86,20 @@ public sealed class DmTools(Workspace workspace)
             : workspace.Semantic("workspace/symbol", new { query }, null, offset, limit, cancellationToken, expectedRevision:expectedRevision);
 
     [McpServerTool(Name = "dm_preprocessor_info"), Description("Get macro and resolved include counts for the active DME preprocessing environment.")]
-    public Task<string> PreprocessorInfo(CancellationToken cancellationToken = default)
-        => workspace.Graph("pp_info", "", null, false, 0, 1, cancellationToken);
+    public Task<string> PreprocessorInfo(long? expectedRevision = null, CancellationToken cancellationToken = default)
+        => workspace.Graph("pp_info", "", null, false, 0, 1, cancellationToken, expectedRevision: expectedRevision);
 
     [McpServerTool(Name = "dm_find_macros"), Description("Search macro names (case-insensitive substring), with historical definition and active use counts.")]
-    public Task<string> FindMacros(string query = "", int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
-        => workspace.Graph("pp_search", "", query, false, offset, limit, cancellationToken);
+    public Task<string> FindMacros(string query = "", int offset = 0, int limit = 30, long? expectedRevision = null, CancellationToken cancellationToken = default)
+        => workspace.Graph("pp_search", "", query, false, offset, limit, cancellationToken, expectedRevision: expectedRevision);
 
     [McpServerTool(Name = "dm_get_macro"), Description("Get historical definitions of an exact case-sensitive macro name: parameters, variadic flag, substitution text, locations and use count.")]
-    public Task<string> GetMacro(string name, int offset = 0, int limit = 20, CancellationToken cancellationToken = default)
-        => workspace.Graph("pp_macro", "", name, false, offset, limit, cancellationToken);
+    public Task<string> GetMacro(string name, int offset = 0, int limit = 20, long? expectedRevision = null, CancellationToken cancellationToken = default)
+        => workspace.Graph("pp_macro", "", name, false, offset, limit, cancellationToken, expectedRevision: expectedRevision);
 
     [McpServerTool(Name = "dm_find_macro_uses"), Description("Find active preprocessor macro uses with exact source and definition locations. Optional workspace-relative or absolute file filter. Nested expansions and inactive code are not indexed.")]
-    public Task<string> FindMacroUses(string name, string file = "", int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
-        => workspace.Graph("pp_uses", file, name, false, offset, limit, cancellationToken);
+    public Task<string> FindMacroUses(string name, string file = "", int offset = 0, int limit = 30, long? expectedRevision = null, CancellationToken cancellationToken = default)
+        => workspace.Graph("pp_uses", file, name, false, offset, limit, cancellationToken, expectedRevision: expectedRevision);
 
     [McpServerTool(Name = "dm_get_macro_dependencies"), Description("Walk bounded candidate macro-name dependencies from historical replacement identifiers. Direction outgoing finds possible providers; incoming finds possible dependents. Includes shortest witnesses, historical source definition samples and root cycle evidence, not resolved expansion edges. Incoming traversal optionally groups observed use annotations by file. Depth 1..16.")]
     public Task<string> MacroDependencies(string name,string direction="outgoing",int maxDepth=3,int offset=0,int limit=30,long? expectedRevision=null,bool includeUseFiles=false,CancellationToken cancellationToken=default)
@@ -111,8 +111,8 @@ public sealed class DmTools(Workspace workspace)
     }
 
     [McpServerTool(Name = "dm_get_includes"), Description("List resolved active include directives (DM, DMM, DMF, DMS) with source and target paths. Filter by file and direction outgoing, incoming or both; empty file lists all.")]
-    public Task<string> GetIncludes(string file = "", string direction = "both", int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
-        => workspace.Graph("pp_includes", file, direction, false, offset, limit, cancellationToken);
+    public Task<string> GetIncludes(string file = "", string direction = "both", int offset = 0, int limit = 30, long? expectedRevision = null, CancellationToken cancellationToken = default)
+        => workspace.Graph("pp_includes", file, direction, false, offset, limit, cancellationToken, expectedRevision: expectedRevision);
 
     [McpServerTool(Name = "dm_get_type"), Description("Inspect direct members and lexical children of a DM type. Separate childrenOffset, varsOffset, procsOffset cursors, each zero-based. Use pages.*.nextOffset and expectedRevision for subsequent pages. Native navigation mode returns DM one-based point locations instead of LSP locations.")]
     public Task<string> GetType(string path, int childrenOffset = 0, int varsOffset = 0, int procsOffset = 0, int limit = 30, long? expectedRevision = null, CancellationToken cancellationToken = default)
@@ -133,20 +133,20 @@ public sealed class DmTools(Workspace workspace)
         => workspace.Graph("const_eval", "", expression, false, 0, 1, cancellationToken);
 
     [McpServerTool(Name = "dm_get_type_context"), Description("Get actual semantic parent_type ancestry and paginated effective vars/procs with declaring or overriding owner and source location. Uses native SpacemanDMM tree.")]
-    public Task<string> Context(string path, int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
-        => workspace.Graph("context", path, null, false, offset, limit, cancellationToken);
+    public Task<string> Context(string path, int offset = 0, int limit = 30, long? expectedRevision = null, CancellationToken cancellationToken = default)
+        => workspace.Graph("context", path, null, false, offset, limit, cancellationToken, expectedRevision: expectedRevision);
 
     [McpServerTool(Name = "dm_get_proc_context"), Description("Get effective proc or verb by type path and name, parameters, declaration, implementation chain including same-type overrides and immediate parent proc target. Does not assert that a body actually calls parent.")]
-    public Task<string> ProcContext(string path, string name, int offset = 0, int limit = 20, CancellationToken cancellationToken = default)
-        => workspace.Graph("proc", path, name, false, offset, limit, cancellationToken);
+    public Task<string> ProcContext(string path, string name, int offset = 0, int limit = 20, long? expectedRevision = null, CancellationToken cancellationToken = default)
+        => workspace.Graph("proc", path, name, false, offset, limit, cancellationToken, expectedRevision: expectedRevision);
 
     [McpServerTool(Name = "dm_get_dispatch_targets"), Description("Class hierarchy analysis of possible procedure implementations for a declared receiver type, grouped by effective definition. Includes actual parent_type reparenting, not runtime allocation or flow analysis.")]
-    public Task<string> DispatchTargets(string path, string name, int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
-        => workspace.Graph("dispatch_targets", path, name, false, offset, limit, cancellationToken);
+    public Task<string> DispatchTargets(string path, string name, int offset = 0, int limit = 30, long? expectedRevision = null, CancellationToken cancellationToken = default)
+        => workspace.Graph("dispatch_targets", path, name, false, offset, limit, cancellationToken, expectedRevision: expectedRevision);
 
     [McpServerTool(Name = "dm_get_virtual_callers"), Description("Additional potential incoming calls to an effective override, through a statically typed ancestor receiver. Separate from direct callers. Includes staticTarget and virtual_candidate resolution. Bounded scan.")]
-    public Task<string> VirtualCallers(string path, string name, int? definitionIndex = null, int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
-        => workspace.Graph("virtual_callers", path, name, false, offset, limit, cancellationToken, definitionIndex);
+    public Task<string> VirtualCallers(string path, string name, int? definitionIndex = null, int offset = 0, int limit = 30, long? expectedRevision = null, CancellationToken cancellationToken = default)
+        => workspace.Graph("virtual_callers", path, name, false, offset, limit, cancellationToken, definitionIndex, expectedRevision: expectedRevision);
 
     [McpServerTool(Name = "dm_get_reaching_definitions"), Description("Bounded may-reaching definitions and use-def/def-use links for one lexical local, catch parameter or parameter. Select an ambiguous binding by bindingNodeId from the CFG or bindingCandidates; entry node 0 is a parameter. Rejects unsupported constructs. Use expectedRevision for pages.")]
     public Task<string> ReachingDefinitions(string path,string name,string variable,int? definitionIndex=null,int offset=0,int limit=30,long? expectedRevision=null,int? bindingNodeId=null,CancellationToken cancellationToken=default)
@@ -245,28 +245,28 @@ public sealed class DmTools(Workspace workspace)
         => workspace.Graph("data_flow",path,name,false,offset,limit,cancellationToken,definitionIndex,expectedRevision:expectedRevision);
 
     [McpServerTool(Name = "dm_get_callees"), Description("List AST call sites in the effective procedure or a specific same-type definitionIndex. Exact parent/global/self targets, declared receiver type static candidates and unresolved calls are explicitly distinguished. Use / for global procs.")]
-    public Task<string> Callees(string path, string name, int? definitionIndex = null, int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
-        => workspace.Graph("callees", path, name, false, offset, limit, cancellationToken, definitionIndex);
+    public Task<string> Callees(string path, string name, int? definitionIndex = null, int offset = 0, int limit = 30, long? expectedRevision = null, CancellationToken cancellationToken = default)
+        => workspace.Graph("callees", path, name, false, offset, limit, cancellationToken, definitionIndex, expectedRevision: expectedRevision);
 
     [McpServerTool(Name = "dm_get_callers"), Description("Find AST call sites targeting a specific effective procedure/definition, including statically typed receivers. Optional unresolved same-name candidates are not confirmed callers. Uses a lazy per-revision reverse call index; paginated. Optional includeVirtual adds a separate virtualCalls page.")]
-    public Task<string> Callers(string path, string name, int? definitionIndex = null, bool includeUnresolved = false, int offset = 0, int limit = 30, bool includeVirtual = false, CancellationToken cancellationToken = default)
-        => workspace.Graph("callers", path, name, includeUnresolved, offset, limit, cancellationToken, definitionIndex, includeVirtual: includeVirtual);
+    public Task<string> Callers(string path, string name, int? definitionIndex = null, bool includeUnresolved = false, int offset = 0, int limit = 30, bool includeVirtual = false, long? expectedRevision = null, CancellationToken cancellationToken = default)
+        => workspace.Graph("callers", path, name, includeUnresolved, offset, limit, cancellationToken, definitionIndex, expectedRevision: expectedRevision, includeVirtual: includeVirtual);
 
     [McpServerTool(Name = "dm_get_call_graph"), Description("Bounded outgoing AST graph. Follows exact and static candidate edges, leaves dynamic targets unresolved, handles recursion. Depth 1-5, maxNodes 1-50, at most 200 call sites.")]
-    public Task<string> CallGraph(string path, string name, int? definitionIndex = null, int depth = 2, int maxNodes = 30, CancellationToken cancellationToken = default)
-        => workspace.Graph("callgraph", path, name, false, 0, maxNodes, cancellationToken, definitionIndex, depth);
+    public Task<string> CallGraph(string path, string name, int? definitionIndex = null, int depth = 2, int maxNodes = 30, long? expectedRevision = null, CancellationToken cancellationToken = default)
+        => workspace.Graph("callgraph", path, name, false, 0, maxNodes, cancellationToken, definitionIndex, depth, expectedRevision: expectedRevision);
 
     [McpServerTool(Name = "dm_get_change_impact"), Description("Reverse breadth-first traversal of potential callers of a procedure definition, including transitive dependents. Exact, static-candidate and optional virtual-candidate witnesses are distinguished; unresolved name matches are counted but not followed. Depth 1-5, maxAffected 1-50.")]
-    public Task<string> ChangeImpact(string path, string name, int? definitionIndex = null, int depth = 2, int maxAffected = 30, bool includeStaticCandidates = true, bool includeVirtual = false, CancellationToken cancellationToken = default)
-        => workspace.Graph("impact", path, name, includeStaticCandidates, 0, maxAffected, cancellationToken, definitionIndex, depth, includeVirtual: includeVirtual);
+    public Task<string> ChangeImpact(string path, string name, int? definitionIndex = null, int depth = 2, int maxAffected = 30, bool includeStaticCandidates = true, bool includeVirtual = false, long? expectedRevision = null, CancellationToken cancellationToken = default)
+        => workspace.Graph("impact", path, name, includeStaticCandidates, 0, maxAffected, cancellationToken, definitionIndex, depth, expectedRevision: expectedRevision, includeVirtual: includeVirtual);
 
     [McpServerTool(Name = "dm_find_subtypes"), Description("Find actual semantic descendants (including parent_type reparenting), not lexical path prefixes. Set direct=true for immediate children.")]
-    public Task<string> Subtypes(string path, bool direct = false, int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
-        => workspace.Graph("subtypes", path, null, direct, offset, limit, cancellationToken);
+    public Task<string> Subtypes(string path, bool direct = false, int offset = 0, int limit = 30, long? expectedRevision = null, CancellationToken cancellationToken = default)
+        => workspace.Graph("subtypes", path, null, direct, offset, limit, cancellationToken, expectedRevision: expectedRevision);
 
     [McpServerTool(Name = "dm_find_overrides"), Description("Find descendant types that define the named inherited procedure. Reports locations and same-type definition counts; does not resolve runtime dispatch.")]
-    public Task<string> Overrides(string path, string name, int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
-        => workspace.Graph("overrides", path, name, false, offset, limit, cancellationToken);
+    public Task<string> Overrides(string path, string name, int offset = 0, int limit = 30, long? expectedRevision = null, CancellationToken cancellationToken = default)
+        => workspace.Graph("overrides", path, name, false, offset, limit, cancellationToken, expectedRevision: expectedRevision);
 
     [McpServerTool(Name = "dm_document_symbols"), Description("List semantic symbols for a .dm source file relative to the project root.")]
     public Task<string> Symbols(string file, int offset = 0, int limit = 30, long? expectedRevision = null, CancellationToken cancellationToken = default)

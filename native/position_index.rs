@@ -746,6 +746,36 @@ fn symbol_id(v:&Value)->Option<String>{
         _=>None,
     }
 }
+fn document_symbol_id(ctx:&dm::Context,tree:&ObjectTree,f:&FileAnnotations,start:dm::Location,end:dm::Location,a:&Annotation)->Option<String>{
+    match a{
+        Annotation::TreeBlock(parts)=>type_for(tree,parts).map(|t|type_id(&t.path)),
+        Annotation::ProcHeader(parts,_)=>{
+            let (ty,name)=proc_owner(tree,parts)?;
+            let mut defs=ty.iter_self_procs().filter(|p|p.name()==name.as_str()
+                &&p.get().location.file==f.file&&start<=p.get().location&&p.get().location<=end);
+            let p=defs.next()?;
+            if defs.next().is_some(){return None;}
+            Some(proc_id(&ty.path,&name,p.index()))
+        }
+        Annotation::Variable(parts)=>{
+            let name=parts.last()?.as_str();
+            let within=|location:dm::Location|location.file==f.file&&start<=location&&location<=end;
+            let mut found=None;
+            for count in 0..parts.len(){
+                let Some(ty)=type_for(tree,&parts[..count]) else{continue;};
+                let Some(v)=ty.get().vars.get(name) else{continue;};
+                if within(v.value.location)||ty.get_var_declaration(name).is_some_and(|d|within(d.location)){
+                    if found.is_some(){return None;}
+                    found=symbol_id(&var_value(ctx,ty,name,v.value.location,"field_declaration"));
+                }
+            }
+            found
+        }
+        Annotation::LocalVarScope(_,name)=>declaration_id("local",name,&loc(ctx,start)),
+        Annotation::MacroDefinition(name)=>declaration_id("macro",name,&loc(ctx,start)),
+        _=>None,
+    }
+}
 fn same_symbol(a:&Value,b:&Value)->bool{
     symbol_id(a).is_some_and(|id|symbol_id(b).as_ref()==Some(&id))
 }
@@ -1755,12 +1785,14 @@ impl PositionIndex{
                     Annotation::MacroDefinition(name)=>("macro",name.to_string(),None),
                     _=>continue
                 };
-                rows.push((span.start,span.end,kind,name,path));
+                let symbol_id=document_symbol_id(ctx,tree,f,span.start,span.end,a);
+                rows.push((span.start,span.end,kind,name,path,symbol_id));
             }
             rows.sort();rows.dedup();
             let total=rows.len();let start=offset.min(total);let mut bytes=0;
-            let items:Vec<_>=rows.into_iter().skip(start).take(limit).map(|(a,b,kind,name,path)|json!({
-                "kind":kind,"name":name,"path":path,"location":loc(ctx,a),"range":{"start":loc(ctx,a),"endInclusive":loc(ctx,b)}
+            let items:Vec<_>=rows.into_iter().skip(start).take(limit).map(|(a,b,kind,name,path,symbol_id)|json!({
+                "kind":kind,"name":name,"path":path,"symbolId":symbol_id,
+                "location":loc(ctx,a),"range":{"start":loc(ctx,a),"endInclusive":loc(ctx,b)}
             })).take_while(|v|{bytes+=v.to_string().len();bytes<=80_000}).collect();
             let next=start+items.len();
             return Ok(json!({"file":path,"total":total,"offset":start,"returned":items.len(),

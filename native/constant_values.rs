@@ -73,9 +73,9 @@ fn hierarchy(ty:TypeRef<'_>)->Result<Vec<TypeRef<'_>>,String>{
     }
     Ok(result)
 }
-fn definition(ctx:&dm::Context,t:TypeRef<'_>,v:&TypeVar)->Value{
+fn definition(ctx:&dm::Context,t:TypeRef<'_>,v:&TypeVar,symbol_id:Option<&str>)->Value{
     let c=v.value.constant.as_ref();
-    json!({"owner":owner(t),"location":loc(ctx,v.value.location),
+    json!({"owner":owner(t),"symbolId":symbol_id,"location":loc(ctx,v.value.location),
         "isDeclaration":v.declaration.is_some(),"hasInitializer":v.value.expression.is_some(),
         "state":if c.is_some(){"available"}else{"not_evaluated"},
         "initialValue":c.map(value)})
@@ -103,19 +103,21 @@ pub(super) fn query(ctx:&dm::Context,tree:&ObjectTree,q:&Value,offset:usize,limi
             let &(effective_owner,effective)=defs.first().ok_or("Unknown variable on requested type")?;
             let decl=defs.iter().find_map(|&(t,v)|v.declaration.as_ref().map(|d|json!({
                 "owner":owner(t),"location":loc(ctx,d.location),
+                "symbolId":super::position_index::declaration_id("var",name,&loc(ctx,d.location)),
                 "typePath":d.var_type.type_path.to_string(),
                 "flags":format!("{:?}",d.var_type.flags),
                 "isConst":d.var_type.flags.is_const(),"isStatic":d.var_type.flags.is_static(),
                 "isTmp":d.var_type.flags.is_tmp()
             })));
+            let symbol_id=decl.as_ref().and_then(|d|d["symbolId"].as_str()).map(str::to_owned);
             let total=defs.len();
             let start=offset.min(total);
             let mut bytes=0;
-            let items:Vec<_>=defs.iter().skip(start).take(limit).map(|&(t,v)|definition(ctx,t,v))
+            let items:Vec<_>=defs.iter().skip(start).take(limit).map(|&(t,v)|definition(ctx,t,v,symbol_id.as_deref()))
                 .take_while(|v|{bytes+=v.to_string().len();bytes<=80_000}).collect();
             let end=start+items.len();
-            Ok(json!({"path":path,"name":name,"coverage":coverage,"declaration":decl,
-                "effective":definition(ctx,effective_owner,effective),
+            Ok(json!({"path":path,"name":name,"symbolId":symbol_id,"coverage":coverage,"declaration":decl,
+                "effective":definition(ctx,effective_owner,effective,symbol_id.as_deref()),
                 "definitions":{"total":total,"offset":start,"nextOffset":if end<total&&end>start{Some(end)}else{None},
                     "oversizedItem":end==start&&start<total,"items":items}}))
         }
@@ -134,13 +136,15 @@ pub(super) fn query(ctx:&dm::Context,tree:&ObjectTree,q:&Value,offset:usize,limi
             let total=matches.len();
             let start=offset.min(total);
             let mut bytes=0;
-            let items:Vec<_>=matches.into_iter().skip(start).take(limit).map(|(name,t,v,d)|json!({
-                "name":name,"owner":owner(t),"location":loc(ctx,v.value.location),
-                "typePath":d.map(|d|d.var_type.type_path.to_string()),
-                "isConst":d.is_some_and(|d|d.var_type.flags.is_const()),
-                "hasInitializer":v.value.expression.is_some(),
-                "valueAvailable":v.value.constant.is_some()
-            })).take_while(|v|{bytes+=v.to_string().len();bytes<=100_000}).collect();
+            let items:Vec<_>=matches.into_iter().skip(start).take(limit).map(|(name,t,v,d)|{
+                let symbol_id=d.and_then(|d|super::position_index::declaration_id("var",name,&loc(ctx,d.location)));
+                json!({"name":name,"owner":owner(t),"symbolId":symbol_id,"location":loc(ctx,v.value.location),
+                    "typePath":d.map(|d|d.var_type.type_path.to_string()),
+                    "isConst":d.is_some_and(|d|d.var_type.flags.is_const()),
+                    "hasInitializer":v.value.expression.is_some(),
+                    "valueAvailable":v.value.constant.is_some()
+                })
+            }).take_while(|v|{bytes+=v.to_string().len();bytes<=100_000}).collect();
             let end=start+items.len();
             Ok(json!({"path":path,"query":name,"onlyConst":only_const,"coverage":coverage,
                 "variables":{"total":total,"offset":start,"nextOffset":if end<total&&end>start{Some(end)}else{None},

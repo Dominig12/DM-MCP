@@ -6,7 +6,7 @@ use dm::objtree::ObjectTree;
 use serde_json::{Value,json};
 use std::collections::{BTreeMap,BTreeSet};
 
-struct Site{owner:String,name:String,kind:&'static str,location:dm::Location}
+struct Site{owner:String,name:String,kind:&'static str,location:dm::Location,definition_index:Option<usize>}
 #[derive(Default)]
 pub(super) struct ResourceIndex{
     sites:BTreeMap<String,Vec<Site>>,
@@ -53,12 +53,12 @@ impl ResourceIndex{
                 if let Some(c)=&var.value.constant{
                     let mut paths=BTreeSet::new();let mut budget=10000;
                     collect(c,&mut paths,0,&mut budget,&mut next.partial);
-                    for path in paths{next.add(path,Site{owner:owner.to_owned(),name:name.to_string(),kind:"initial_value",location:var.value.location})?;}
+                    for path in paths{next.add(path,Site{owner:owner.to_owned(),name:name.to_string(),kind:"initial_value",location:var.value.location,definition_index:None})?;}
                 }
             }
             for p in ty.iter_self_procs(){
                 for (path,location) in call_analysis::resource_literals(tree,p){
-                    next.add(path,Site{owner:owner.to_owned(),name:p.name().to_owned(),kind:"proc_literal",location})?;
+                    next.add(path,Site{owner:owner.to_owned(),name:p.name().to_owned(),kind:"proc_literal",location,definition_index:Some(p.index())})?;
                 }
             }
         }
@@ -89,7 +89,15 @@ impl ResourceIndex{
             for s in sites{
                 let i=total;total+=1;
                 if i<offset||items.len()>=limit||capped{continue;}
-                let v=json!({"resource":path,"owner":s.owner,"name":s.name,"kind":s.kind,"location":loc(ctx,s.location)});
+                let symbol_id=if let Some(index)=s.definition_index{
+                    Some(super::position_index::proc_id(&s.owner,&s.name,index))
+                }else{
+                    tree.find(if s.owner=="/"{""}else{s.owner.as_str()})
+                        .and_then(|ty|ty.get_var_declaration(&s.name))
+                        .filter(|d|!d.location.is_builtins()&&d.location.file!=dm::FileId::UNKNOWN)
+                        .and_then(|d|super::position_index::declaration_id("var",&s.name,&loc(ctx,d.location)))
+                };
+                let v=json!({"resource":path,"owner":s.owner,"name":s.name,"kind":s.kind,"symbolId":symbol_id,"location":loc(ctx,s.location)});
                 bytes+=v.to_string().len();if bytes>100_000{capped=true;continue;}items.push(v);
             }
         }

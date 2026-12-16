@@ -2,7 +2,7 @@
 
 Local developer toolkit for BYOND Dream Maker. The .NET 10 MCP host uses a native SpacemanDMM worker for semantic analysis. LSP is an optional navigation backend. The MCP client starts the executable locally. SS13 and BlueMoon Station serve as compatibility fixtures.
 
-[Roadmap](ROADMAP.md) · [Development progress](DEVELOPMENT_PROGRESS.md) · [Benchmarks](BENCHMARKS.md) · [Agent instructions](AGENTS.md) · [Active development backlog](NEXT_STEPS.md)
+[Roadmap](ROADMAP.md) · [Development progress](DEVELOPMENT_PROGRESS.md) · [Benchmarks](BENCHMARKS.md) · [Agent instructions](AGENTS.md) · [Active development backlog](NEXT_STEPS.md) · [Semantic identity audit](docs/semantic-identity-audit.md)
 
 ## Install / update
 
@@ -258,6 +258,10 @@ A separate bounded graph-response cache reuses deterministic results within a gr
 Opt in with DM_MCP_SNAPSHOT_DIR pointing to an existing directory outside the workspace. dm_snapshot_capture saves a per-workspace/DME manifest of SHA-256 hashes for .dm, .dme, .dmm, .dmf, .dms, .dmp and .toml files, plus active include and macro-definition-to-use file edges from a fresh native parse. The native worker must be available by absolute path (the packaged tool is found automatically). Capture hashes sources before and after the fresh parse, checks the host revision and native worker fingerprint, rejects partial parses and records excluded external edges/unknown macro locations. It intentionally drops the old semantic graph; ordinary queries subsequently reparse. Existing baseline replacement requires its exact ID; writes use an exclusive lock and staged replacement. dm_snapshot_info returns that ID. dm_snapshot_compare works across host restarts, including same-size edits with preserved timestamps, reports historical reverse includes and macro use candidates and does not start a semantic worker. Pass expectedSnapshot and expectedFingerprint for pagination.
 
 Limits: 50,000 source files, 200,000 filesystem entries, 64 MiB per file, 2 GiB hashed content per scan, 100,000 edges of each kind, 8 MiB native edge export and 32 MiB manifest. VCS directories and links are skipped; unsupported extensions, external dependencies and runtime data are not fingerprinted. Hashes are observations, not a transactional filesystem snapshot. Matching hashes do not authorize semantic reuse. No automatic baseline updates, remote sync, or source modification.
+
+## Semantic identity and revision guarantees
+
+Every successful Graph response carries the host workspace `revision`; errors carry the current revision. State-dependent Graph tools accept `expectedRevision`, including context, call graph, subtypes/overrides, document symbols, preprocessor, resource, diagnostic, flow and execution-planning queries. A stale revision rejects the query instead of combining pages or plans across indexes. Native document symbols, type/proc context, var context/list, macro history/uses, resource references, call/flow results and CFG/SSA procedure objects expose canonical version-1 SymbolIds where the declaration/definition is verified; builtin-derived, ambiguous or unsupported identities remain explicit `null`/unknown values. See [the semantic identity and revision audit](docs/semantic-identity-audit.md) for identity shapes, coverage and gaps.
 
 ## Native navigation and single-resident worker mode
 

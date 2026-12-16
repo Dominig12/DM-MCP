@@ -346,13 +346,13 @@ public sealed class Workspace : IDisposable
                 if (current != Interlocked.Read(ref revision)) continue;
                 if (answer.TryGetProperty("error", out var error))
                     return JsonSerializer.Serialize(new { error = error.GetString(), revision = current });
-                if (method is "diagnostics" or "var_context" or "var_list" or "resource_refs" or "resource_types" or "resource_names" or "pp_dependencies" or "pp_macro_dependencies" or "pp_membership" or "runtime_procs" or "procedure_inventory" or "profile_coverage" or "native_symbols" or "native_type" or "native_document" or "native_definition" or "native_hover" or "native_implementations" or "native_references" or "native_rename_conflicts" or "native_source_origin" or "native_reference_shard" or "data_flow" or "control_flow" or "reaching_definitions" or "dominators" or "ssa" or "interprocedural_flow" or "procedure_summary" or "signature_change" or "type_move" or "type_move_dependencies" or "type_move_expressions" or "type_move_constants" or "type_move_headers")
-                {
-                    var data = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(answer.GetProperty("result").GetRawText())!;
-                    data["revision"] = JsonSerializer.SerializeToElement(current);
-                    return CacheGraphResult(cacheKey,JsonSerializer.Serialize(data));
-                }
-                return CacheGraphResult(cacheKey,answer.GetProperty("result").GetRawText());
+                var raw=answer.GetProperty("result").GetRawText();
+                using var document=JsonDocument.Parse(raw);
+                if(document.RootElement.ValueKind!=JsonValueKind.Object)
+                    return CacheGraphResult(cacheKey,raw);
+                var data=JsonSerializer.Deserialize<Dictionary<string,JsonElement>>(raw)!;
+                data["revision"]=JsonSerializer.SerializeToElement(current);
+                return CacheGraphResult(cacheKey,JsonSerializer.Serialize(data));
             }
             throw new InvalidOperationException("Workspace changed during graph analysis; retry after edits settle.");
         }

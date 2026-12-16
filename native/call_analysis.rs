@@ -806,7 +806,11 @@ pub(super) fn type_move_body_bindings<'a>(tree:&'a ObjectTree,p:ProcRef<'a>,
     let calls=v.sites.into_iter().map(|site|json!({
         "name":site.name,"kind":site.kind,"resolution":site.resolution,
         "receiverType":site.receiver_type.as_deref().map(path),
-        "target":site.target.map(|t|json!({"owner":path(&t.owner),"name":t.name,"definitionIndex":t.index}))
+        "target":site.target.map(|t|{
+            let owner=path(&t.owner);
+            json!({"owner":owner,"name":t.name,"definitionIndex":t.index,
+                "symbolId":super::position_index::proc_id(&owner,&t.name,t.index)})
+        })
     })).collect::<Vec<_>>();
     for field in &mut probe.fields{
         for key in ["receiverType","valueOwner","declarationOwner"]{

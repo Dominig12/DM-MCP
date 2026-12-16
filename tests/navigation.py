@@ -144,6 +144,15 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         doc=call("dm_document_symbols",file="probe.dm",limit=100)
         assert doc["backend"]=="native" and any(v["name"]=="probe_run" for v in doc["items"]),doc
         assert any(v["name"]=="probe_value" for v in doc["items"]),doc
+        doc_page=call("dm_document_symbols",file="probe.dm",limit=1)
+        assert doc_page["revision"]==doc["revision"] and doc_page["nextOffset"]==1,doc_page
+        doc_second=call("dm_document_symbols",file="probe.dm",limit=1,offset=doc_page["nextOffset"],expectedRevision=doc_page["revision"])
+        assert doc_second["items"]==doc["items"][1:2],doc_second
+        stale_doc=call("dm_document_symbols",file="probe.dm",limit=1,expectedRevision=doc["revision"]+1)
+        assert "error" in stale_doc,stale_doc
+        full_tree=call("dm_get_type",path="/datum/probe",limit=100)
+        probe_proc_tree=next(v for v in full_tree["procs"] if v["name"]=="probe_run")
+        invoke_tree=next(v for v in full_tree["procs"] if v["name"]=="invoke_probe")
         definition=call("dm_get_definition",file="probe.dm",line=5,column=17)
         assert definition["items"][0]["name"]=="probe_value",definition
         assert definition["items"][0]["location"]["line"]==3,definition
@@ -159,6 +168,50 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         field_search=call("dm_search_symbols",query="var/probe_value")
         assert any(n["symbolId"]==field_id for n in field_search["items"]),field_search
         assert tree["vars"][0]["symbolId"]==field_id,tree
+        doc_field=next(v for v in doc["items"] if v["kind"]=="var" and v["name"]=="probe_value" and v["location"]["line"]==3)
+        assert doc_field["symbolId"]==field_id,doc
+        doc_proc=next(v for v in doc["items"] if v["kind"]=="proc" and v["name"]=="probe_run")
+        assert doc_proc["symbolId"]==probe_proc_tree["symbolId"],(doc_proc,probe_proc_tree)
+        doc_type=next(v for v in doc["items"] if v["kind"]=="type" and v["name"]=="probe")
+        assert doc_type["symbolId"]==tree["symbolId"],(doc_type,tree)
+        var_context=call("dm_get_var_context",path="/datum/probe",name="probe_value",limit=100)
+        assert var_context["symbolId"]==field_id and var_context["declaration"]["symbolId"]==field_id,var_context
+        assert var_context["effective"]["symbolId"]==field_id,var_context
+        assert all(v["symbolId"]==field_id for v in var_context["definitions"]["items"]),var_context
+        var_list=call("dm_list_variables",path="/datum/probe",query="probe_value")
+        assert next(v for v in var_list["variables"]["items"] if v["name"]=="probe_value")["symbolId"]==field_id,var_list
+        type_context=call("dm_get_type_context",path="/datum/probe",limit=100)
+        assert type_context["symbolId"]==tree["symbolId"] and type_context["revision"]==tree["revision"],type_context
+        assert next(v for v in type_context["ancestry"] if v["path"]=="/datum/probe")["symbolId"]==tree["symbolId"],type_context
+        context_members={v["name"]:v for v in type_context["members"]["items"]}
+        assert context_members["probe_value"]["symbolId"]==field_id,type_context
+        assert context_members["probe_run"]["symbolId"]==probe_proc_tree["symbolId"],type_context
+        context_page=call("dm_get_type_context",path="/datum/probe",limit=1)
+        assert context_page["members"]["nextOffset"]==1,context_page
+        context_second=call("dm_get_type_context",path="/datum/probe",limit=1,offset=1,expectedRevision=context_page["revision"])
+        assert context_second["members"]["items"]==type_context["members"]["items"][1:2],context_second
+        stale_context=call("dm_get_type_context",path="/datum/probe",expectedRevision=type_context["revision"]+1)
+        assert "error" in stale_context,stale_context
+        subtypes=call("dm_find_subtypes",path="/datum/probe",limit=100)
+        assert subtypes["symbolId"]==tree["symbolId"] and subtypes["revision"]==tree["revision"],subtypes
+        assert len(subtypes["matches"]["items"])>=2 and all(v["symbolId"] for v in subtypes["matches"]["items"]),subtypes
+        first_subtype=subtypes["matches"]["items"][0]
+        first_subtype_tree=call("dm_get_type",path=first_subtype["path"],limit=1)
+        assert first_subtype["symbolId"]==first_subtype_tree["symbolId"],(first_subtype,first_subtype_tree)
+        subtype_page=call("dm_find_subtypes",path="/datum/probe",limit=1)
+        assert subtype_page["matches"]["nextOffset"]==1,subtype_page
+        subtype_second=call("dm_find_subtypes",path="/datum/probe",limit=1,offset=1,expectedRevision=subtype_page["revision"])
+        assert subtype_second["matches"]["items"]==subtypes["matches"]["items"][1:2],subtype_second
+        stale_subtypes=call("dm_find_subtypes",path="/datum/probe",expectedRevision=subtypes["revision"]+1)
+        assert "error" in stale_subtypes,stale_subtypes
+        overrides=call("dm_find_overrides",path="/datum/probe",name="probe_run",limit=100)
+        assert overrides["symbolId"]==tree["symbolId"] and overrides["revision"]==tree["revision"],overrides
+        override=next(v for v in overrides["matches"]["items"] if v["owner"]=="/datum/probe/child_a")
+        child_tree=call("dm_get_type",path="/datum/probe/child_a",limit=100)
+        child_proc=next(v for v in child_tree["procs"] if v["name"]=="probe_run" and v["definitionIndex"]==override["definitionIndex"])
+        assert override["symbolId"]==child_proc["symbolId"],(override,child_proc)
+        stale_overrides=call("dm_find_overrides",path="/datum/probe",name="probe_run",expectedRevision=overrides["revision"]+1)
+        assert "error" in stale_overrides,stale_overrides
         handle=definition["items"][0]["symbolHandle"]
         handle_refs=call("dm_find_symbol_references",symbolHandle=handle,expectedRevision=definition["revision"],referenceFiles=["other.dm"])
         assert handle_refs["symbol"]["symbolId"]==field_id and handle_refs["total"]==2,handle_refs
@@ -173,6 +226,16 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         column=source[line-1].index("probe_run")+2
         proc_hover=call("dm_hover",file="probe.dm",line=line,column=column)
         assert proc_hover["items"][0]["name"]=="probe_run" and "parameters" in proc_hover["items"][0],proc_hover
+        proc_symbol_id=proc_hover["items"][0]["symbolId"]
+        assert proc_symbol_id==probe_proc_tree["symbolId"],(proc_hover,probe_proc_tree)
+        proc_context=call("dm_get_proc_context",path="/datum/probe",name="probe_run",limit=100)
+        assert proc_context["symbolId"]==proc_symbol_id and proc_context["revision"]==tree["revision"],proc_context
+        assert proc_context["implementations"]["items"][0]["symbolId"]==proc_symbol_id,proc_context
+        scope_context=call("dm_get_proc_context",path="/datum/probe",name="scope_probe",limit=100)
+        scope_param=scope_context["implementations"]["items"][0]["parameters"][0]
+        assert scope_param["symbolId"],scope_context
+        stale_proc_context=call("dm_get_proc_context",path="/datum/probe",name="probe_run",expectedRevision=tree["revision"]+1)
+        assert "error" in stale_proc_context,stale_proc_context
         implementations=call("dm_find_implementations",file="probe.dm",line=line,column=column)
         assert implementations["status"]=="dispatch_candidates" and implementations["total"]>=2,implementations
         assert any(v["target"]["owner"]=="/datum/probe/child_a" for v in implementations["items"]),implementations
@@ -186,12 +249,57 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert second_macro["status"]=="macro_uses" and second_macro["total"]==1,second_macro
         assert macro_refs["symbol"]["location"]!=second_macro["symbol"]["location"],second_macro
         assert macro_refs["symbol"]["symbolId"]!=second_macro["symbol"]["symbolId"],second_macro
+        macro_def_row=next(v for v in doc["items"] if v["kind"]=="macro" and v["name"]=="PROBE_MACRO" and v["location"]["line"]==1)
+        assert macro_def_row["symbolId"]==macro_refs["symbol"]["symbolId"],(macro_def_row,macro_refs)
+        macro_history=call("dm_get_macro",name="PROBE_MACRO",limit=100)
+        assert macro_history["revision"]==tree["revision"],macro_history
+        assert any(d["symbolId"]==macro_refs["symbol"]["symbolId"] for d in macro_history["definitions"]["items"]),macro_history
+        macro_uses=call("dm_find_macro_uses",name="PROBE_MACRO",limit=100)
+        assert macro_uses["revision"]==tree["revision"] and all(v["definitionSymbolId"] for v in macro_uses["uses"]["items"]),macro_uses
+        macro_page=call("dm_get_macro",name="PROBE_MACRO",limit=1)
+        assert macro_page["definitions"]["nextOffset"]==1,macro_page
+        macro_second=call("dm_get_macro",name="PROBE_MACRO",limit=1,offset=1,expectedRevision=macro_page["revision"])
+        assert len(macro_second["definitions"]["items"])==1,macro_second
+        for tool,args in (("dm_preprocessor_info",{}),("dm_find_macros",{"query":"PROBE_MACRO"}),
+                          ("dm_get_macro",{"name":"PROBE_MACRO"}),("dm_find_macro_uses",{"name":"PROBE_MACRO"}),
+                          ("dm_get_includes",{}),("dm_get_callees",{"path":"/datum/probe","name":"invoke_probe"}),
+                          ("dm_get_callers",{"path":"/datum/probe","name":"probe_run"}),
+                          ("dm_get_call_graph",{"path":"/datum/probe","name":"invoke_probe"}),
+                          ("dm_get_change_impact",{"path":"/datum/probe","name":"probe_run"}),
+                          ("dm_get_dispatch_targets",{"path":"/datum/probe","name":"probe_run"}),
+                          ("dm_get_virtual_callers",{"path":"/datum/probe/child_a","name":"probe_run"})):
+            response=call(tool,**args)
+            assert response["revision"]==tree["revision"],(tool,response)
+            stale_response=call(tool,**args,expectedRevision=response["revision"]+1)
+            assert "error" in stale_response and stale_response.get("revision")==response["revision"],(tool,stale_response)
+        callees=call("dm_get_callees",path="/datum/probe",name="invoke_probe",limit=100)
+        assert callees["procedure"]["symbolId"]==invoke_tree["symbolId"],callees
+        probe_call=next(v for v in callees["calls"]["items"] if v["name"]=="probe_run")
+        assert probe_call["source"]["symbolId"]==invoke_tree["symbolId"],callees
+        assert probe_call["target"]["symbolId"]==probe_proc_tree["symbolId"],callees
+        callers=call("dm_get_callers",path="/datum/probe",name="probe_run",limit=100)
+        assert callers["procedure"]["symbolId"]==probe_proc_tree["symbolId"],callers
+        caller_row=next(v for v in callers["calls"]["items"] if v["source"]["name"]=="invoke_probe")
+        assert caller_row["source"]["symbolId"]==invoke_tree["symbolId"],callers
+        call_graph=call("dm_get_call_graph",path="/datum/probe",name="invoke_probe",limit=100)
+        assert call_graph["procedure"]["symbolId"]==invoke_tree["symbolId"],call_graph
+        assert all(v["symbolId"] for v in call_graph["nodes"]),call_graph
+        impact=call("dm_get_change_impact",path="/datum/probe",name="probe_run",limit=100)
+        assert impact["procedure"]["symbolId"]==probe_proc_tree["symbolId"],impact
+        assert all(v["procedure"]["symbolId"] for v in impact["impact"]["affected"]),impact
+        dispatch=call("dm_get_dispatch_targets",path="/datum/probe",name="probe_run",limit=100)
+        assert dispatch["staticTarget"]["symbolId"]==probe_proc_tree["symbolId"],dispatch
+        assert all(v["target"]["symbolId"] for v in dispatch["targets"]["items"]),dispatch
         parent_line=next(i for i,v in enumerate(source,1) if "return ..()" in v)
         parent_col=source[parent_line-1].index("..")+1
         parent_target=call("dm_find_implementations",file="probe.dm",line=parent_line,column=parent_col)
         assert parent_target["status"]=="explicit_parent" and parent_target["total"]==1,parent_target
         field=call("dm_find_references",file="probe.dm",line=5,column=17)
         assert field["status"]=="scoped_symbol_uses" and field["total"]==1 and not field["complete"],field
+        field_identity=call("dm_find_references",file="probe.dm",line=5,column=17,expectedRevision=field["revision"],expectedSymbolId=field_id)
+        assert field_identity["items"]==field["items"],field_identity
+        wrong_field_identity=call("dm_find_references",file="probe.dm",line=5,column=17,expectedRevision=field["revision"],expectedSymbolId=tree["symbolId"])
+        assert "error" in wrong_field_identity,wrong_field_identity
         cross=call("dm_find_references",file="probe.dm",line=5,column=17,referenceFiles=["other.dm"])
         assert cross["total"]==2 and cross["scannedFiles"]==2,cross
         # Both selected files have resolved shards from the handle lookup.
@@ -211,6 +319,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert local["symbol"]["kind"]=="local" and local["total"]==2,local
         parameter=at("local_value += amount","amount")
         assert parameter["symbol"]["kind"]=="parameter" and parameter["total"]==2,parameter
+        assert scope_param["symbolId"]==parameter["symbol"]["symbolId"],(scope_param,parameter)
         types=at("return /datum/probe","/datum/probe",referenceFiles=["other.dm"],limit=1)
         assert types["symbol"]["kind"]=="type" and types["total"]>=2 and types["nextOffset"]==1,types
         second=at("return /datum/probe","/datum/probe",referenceFiles=["other.dm"],offset=1,limit=1,expectedRevision=types["revision"])
@@ -389,6 +498,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert flow_next["events"]["items"]==[assignment],flow_next
         cfg=call("dm_get_control_flow",path="/",name="cfg_probe",limit=100)
         assert cfg["hasBody"] and cfg["allStatementKindsModeled"] and not cfg["complete"],cfg
+        assert cfg["procedure"]["symbolId"] and cfg["procedure"]["owner"]=="/" and cfg["procedure"]["name"]=="cfg_probe",cfg
         nodes={v["id"]:v for v in cfg["nodes"]["items"]}
         assert len(nodes)==cfg["nodes"]["total"],cfg
         assert all(e["target"] in nodes for n in nodes.values() for e in n["successors"]),cfg
@@ -681,6 +791,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
             label_graphs[proc_name]=graph
         rd=call("dm_get_reaching_definitions",path="/",name="rd_probe",variable="value",limit=100)
         assert rd["status"]=="analyzed" and rd["bindingKind"]=="local" and len(rd["definitions"])==4,rd
+        assert rd["procedure"]["symbolId"],rd
         rd_nodes={v["id"]:v for v in rd["nodes"]["items"]}
         ret=next(v for v in rd_nodes.values() if v["kind"]=="return")
         assert ret["reads"] and len(ret["reachingDefinitions"])==3,rd
@@ -857,6 +968,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
             actual={n["id"]:n for n in dom["nodes"]["items"]}
             original={n["id"]:n for n in graph["nodes"]["items"]}
             assert set(actual)==set(original),dom
+            assert dom["procedure"]["symbolId"]==graph["procedure"]["symbolId"],dom
             reachable={n for n,v in original.items() if v["reachableInGraph"]}
             entry=graph["entry"]
             pred={n:{p for p in reachable if any(e["target"]==n for e in original[p]["successors"])} for n in reachable}
@@ -887,6 +999,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
             if binding is not None:args["bindingNodeId"]=binding
             ssa=call("dm_get_ssa",**args)
             assert ssa["status"]=="analyzed" and ssa["undefinedVersion"]==0 and not ssa["complete"],ssa
+            assert ssa["procedure"]["symbolId"]==reference["procedure"]["symbolId"],ssa
             ss_nodes={n["id"]:n for n in ssa["nodes"]["items"]}
             rr_nodes={n["id"]:n for n in reference["nodes"]["items"]}
             assert set(ss_nodes)==set(rr_nodes),ssa

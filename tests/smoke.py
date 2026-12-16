@@ -111,12 +111,17 @@ try:
     context = call(80, "dm_get_type_context", dict(path="/datum/dm_mcp_reparented", limit=100))
     assert context["ancestry"][1]["path"] == "/datum/dm_mcp_probe", context
     assert context["ancestry"][0]["parentPath"] == "/datum", context
+    assert context["symbolId"] and all(v["symbolId"] for v in context["ancestry"]), context
     assert any(v["name"] == "value" and v["owner"] == "/datum/dm_mcp_probe" for v in context["members"]["items"]), context
     assert any(v["name"] == "probe_action" and v["owner"] == "/datum/dm_mcp_reparented" for v in context["members"]["items"]), context
+    assert next(v for v in context["members"]["items"] if v["name"] == "value")["symbolId"], context
+    assert next(v for v in context["members"]["items"] if v["name"] == "probe_action")["symbolId"], context
     subtypes = call(81, "dm_find_subtypes", dict(path="/datum/dm_mcp_probe"))
     assert [v["path"] for v in subtypes["matches"]["items"]] == ["/datum/dm_mcp_reparented"], subtypes
+    assert subtypes["symbolId"] and all(v["symbolId"] for v in subtypes["matches"]["items"]), subtypes
     overrides = call(82, "dm_find_overrides", dict(path="/datum/dm_mcp_probe", name="probe_action"))
     assert [v["owner"] for v in overrides["matches"]["items"]] == ["/datum/dm_mcp_reparented"], overrides
+    assert overrides["symbolId"] and all(v["symbolId"] for v in overrides["matches"]["items"]), overrides
     assert call(83, "dm_index_status", {})["graphStarts"] == 1
     call(84, "dm_refresh_index", {})
     assert call(85, "dm_index_status", {})["graphDirty"]
@@ -125,6 +130,7 @@ try:
     proc = call(88, "dm_get_proc_context", dict(path="/datum/dm_mcp_reparented", name="probe_action"))
     chain = proc["implementations"]["items"]
     assert proc["effectiveOwner"] == "/datum/dm_mcp_reparented", proc
+    assert proc["symbolId"] and all(v["symbolId"] for v in chain), proc
     assert [v["owner"] for v in chain] == ["/datum/dm_mcp_reparented", "/datum/dm_mcp_reparented", "/datum/dm_mcp_probe"], proc
     assert chain[0]["parameters"][0]["name"] == "amount" and chain[0]["parameters"][0]["hasDefault"], proc
     assert chain[0]["parentTarget"]["definitionIndex"] == chain[1]["definitionIndex"], proc
@@ -139,6 +145,7 @@ try:
     assert any(v["kind"] == "parent" and v["target"]["owner"] == "/datum/dm_mcp_reparented" and v["target"]["definitionIndex"] == 0 for v in parent_calls), parent_calls
     callers = call(202, "dm_get_callers", dict(path="/datum/dm_mcp_call_probe", name="helper"))
     assert callers["calls"]["total"] == 3, callers
+    assert callers["revision"] > 0 and callers["procedure"]["symbolId"], callers
     candidates = call(203, "dm_get_callers", dict(path="/datum/dm_mcp_call_probe", name="helper", includeUnresolved=True))
     assert candidates["calls"]["total"] == 4, candidates
     assert callers["index"]["builds"] == candidates["index"]["builds"] == 1, candidates
@@ -148,7 +155,7 @@ try:
     assert idx["callSites"] == idx["exactSites"] + idx["staticCandidateSites"] + idx["unresolvedSites"], idx
     assert idx["typedMemberSites"] > 0 and idx["receiverTypes"] > 0, idx
     assert any(v["kind"] == "member" and v["receiverType"] == "/datum/dm_mcp_call_probe" for v in callers["calls"]["items"]), callers
-    caller_page = call(205, "dm_get_callers", dict(path="/datum/dm_mcp_call_probe", name="helper", offset=1, limit=1))
+    caller_page = call(205, "dm_get_callers", dict(path="/datum/dm_mcp_call_probe", name="helper", offset=1, limit=1, expectedRevision=callers["revision"]))
     assert caller_page["calls"]["items"] == callers["calls"]["items"][1:2], caller_page
     impact = call(206, "dm_get_change_impact", dict(path="/datum/dm_mcp_call_probe", name="helper", depth=3))
     affected = {v["procedure"]["name"]: v for v in impact["impact"]["affected"]}
@@ -198,12 +205,16 @@ try:
     assert call(227, "dm_get_includes", dict(file="inactive.dm"))["includes"]["total"] == 0
     val = call(240, "dm_get_var_context", dict(path="/datum/dm_mcp_values/child", name="amount"))
     assert val["declaration"]["owner"] == "/datum/dm_mcp_values", val
+    assert val["symbolId"] and val["declaration"]["symbolId"] == val["symbolId"], val
     assert val["effective"]["owner"] == "/datum/dm_mcp_values/child", val
+    assert val["effective"]["symbolId"] == val["symbolId"], val
     assert val["effective"]["initialValue"]["data"]["value"] == 8, val
     assert val["definitions"]["total"] == 2, val
+    assert all(v["symbolId"] == val["symbolId"] for v in val["definitions"]["items"]), val
     assert val["definitions"]["items"][1]["initialValue"]["data"]["value"] == 4, val
     constants = call(241, "dm_list_variables", dict(path="/datum/dm_mcp_values/child", onlyConst=True, query="mask"))
     assert constants["variables"]["total"] == 1, constants
+    assert constants["variables"]["items"][0]["symbolId"], constants
     mask = call(242, "dm_get_var_context", dict(path="/datum/dm_mcp_values/child", name="mask"))
     assert mask["declaration"]["isConst"] and mask["effective"]["initialValue"]["data"]["value"] == 10, mask
     global_mask = call(243, "dm_get_var_context", dict(path="/", name="dm_mcp_global_mask"))
@@ -297,6 +308,12 @@ try:
     refs = call(282, "dm_find_resource_references", dict(query="probe.dmi", exact=True))
     assert any(v["kind"] == "proc_literal" and v["name"] == "dm_mcp_resource_probe" for v in refs["references"]["items"]), refs
     assert any(v["kind"] == "initial_value" and v["name"] == "resource_list" for v in refs["references"]["items"]), refs
+    resource_proc = next(v for v in refs["references"]["items"] if v["kind"] == "proc_literal" and v["name"] == "dm_mcp_resource_probe")
+    resource_proc_context = call(9101, "dm_get_proc_context", dict(path="/", name="dm_mcp_resource_probe"))
+    assert resource_proc["symbolId"] == resource_proc_context["symbolId"], (resource_proc, resource_proc_context)
+    resource_field = next(v for v in refs["references"]["items"] if v["kind"] == "initial_value" and v["name"] == "resource_list")
+    resource_var_context = call(9102, "dm_get_var_context", dict(path="/obj/dm_mcp_map_probe/child", name="resource_list"))
+    assert resource_field["symbolId"] == resource_var_context["symbolId"] == resource_var_context["declaration"]["symbolId"], (resource_field, resource_var_context)
     refs2 = call(283, "dm_find_resource_references", dict(query="probe.dmi", exact=True, expectedRevision=refs["revision"]))
     assert refs2["references"] == refs["references"] and refs2["index"]["hits"] == refs["index"]["hits"] + 1, refs2
     valid = call(284, "dm_validate_map_types", dict(file="probe.dmm"))
@@ -342,6 +359,7 @@ try:
     resolved=call(330,"dm_resolve_runtime_procedures",dict(procedures=["/proc/dm_mcp_rename_target","dm_mcp_rename_target","/datum/dm_mcp_nonexistent/proc/test","/datum/dm_mcp_probe/proc/dm_mcp_unknown_proc"]))
     assert [v["status"] for v in resolved["procedures"]]==["owner_match","unqualified_or_invalid","unknown_type","unknown_proc"],resolved
     assert resolved["procedures"][0]["candidates"][0]["owner"]=="/",resolved
+    assert resolved["procedures"][0]["candidates"][0]["symbolId"],resolved
     # Cumulative procedure profiling: equivalent object and flat schemas, ranking,
     # duplicate names, normalized comparisons and stale snapshots.
     profile_rows=[

@@ -449,7 +449,8 @@ impl PreprocessorIndex {
                 if name.is_empty(){return Err("Macro name required".into());}
                 let defs=self.macros.get(name).map(Vec::as_slice).unwrap_or(&[]);
                 json!({"name":name,"definitions":bounded_page(defs,defs.len(),offset,limit,|d|json!({
-                    "location":loc(ctx,d.location),"historyEnd":if d.end.file==dm::FileId::UNKNOWN{None}else{Some(loc(ctx,d.end))},
+                    "location":loc(ctx,d.location),"symbolId":super::position_index::declaration_id("macro",name,&loc(ctx,d.location)),
+                    "historyEnd":if d.end.file==dm::FileId::UNKNOWN{None}else{Some(loc(ctx,d.end))},
                     "parameters":d.parameters,"variadic":d.variadic,"text":d.text,"textTruncated":d.truncated,
                     "replacementTokenCount":d.replacement_tokens,"parameterUsageScanLimited":d.parameter_usage.is_none(),
                     "parameterUsage":d.parameter_usage.as_ref().map(|usage|usage.iter().enumerate().map(|(index,u)|json!({
@@ -469,7 +470,8 @@ impl PreprocessorIndex {
                     keys.entry(u.location.file).or_insert_with(||path_key(&ctx.file_path(u.location.file)))==k
                 })).collect();
                 json!({"name":name,"file":file,"uses":bounded_page(matches.iter().copied(),matches.len(),offset,limit,|u|json!({
-                    "location":loc(ctx,u.location),"definition":loc(ctx,u.definition)
+                    "location":loc(ctx,u.location),"definition":loc(ctx,u.definition),
+                    "definitionSymbolId":super::position_index::declaration_id("macro",name,&loc(ctx,u.definition))
                 }))})
             }
             "pp_membership"=>{

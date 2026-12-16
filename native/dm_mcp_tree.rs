@@ -304,7 +304,7 @@ fn type_move(ctx:&dm::Context,tree:&ObjectTree,ty:TypeRef<'_>,destination:&str,o
         }else if actual_descendant{
             dependent+=1;
             let direct=actual.as_deref().is_some_and(|p|within(p,source));
-            add(json!({"kind":"external_inheritance","path":t.path,"location":loc(ctx,t.location),
+            add(json!({"kind":"external_inheritance","path":t.path,"symbolId":position_index::type_id(&t.path),"location":loc(ctx,t.location),
                 "actualParent":actual,"projectedParent":actual.as_deref().map(project),
                 "directParentMoves":direct,"blocking":false,"requiresReview":true}));
         }
@@ -430,13 +430,18 @@ fn type_move_dependencies(ctx:&dm::Context,tree:&ObjectTree,ty:TypeRef<'_>,desti
 fn member(ctx: &dm::Context, ty: TypeRef<'_>, name: &str, proc_kind: bool) -> Option<Value> {
     if proc_kind {
         let p = ty.procs.get(name)?;
-        let value = p.value.last()?;
+        let index = p.value.len().checked_sub(1)?;
+        let value = p.value.get(index)?;
         Some(json!({"name":name,"kind":"proc","owner":ty.path,"isDeclaration":p.declaration.is_some(),
-            "definitionsOnType":p.value.len(),"location":loc(ctx,value.location)}))
+            "definitionsOnType":p.value.len(),"definitionIndex":index,
+            "symbolId":position_index::proc_id(&ty.path,name,index),"location":loc(ctx,value.location)}))
     } else {
         let v = ty.vars.get(name)?;
+        let symbol_id=ty.get_var_declaration(name).and_then(|d|
+            if d.location.is_builtins()||d.location.file==dm::FileId::UNKNOWN{None}
+            else{position_index::declaration_id("var",name,&loc(ctx,d.location))});
         Some(json!({"name":name,"kind":"var","owner":ty.path,"isDeclaration":v.declaration.is_some(),
-            "location":loc(ctx,v.value.location)}))
+            "symbolId":symbol_id,"location":loc(ctx,v.value.location)}))
     }
 }
  // Exact-name member conflicts on actual inheritance edges, not lexical
@@ -725,7 +730,7 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse
                 item.1+=1;
             }
         }
-        let mut groups=BTreeMap::<(String,String),(usize,Vec<dm::Location>)>::new();
+        let mut groups=BTreeMap::<(String,String),(usize,Vec<(usize,dm::Location)>)>::new();
         for ty in tree.iter_types(){
             let owner=if ty.is_root(){"/"}else{ty.path.as_str()};
             let in_scope=owner==scope||(descendants&&(scope=="/"||owner.strip_prefix(scope).is_some_and(|s|s.starts_with('/'))));
@@ -735,7 +740,7 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse
                 let key=(owner.to_owned(),p.name().to_owned());
                 let (count,locations)=groups.entry(key).or_default();
                 *count+=1;
-                if locations.len()<8{locations.push(p.get().location);}
+                if locations.len()<8{locations.push((p.index(),p.get().location));}
             }
         }
         let total=groups.len();
@@ -760,7 +765,9 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse
             let v=json!({"owner":owner,"name":name,"status":status,"calls":evidence.map(|(calls,_)|*calls),
                 "profileNameCount":evidence.map_or(0,|(_,n)|*n),"definitionCount":count,
                 "ambiguousIdentity":ambiguous_identity,
-                "locations":locations.iter().take(8).map(|&l|loc(ctx,l)).collect::<Vec<_>>(),
+                "symbolId":if count==1{locations.first().map(|(index,_)|position_index::proc_id(&owner,&name,*index))}else{None},
+                "symbolIds":locations.iter().take(8).map(|(index,_)|position_index::proc_id(&owner,&name,*index)).collect::<Vec<_>>(),
+                "locations":locations.iter().take(8).map(|(_,l)|loc(ctx,*l)).collect::<Vec<_>>(),
                 "locationsTruncated":count>locations.len()});
             bytes+=v.to_string().len();if bytes>100_000{capped=true;continue;}items.push(v);
         }
@@ -804,6 +811,7 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse
             if let Some(definitions)=target.get().procs.get(name){
                 for (i,v) in definitions.value.iter().enumerate().take(8){
                     candidates.push(json!({"owner":target_owner,"name":name,"definitionIndex":i,
+                        "symbolId":position_index::proc_id(&target.path,name,i),
                         "location":loc(ctx,v.location),"bodyRange":v.body_range.as_ref().map(|r|json!({"start":loc(ctx,r.start),"end":loc(ctx,r.end)}))}));
                 }
             }
@@ -900,6 +908,7 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse
             let ancestry:Vec<_>=ancestors.iter().map(|t|json!({
                 "path":t.path,"parentType":t.parent_type_without_root().map(|p|p.path.clone()),
                 "parentPath":t.parent_path().filter(|p|!p.is_root()).map(|p|p.path.clone()),
+                "symbolId":position_index::type_id(&t.path),
                 "location":loc(ctx,t.location)})).collect();
             let mut effective=BTreeMap::new();
             for t in ancestors {
@@ -912,7 +921,8 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse
                     if !effective.contains_key(&key) { if let Some(v)=member(ctx,t,name.as_ref(),true) {effective.insert(key,v);} }
                 }
             }
-            json!({"path":path,"ancestry":ancestry,"members":page(effective.into_values().collect(),offset,limit)})
+            json!({"path":path,"symbolId":position_index::type_id(&ty.path),
+                "ancestry":ancestry,"members":page(effective.into_values().collect(),offset,limit)})
         },
         "proc" => {
             let name=q["name"].as_str().ok_or("Missing procedure name")?;
@@ -935,19 +945,26 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse
                     "name":param.name.to_string(),"signature":param.to_string(),
                     "typePath":param.var_type.type_path.iter().map(|part|part.to_string()).collect::<Vec<_>>(),
                     "hasDefault":param.default.is_some(),"hasInList":param.in_list.is_some(),
+                    "symbolId":if param.location.is_builtins()||param.location.file==dm::FileId::UNKNOWN{None}
+                        else{position_index::declaration_id("parameter",param.name.as_str(),&loc(ctx,param.location))},
                     "location":loc(ctx,param.location)
                 })).collect();
                 implementations.push(json!({
                     "owner":owner.path,"definitionIndex":p.index(),
+                    "symbolId":position_index::proc_id(&owner.path,name,p.index()),
                     "location":loc(ctx,v.location),
                     "bodyRange":v.body_range.as_ref().map(|r|json!({"start":loc(ctx,r.start),"end":loc(ctx,r.end)})),
                     "parameters":parameters,"isBuiltin":p.is_builtin(),"isVarargs":p.is_varargs(),
                     "externallyVisible":p.is_externally_visible(),
-                    "parentTarget":parent.map(|parent|json!({"owner":parent.ty().path,"definitionIndex":parent.index(),"location":loc(ctx,parent.get().location)}))
+                    "parentTarget":parent.map(|parent|json!({"owner":parent.ty().path,
+                        "definitionIndex":parent.index(),
+                        "symbolId":position_index::proc_id(&parent.ty().path,parent.name(),parent.index()),
+                        "location":loc(ctx,parent.get().location)}))
                 }));
                 current=parent;
             }
-            json!({"path":path,"name":name,"effectiveOwner":effective.ty().path,
+            json!({"path":path,"name":name,"symbolId":position_index::proc_id(&effective.ty().path,name,effective.index()),
+                "effectiveOwner":effective.ty().path,
                 "declaration":declaration,"implementations":page(implementations,offset,limit)})
         },
         "subtypes" | "overrides" => {
@@ -967,10 +984,12 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse
                 if !inherits {continue;}
                 let item=if method=="overrides" {
                     let Some(v)=member(ctx,t,name,true) else {continue;}; v
-                } else {json!({"path":t.path,"parentType":t.parent_type_without_root().map(|p|p.path.clone()),"location":loc(ctx,t.location)})};
+                } else {json!({"path":t.path,"symbolId":position_index::type_id(&t.path),
+                    "parentType":t.parent_type_without_root().map(|p|p.path.clone()),"location":loc(ctx,t.location)})};
                 matches.insert(t.path.clone(),item);
             }
-            json!({"path":path,"name":if method=="overrides"{Some(name)}else{None},"matches":page(matches.into_values().collect(),offset,limit)})
+            json!({"path":path,"symbolId":position_index::type_id(&ty.path),
+                "name":if method=="overrides"{Some(name)}else{None},"matches":page(matches.into_values().collect(),offset,limit)})
         },
         _=>return Err("Unknown graph method".into()),
     };
