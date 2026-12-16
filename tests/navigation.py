@@ -53,7 +53,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         fixture.write("/datum/type_move_defaults\n    var/default_marker = 1\n/datum/type_move_defaults_consumer\n    proc/echo_defaults(datum/type_move_defaults/input = null, count = -2.5) as /datum/type_move_defaults\n        return input\n    proc/echo_defaults_multi(\n        datum/type_move_defaults/input = null,\n        count = 3\n    ) as /datum/type_move_defaults\n        return input\n")
         fixture.write("/datum/type_move_explicit_same\n    parent_type = /datum\n    var/move_explicit_marker = 1\n")
     with (root/"other.dm").open("a",encoding="utf-8") as fixture:
-        fixture.write("#define ORIGIN_WRAP(a,b) ((a)+(b))\n/proc/origin_argument_probe()\n    return ORIGIN_WRAP(11, (22+3))\n")
+        fixture.write("#define ORIGIN_WRAP(a,b) ((a)+(b)+(b))\n/proc/origin_argument_probe()\n    return ORIGIN_WRAP(11, (22+3))\n#undef ORIGIN_WRAP\n#define ORIGIN_WRAP(left,right) ((left)+(left)+(right))\n/proc/origin_argument_redefined()\n    return ORIGIN_WRAP(44,55)\n#define ORIGIN_STRINGIFY(x) #x\n#define ORIGIN_PASTE(x,y) x ## y\n")
     # Deliberately test both physical newline encodings on each OS, not
     # only Python's platform default. Preserve all other fixture bytes.
     other_path=root/"other.dm"
@@ -254,6 +254,21 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         argument_col=invocation_text.index("22")+1
         argument_origin=call("dm_get_source_origin",file="other.dm",line=invocation_line,startColumn=argument_col,endColumnExclusive=argument_col+2,expectedRevision=origin["revision"])
         assert any(row["name"]=="ORIGIN_WRAP" and row["argumentIndex"]==1 and row["argumentText"]=="(22+3)" and not row["expansionVerified"] for row in argument_origin["macroArgumentOverlaps"]),argument_origin
+        matched_argument=next(row for row in argument_origin["macroArgumentOverlaps"] if row["name"]=="ORIGIN_WRAP" and row["argumentIndex"]==1)
+        parameter=matched_argument["parameterEvidence"]
+        assert parameter["status"]=="historical_parameter_candidate" and parameter["parameterName"]=="b" and parameter["parameterIndex"]==1,parameter
+        assert parameter["replacementUsage"]=={"identifierOccurrences":2,"stringifyAdjacent":0,"tokenPasteAdjacent":0},parameter
+        redefined_line=next(i for i,v in enumerate(origin_lines,1) if "return ORIGIN_WRAP(44,55)" in v)
+        redefined_col=origin_lines[redefined_line-1].index("44")+1
+        redefined_origin=call("dm_get_source_origin",file="other.dm",line=redefined_line,startColumn=redefined_col,endColumnExclusive=redefined_col+2,expectedRevision=origin["revision"])
+        redefined_argument=next(row for row in redefined_origin["macroArgumentOverlaps"] if row["name"]=="ORIGIN_WRAP" and row["argumentIndex"]==0)
+        assert redefined_argument["definition"]!=matched_argument["definition"],redefined_argument
+        parameter=redefined_argument["parameterEvidence"]
+        assert parameter["parameterName"]=="left" and parameter["replacementUsage"]["identifierOccurrences"]==2,parameter
+        stringify=call("dm_get_macro",name="ORIGIN_STRINGIFY")["definitions"]["items"][0]
+        assert stringify["parameterUsage"][0]["stringifyAdjacent"]==1 and not stringify["parameterUsageScanLimited"],stringify
+        paste=call("dm_get_macro",name="ORIGIN_PASTE")["definitions"]["items"][0]
+        assert [p["tokenPasteAdjacent"] for p in paste["parameterUsage"]]==[1,1],paste
         first_argument_col=invocation_text.index("11")+1
         first_argument_origin=call("dm_get_source_origin",file="other.dm",line=invocation_line,startColumn=first_argument_col,endColumnExclusive=first_argument_col+2,expectedRevision=origin["revision"])
         assert any(row["name"]=="ORIGIN_WRAP" and row["argumentIndex"]==0 and row["argumentText"]=="11" for row in first_argument_origin["macroArgumentOverlaps"]),first_argument_origin
