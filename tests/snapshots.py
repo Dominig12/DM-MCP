@@ -42,6 +42,7 @@ with tempfile.TemporaryDirectory() as temp:
                 self.p.stdin.close()
                 try:self.p.wait(timeout=10)
                 except subprocess.TimeoutExpired:self.p.kill();self.p.wait(timeout=5)
+    env["DM_MCP_SNAPSHOT_HASH_CONCURRENCY"]="1"
     with Host() as h:
         assert not h.call("dm_snapshot_info")["exists"]
         fingerprint=h.call("dm_get_semantic_fingerprint",limit=100)
@@ -68,6 +69,14 @@ with tempfile.TemporaryDirectory() as temp:
         h.deny("dm_snapshot_capture")
         same=h.call("dm_snapshot_compare")
         assert same["files"]["total"]==0 and same["analyzerMatches"] and not same["semanticReuseAllowed"],same
+    # Change hashing concurrency across processes: fingerprints and saved
+    # semantic rows must remain identical regardless of completion order.
+    env["DM_MCP_SNAPSHOT_HASH_CONCURRENCY"]="4"
+    with Host() as h:
+        parallel=h.call("dm_get_semantic_fingerprint",limit=100,expectedFingerprint=fingerprint["fingerprint"])
+        assert parallel["fingerprint"]==fingerprint["fingerprint"] and parallel["sourceFingerprint"]==fingerprint["sourceFingerprint"],parallel
+        assert parallel["observedFiles"]==fingerprint["observedFiles"],parallel
+        assert parallel["hostMetrics"]["hashConcurrency"]==4,parallel
     # New host: verify persisted rows and retain the SAME fresh worker.
     with Host() as h:
         assert h.call("dm_index_status")["graphStarts"]==0
