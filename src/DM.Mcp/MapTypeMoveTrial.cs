@@ -8,6 +8,30 @@ internal static class MapTypeMoveTrial
 {
     internal sealed record Edit(int startByte,int endByteExclusive,string expectedText,string newText,string sha256);
     internal static object Review(string reason)=>new {status="review_only",reason,complete=false,safeToApply=false,workspaceWritesPerformed=false};
+    internal static byte[] Apply(byte[] original,IEnumerable<Edit> edits,string source,string destination)
+    {
+        if(original.Length>RefactoringText.MaxBytes)throw new IOException("map_trial_source_size_limit");
+        var ordered=edits.OrderBy(e=>e.startByte).ToArray();
+        if(ordered.Length>RefactoringText.MaxEdits)throw new InvalidOperationException("map_trial_edit_capacity");
+        var hash=Hash(original);
+        using var buffer=new MemoryStream();
+        int cursor=0;
+        foreach(var edit in ordered)
+        {
+            if(edit.sha256!=hash||edit.startByte<cursor||edit.endByteExclusive<=edit.startByte||edit.endByteExclusive>original.Length||
+                !edit.expectedText.All(char.IsAscii)||!edit.newText.All(char.IsAscii)||
+                !(edit.expectedText==source||edit.expectedText.StartsWith(source+"/",StringComparison.Ordinal))||
+                edit.newText!=destination+edit.expectedText[source.Length..]||
+                !original.AsSpan(edit.startByte,edit.endByteExclusive-edit.startByte).SequenceEqual(Encoding.ASCII.GetBytes(edit.expectedText)))
+                throw new InvalidOperationException("map_trial_range_changed_or_overlapping");
+            buffer.Write(original,cursor,edit.startByte-cursor);
+            buffer.Write(Encoding.ASCII.GetBytes(edit.newText));
+            cursor=edit.endByteExclusive;
+        }
+        buffer.Write(original,cursor,original.Length-cursor);
+        if(buffer.Length>RefactoringText.MaxBytes)throw new IOException("map_trial_output_size_limit");
+        return buffer.ToArray();
+    }
     private static bool Complete(JsonElement map,JsonElement ranges,out int total)
     {
         var page=map.GetProperty("references");
@@ -71,23 +95,7 @@ internal static class MapTypeMoveTrial
                 await stream.ReadExactlyAsync(original,ct);
                 if(stream.ReadByte()!=-1||Hash(original)!=hash)return Review("map_trial_source_changed");
             }
-            using var buffer=new MemoryStream();
-            int cursor=0;
-            foreach(var edit in edits.OrderBy(e=>e.startByte))
-            {
-                if(edit.startByte<cursor||edit.endByteExclusive<=edit.startByte||edit.endByteExclusive>original.Length||
-                    !edit.expectedText.All(char.IsAscii)||!edit.newText.All(char.IsAscii)||
-                    !(edit.expectedText==source||edit.expectedText.StartsWith(source+"/",StringComparison.Ordinal))||
-                    edit.newText!=destination+edit.expectedText[source.Length..]||
-                    !original.AsSpan(edit.startByte,edit.endByteExclusive-edit.startByte).SequenceEqual(Encoding.ASCII.GetBytes(edit.expectedText)))
-                    return Review("map_trial_range_changed_or_overlapping");
-                buffer.Write(original,cursor,edit.startByte-cursor);
-                buffer.Write(Encoding.ASCII.GetBytes(edit.newText));
-                cursor=edit.endByteExclusive;
-            }
-            buffer.Write(original,cursor,original.Length-cursor);
-            if(buffer.Length>RefactoringText.MaxBytes)return Review("map_trial_output_size_limit");
-            var changed=buffer.ToArray();
+            var changed=Apply(original,edits,source,destination);
             var changedHash=Hash(changed);
             temporary=Directory.CreateTempSubdirectory("dm-mcp-map-move-");
             if(Inside(workspace.Root,temporary.FullName))return Review("temporary_directory_inside_workspace");

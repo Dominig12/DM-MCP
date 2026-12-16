@@ -180,6 +180,19 @@ internal static class TypeMoveSemanticProbe
                         throw new InvalidOperationException("Staged output hash mismatch.");
                     await File.WriteAllBytesAsync(path,result,ct);
                 }
+                TypeMoveProjectPlan.JointMapObservation? jointMaps=null;
+                string? jointMapError=null;
+                if(root.TryGetProperty("projectPlan",out var project))
+                {
+                    if(project.GetProperty("status").GetString()!="bounded_project_candidates")
+                        jointMapError="Project map inventory is incomplete.";
+                    else
+                    {
+                        // Do not continue a DM-only trial in a partially
+                        // transformed map copy if joint staging fails.
+                        jointMaps=await TypeMoveProjectPlan.StageInCopy(workspace,copy,sources,project,source,destination,ct);
+                    }
+                }
                 var pathOnly=await Observe(workspace,executable,copy,dme,ct);
                 // Keep the ordinary path-only trial as evidence. Run a
                 // second trial only for independently anchored proposals.
@@ -320,6 +333,21 @@ internal static class TypeMoveSemanticProbe
                 }
                 var pathOnlyComparison=JsonSerializer.SerializeToElement(CompareShapes(pathOnly));
                 var details=JsonSerializer.Deserialize<Dictionary<string,JsonElement>>(pathOnlyComparison.GetRawText())!;
+                if(jointMaps is not null)
+                {
+                    var known=pathOnly.types.Select(t=>t.path).ToHashSet(StringComparer.Ordinal);
+                    var unresolved=jointMaps.targets.Where(p=>!known.Contains(p)).ToArray();
+                    bool consistent=pathOnlyComparison.GetProperty("status").GetString()=="observed_type_shape_consistent"&&unresolved.Length==0;
+                    details["projectMaps"]=JsonSerializer.SerializeToElement(new {
+                        status=consistent?"observed_joint_shape_consistent":"joint_shape_mismatch_observed",
+                        performed=true,mapFiles=jointMaps.maps,mapEdits=jointMaps.edits,workerSha256=jointMaps.workerSha256,
+                        projectedTargets=jointMaps.targets.Length,unresolvedTargets=unresolved.Length,unresolvedPaths=unresolved.Take(50),
+                        complete=false,safeToApply=false,workspaceWritesPerformed=false,
+                        coverage="DM path-only trial and combined map projection in the same isolated copy; verifies every edited map target exists in the modified native type tree. No proof for dynamic references or write authorization."});
+                }
+                else if(jointMapError is not null)
+                    details["projectMaps"]=JsonSerializer.SerializeToElement(new {status="review_only",reason=jointMapError,performed=false,
+                        complete=false,safeToApply=false,workspaceWritesPerformed=false});
                 if(insertions.Count>0||skippedParents.Count>0)
                 {
                     details["inheritanceTrial"]=JsonSerializer.SerializeToElement(new {
@@ -345,6 +373,14 @@ internal static class TypeMoveSemanticProbe
         }
         var output=JsonSerializer.Deserialize<Dictionary<string,JsonElement>>(preview)!;
         output["semantic"]=JsonSerializer.SerializeToElement(report??Report("incomplete","No report."));
+        if(output.TryGetValue("projectPlan",out var projectOutput)&&
+            output["semantic"].TryGetProperty("projectMaps",out var joint))
+        {
+            var projectDetails=JsonSerializer.Deserialize<Dictionary<string,JsonElement>>(projectOutput.GetRawText())!;
+            projectDetails["jointSemanticCheck"]=joint.GetProperty("performed").Clone();
+            projectDetails["jointSemanticStatus"]=joint.GetProperty("status").Clone();
+            output["projectPlan"]=JsonSerializer.SerializeToElement(projectDetails);
+        }
         return JsonSerializer.Serialize(output);
     }
 }

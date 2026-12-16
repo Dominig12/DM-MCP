@@ -317,3 +317,7 @@ IMPLEMENTED (pending CI): complete prefab and override inventories from the same
 ## Type Move: project map discovery and unified candidate manifest
 
 IMPLEMENTED (pending CI): includeMaps opt-in on existing text-plan tool discovers bounded DMM files via shared source snapshot, trials each complete combined map inventory, collects physical byte edits and unified DM/DMM file hashes. Rechecks full observed manifest after analysis. Unverified maps remain explicit; no write authorization or joint semantic proof. Regression checks two affected maps and nine physical map edits with unchanged workspace bytes.
+
+## Type Move: joint isolated DM + DMM evidence
+
+IMPLEMENTED (pending CI): map edits are reapplied inside the same source snapshot as DM edits, with exact manifest, worker and map hashes; original and transformed map shapes are reparsed and compared again. Modified DME type tree validates every projected edited map target. Joint status requires path-only DM shape consistency; inheritance trial remains independent. Added positive fixture with two map edits alongside same-parent DM relocation, checks unchanged original bytes. Shared bounded byte staging extracted from MapTypeMoveTrial.

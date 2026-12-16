@@ -6,6 +6,67 @@ using static SemanticSourceSnapshot;
 internal static class TypeMoveProjectPlan
 {
     private const int MaxMaps=16,MaxMapEdits=100;
+    internal sealed record JointMapObservation(string[] targets,int maps,int edits,string workerSha256);
+    private sealed record ProjectEdit(string file,int startByte,int endByteExclusive,string expectedText,string newText,string sha256);
+    // Called only inside the semantic probe's isolated copy and write gate.
+    // Independently trialed output fingerprints are not trusted as proof
+    // of the current copy: reapply and reparse every affected map here.
+    internal static async Task<JointMapObservation> StageInCopy(Workspace workspace,string copy,Source[] sources,
+        JsonElement project,string source,string destination,CancellationToken ct)
+    {
+        if(project.GetProperty("status").GetString()!="bounded_project_candidates"||
+            project.GetProperty("manifestSha256").GetString()!=Hash(JsonSerializer.SerializeToUtf8Bytes(sources)))
+            throw new InvalidOperationException("Project map manifest differs or is incomplete.");
+        var edits=project.GetProperty("mapEdits").Deserialize<ProjectEdit[]>()!;
+        if(edits.Length>MaxMapEdits||edits.Length!=project.GetProperty("mapEditCount").GetInt32())
+            throw new InvalidOperationException("Project map edit count differs.");
+        var groups=edits.GroupBy(e=>e.file,Paths).ToArray();
+        if(groups.Length!=project.GetProperty("affectedMaps").GetInt32())
+            throw new InvalidOperationException("Project map file count differs.");
+        var manifest=sources.ToDictionary(s=>s.file,Paths);
+        var executable=workspace.Tool("dm-mcp-resources","DM_MCP_RESOURCES");
+        if(!Path.IsPathFullyQualified(executable)||!File.Exists(executable))
+            throw new InvalidOperationException("Absolute resource worker required.");
+        var workerHash=await WorkerHash(executable,ct);
+        var psi=workspace.StartInfo(executable,[]);
+        psi.WorkingDirectory=copy;
+        using var worker=new GraphSession(psi);
+        await worker.Initialize(ct);
+        var reports=project.GetProperty("maps").EnumerateArray().ToArray();
+        foreach(var group in groups)
+        {
+            if(!manifest.TryGetValue(group.Key,out var original)||!Path.GetExtension(group.Key).Equals(".dmm",StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Map is not in the source snapshot.");
+            var file=Path.Combine(copy,group.Key);
+            if(!Inside(copy,file))throw new InvalidOperationException("Map copy is outside the snapshot.");
+            var trial=reports.Single(r=>Paths.Equals(r.GetProperty("file").GetString(),group.Key)).GetProperty("trial");
+            if(trial.GetProperty("status").GetString()!="observed_map_shape_consistent"||
+                trial.GetProperty("workerSha256").GetString()!=workerHash||
+                trial.GetProperty("beforeSha256").GetString()!=original.sha256)
+                throw new InvalidOperationException("Map trial identity differs.");
+            var bytes=await File.ReadAllBytesAsync(file,ct);
+            if(Hash(bytes)!=original.sha256)throw new InvalidOperationException("Copied map hash mismatch.");
+            var baseline=await worker.Query(new {method="map_move_shape",file,sha256=original.sha256,source,destination,combined=true},ct);
+            if(baseline.TryGetProperty("error",out var beforeError))throw new InvalidOperationException(beforeError.GetString());
+            var changed=MapTypeMoveTrial.Apply(bytes,group.Select(e=>new MapTypeMoveTrial.Edit(
+                e.startByte,e.endByteExclusive,e.expectedText,e.newText,e.sha256)),source,destination);
+            var hash=Hash(changed);
+            if(hash!=trial.GetProperty("afterSha256").GetString())throw new InvalidOperationException("Copied map output hash mismatch.");
+            await File.WriteAllBytesAsync(file,changed,ct);
+            var actual=await worker.Query(new {method="map_move_shape",file,sha256=hash,combined=true},ct);
+            if(actual.TryGetProperty("error",out var afterError))throw new InvalidOperationException(afterError.GetString());
+            foreach(var key in new[]{"width","height","levels","tileCount","keyLength","dictionaryEntries","prefabs","overrideValues",
+                "dictionarySha256","overridesSha256","gridSha256"})
+                if(baseline.GetProperty(key).GetRawText()!=actual.GetProperty(key).GetRawText()||
+                    baseline.GetProperty(key).GetRawText()!=trial.GetProperty("baseline").GetProperty(key).GetRawText())
+                    throw new InvalidOperationException("Joint map shape mismatch: "+key);
+            if(Hash(await File.ReadAllBytesAsync(file,ct))!=hash)
+                throw new InvalidOperationException("Copied map changed during reparse.");
+        }
+        if(workerHash!=await WorkerHash(executable,ct))throw new InvalidOperationException("Resource worker changed during joint trial.");
+        return new(edits.Select(e=>e.newText).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray(),
+            groups.Length,edits.Length,workerHash);
+    }
     internal static async Task<string> Enrich(Workspace workspace,string preview,CancellationToken token)
     {
         using var doc=JsonDocument.Parse(preview);

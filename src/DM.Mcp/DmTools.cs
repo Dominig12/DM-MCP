@@ -171,12 +171,12 @@ public sealed class DmTools(Workspace workspace)
         return includeSourceRanges?await TypeMoveSourceRanges.Enrich(workspace,preview,true,cancellationToken):preview;
     }
 
-    [McpServerTool(Name = "dm_prepare_type_move_text_plan"), Description("Stage a bounded partial type-move dry run from internally verified declaration, expression, simple typed field/parameter and explicit parent_type ranges. Aggregates up to four pages per inventory, including folded constant evidence, deduplicates edits and calculates output hashes with the shared text engine. Optional semanticCheck trials the partial candidate set in an isolated copy and compares type paths, parent edges and member inventories. Optional includeMaps discovers bounded workspace maps and aggregates independently checked combined map edits with source file hashes. No joint DME/map semantic proof, plan ID, authorization or source writes.")]
+    [McpServerTool(Name = "dm_prepare_type_move_text_plan"), Description("Stage a bounded partial type-move dry run from internally verified declaration, expression, simple typed field/parameter and explicit parent_type ranges. Aggregates up to four pages per inventory, including folded constant evidence, deduplicates edits and calculates output hashes with the shared text engine. Optional semanticCheck trials the partial candidate set in an isolated copy and compares type paths, parent edges and member inventories. Optional includeMaps discovers bounded workspace maps and aggregates checked combined map edits with source file hashes. Together with semanticCheck, stages map edits in the same isolated DM copy and checks edited targets against the modified type tree. No plan ID, complete semantic proof, authorization or source writes.")]
     public async Task<string> PrepareTypeMoveTextPlan(string path,string destinationPath,long? expectedRevision=null,bool semanticCheck=false,bool includeMaps=false,CancellationToken cancellationToken=default)
     {
         var preview=await TypeMoveTextPlan.Build(workspace,path,destinationPath,expectedRevision,cancellationToken);
-        if(semanticCheck)preview=await TypeMoveSemanticProbe.Enrich(workspace,preview,cancellationToken);
-        return includeMaps?await TypeMoveProjectPlan.Enrich(workspace,preview,cancellationToken):preview;
+        if(includeMaps)preview=await TypeMoveProjectPlan.Enrich(workspace,preview,cancellationToken);
+        return semanticCheck?await TypeMoveSemanticProbe.Enrich(workspace,preview,cancellationToken):preview;
     }
 
     [McpServerTool(Name = "dm_get_type_move_dependencies"), Description("Read-only bounded typed-declaration and explicit inheritance dependencies for a projected type subtree move: fields, procedure parameters, declared return types and source-backed parent_type expressions. Independent pagination. Optional includeSourceRanges checks simple field and bare parameter declaration ranges and literal parent_type assignments against native identities. Complex declarations, implicit parent changes and return types remain review-only. No edits. Pass expectedRevision for pages.")]

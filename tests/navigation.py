@@ -55,6 +55,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         other_bytes=other_bytes[:start]+other_bytes[start:end].rstrip(b"\r\n")+eol+other_bytes[end:]
     other_path.write_bytes(other_bytes)
     (root/"inactive.dm").write_text('// deliberately not included\n',encoding="utf-8")
+    (root/"type_move_isolated.dmm").write_text('"a" = (/datum/type_move_isolated,/turf,/area)\n"b" = (/datum/type_move_isolated_consumer{isolated_literal = /datum/type_move_isolated},/turf,/area)\n\n(1,1,1) = {"\nab\n"}\n',encoding="utf-8")
     (root/"type_move.dmm").write_text('"a" = (/datum/type_move_source{move_value = 7},/datum/type_move_source/child,/turf,/area)\n"b" = (/turf,/area)\n"c" = (/datum/type_move_source/child,/turf,/area)\n\n(1,1,1) = {"\nab\nba\n"}\n',encoding="utf-8")
     (root/"type_move_overrides.dmm").write_text('"a" = (/datum/type_move_destination_parent{direct_link = /datum/type_move_source; nested_links = list(/datum/type_move_source/child, /datum/type_move_source, /datum/type_move_source); string_link = "/datum/type_move_source"},/turf,/area)\n"b" = (/datum/type_move_source{direct_link = /datum/type_move_source/child},/turf,/area)\n\n(1,1,1) = {"\naa\n"}\n',encoding="utf-8")
     env=dict(os.environ,DM_MCP_ROOT=str(root),DM_MCP_TOOL_GROUPS="all")
@@ -599,10 +600,16 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         reopened_trial=call("dm_prepare_type_move_text_plan",path="/datum/type_move_reopen_probe",destinationPath="/datum/type_move_reopen_new",expectedRevision=move["revision"],semanticCheck=True)
         assert reopened_trial["semantic"]["status"]=="observed_type_shape_consistent",reopened_trial
         assert not reopened_trial["writesPerformed"] and not reopened_trial["semantic"]["workspaceWritesPerformed"],reopened_trial
-        isolated_move=call("dm_prepare_type_move_text_plan",path="/datum/type_move_isolated",destinationPath="/datum/type_move_isolated_new",expectedRevision=move["revision"],semanticCheck=True)
+        isolated_map_bytes=(root/"type_move_isolated.dmm").read_bytes()
+        isolated_move=call("dm_prepare_type_move_text_plan",path="/datum/type_move_isolated",destinationPath="/datum/type_move_isolated_new",expectedRevision=move["revision"],semanticCheck=True,includeMaps=True)
         assert isolated_move["status"]=="partial_text_candidates",isolated_move
         isolated_report=isolated_move["semantic"]
         assert isolated_report["status"]=="observed_type_shape_consistent",isolated_report
+        joint=isolated_report["projectMaps"]
+        assert joint["status"]=="observed_joint_shape_consistent" and joint["performed"],joint
+        assert joint["mapFiles"]==1 and joint["mapEdits"]==2 and joint["projectedTargets"]==1 and joint["unresolvedTargets"]==0,joint
+        assert isolated_move["projectPlan"]["jointSemanticCheck"] and not isolated_move["projectPlan"]["safeToApply"],isolated_move
+        assert (root/"type_move_isolated.dmm").read_bytes()==isolated_map_bytes,joint
         isolated_dependencies=next(i for i in isolated_move["inventories"] if i["kind"]=="type_move_dependencies")
         assert isolated_dependencies["totalObserved"]==21 and isolated_dependencies["verified"]==21,isolated_dependencies
         assert isolated_dependencies["pagesInspected"]==2 and isolated_dependencies["nextOffset"] is None,isolated_dependencies
