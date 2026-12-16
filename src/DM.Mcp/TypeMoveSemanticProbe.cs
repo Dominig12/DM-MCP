@@ -333,8 +333,13 @@ internal static class TypeMoveSemanticProbe
                 }
                 var pathOnlyComparison=JsonSerializer.SerializeToElement(CompareShapes(pathOnly));
                 var details=JsonSerializer.Deserialize<Dictionary<string,JsonElement>>(pathOnlyComparison.GetRawText())!;
+                details["inputFingerprint"]=JsonSerializer.SerializeToElement(Fingerprint(sources,dme,executable,workerHash));
                 if(jointMaps is not null)
                 {
+                    var resourceExecutable=workspace.Tool("dm-mcp-resources","DM_MCP_RESOURCES");
+                    if(!Path.IsPathFullyQualified(resourceExecutable)||!File.Exists(resourceExecutable)||
+                        jointMaps.workerSha256!=await WorkerHash(resourceExecutable,ct))
+                    {report=Report("stale","Resource worker changed during joint trial.");return true;}
                     var known=pathOnly.types.Select(t=>t.path).ToHashSet(StringComparer.Ordinal);
                     var unresolved=jointMaps.targets.Where(p=>!known.Contains(p)).ToArray();
                     bool consistent=pathOnlyComparison.GetProperty("status").GetString()=="observed_type_shape_consistent"&&unresolved.Length==0;

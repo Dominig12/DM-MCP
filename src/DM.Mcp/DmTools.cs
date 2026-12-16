@@ -179,6 +179,14 @@ public sealed class DmTools(Workspace workspace)
         return semanticCheck?await TypeMoveSemanticProbe.Enrich(workspace,preview,cancellationToken):preview;
     }
 
+    [McpServerTool(Name = "dm_prepare_type_move_patch"), Description("Prepare the latest immutable session-local type relocation plan, only for fully verified bounded observed source ranges, exact active absolute headers, unchanged inheritance and consistent joint DM/DMM trial. Automatically includes workspace maps. No writes. Requires exact reviewed hashes and explicit coverage acknowledgement to apply.")]
+    public Task<string> PrepareTypeMovePatch(string path,string destinationPath,long? expectedRevision=null,CancellationToken cancellationToken=default)
+        =>workspace.TypeMovePatches.Prepare(path,destinationPath,expectedRevision,cancellationToken);
+
+    [McpServerTool(Name = "dm_apply_type_move_patch"), Description("Apply all files of the latest verified type relocation plan. Requires DM_MCP_ALLOW_REFACTOR_WRITE=1, acknowledgeCoverage=true, matching plan/semantic IDs, exact reviewed output hashes and unchanged semantic inputs and both native workers. Persistent recovery required for multiple files. Not atomic across files or a runtime equivalence proof.")]
+    public Task<string> ApplyTypeMovePatch(string planId,string semanticValidationId,Dictionary<string,string> expectedAfterHashes,bool acknowledgeCoverage=false,CancellationToken cancellationToken=default)
+        =>workspace.TypeMovePatches.Apply(planId,semanticValidationId,expectedAfterHashes,acknowledgeCoverage,cancellationToken);
+
     [McpServerTool(Name = "dm_get_type_move_dependencies"), Description("Read-only bounded typed-declaration and explicit inheritance dependencies for a projected type subtree move: fields, procedure parameters, declared return types and source-backed parent_type expressions. Independent pagination. Optional includeSourceRanges checks simple field and bare parameter declaration ranges and literal parent_type assignments against native identities. Complex declarations, implicit parent changes and return types remain review-only. No edits. Pass expectedRevision for pages.")]
     public async Task<string> TypeMoveDependencies(string path,string destinationPath,int offset=0,int limit=30,long? expectedRevision=null,bool includeSourceRanges=false,CancellationToken cancellationToken=default)
     {

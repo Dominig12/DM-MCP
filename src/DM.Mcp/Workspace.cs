@@ -15,6 +15,7 @@ public sealed class Workspace : IDisposable
     internal RefactoringTransaction RefactoringTransaction { get; }
     internal RenamePatches RenamePatches { get; }
     internal SignaturePatches SignaturePatches { get; }
+    internal TypeMovePatches TypeMovePatches { get; }
     internal RuntimeManager Runtime { get; }
     internal DebugManager Debugger { get; }
     private readonly object revisionLock = new();
@@ -63,6 +64,8 @@ public sealed class Workspace : IDisposable
         RefactoringTransaction.SourcesReplaced += RenamePatches.InvalidateAfterWrite;
         SignaturePatches = new SignaturePatches(this);
         RefactoringTransaction.SourcesReplaced += SignaturePatches.InvalidateAfterWrite;
+        TypeMovePatches = new TypeMovePatches(this);
+        RefactoringTransaction.SourcesReplaced += TypeMovePatches.InvalidateAfterWrite;
         Runtime = new RuntimeManager(this);
         Debugger = new DebugManager(this);
         watcher = new FileSystemWatcher(Root) {

@@ -325,3 +325,7 @@ IMPLEMENTED (pending CI): map edits are reapplied inside the same source snapsho
 ## Type Move: mixed-file transaction foundation
 
 IMPLEMENTED (pending CI): shared transaction and persistent recovery path validation now allow canonical workspace-relative DM and DMM files, with existing size, hash, link and extension restrictions retained. Existing DM-only source readers remain restricted. No new public write endpoint in this commit.
+
+## Type Move: first restricted transactional write tier
+
+IMPLEMENTED (pending CI): two tools retain and apply only internally generated, fully observed range-verified same-inheritance plans with consistent joint map/DM evidence. Semantic receipt binds original snapshot, both native workers, revision and exact reviewed output hashes. Shared mixed-file recovery engine handles apply/rollback. Regression exercises refusal of incomplete typed-null plan, wrong semantic ID/hashes, two-file DM+DMM apply, journal status, consumed plan and byte-exact rollback. No automatic application or complete dynamic/macro/runtime proof.

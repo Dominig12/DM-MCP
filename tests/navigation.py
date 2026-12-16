@@ -37,6 +37,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         fixture.write("/datum/access_probe\n    var/access_value = 0\n    proc/test_access()\n        access_value = 1\n        access_value += 2\n        ++access_value\n        if(access_value > 0)\n            src.access_value = access_value + 1\n        return access_value * 2\n")
     # Dedicated fixtures for semantically consistent write/recovery paths.
     with (root/"probe.dm").open("a",encoding="utf-8") as fixture:
+        fixture.write("/datum/type_move_transaction\n    var/transaction_probe = 1\n")
         fixture.write("/datum/strict_single\n    var/strict_single_value = 1\n    proc/read_single()\n        return strict_single_value\n/datum/strict_multi\n    var/strict_multi_value = 2\n    proc/read_multi()\n        return strict_multi_value\n")
     with (root/"other.dm").open("a",encoding="utf-8") as fixture:
         fixture.write("/datum/strict_multi/proc/read_multi_other()\n    return src.strict_multi_value\n")
@@ -55,6 +56,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         other_bytes=other_bytes[:start]+other_bytes[start:end].rstrip(b"\r\n")+eol+other_bytes[end:]
     other_path.write_bytes(other_bytes)
     (root/"inactive.dm").write_text('// deliberately not included\n',encoding="utf-8")
+    (root/"type_move_transaction.dmm").write_text('"a" = (/datum/type_move_transaction,/turf,/area)\n\n(1,1,1) = {"\na\n"}\n',encoding="utf-8")
     (root/"type_move_isolated.dmm").write_text('"a" = (/datum/type_move_isolated,/turf,/area)\n"b" = (/datum/type_move_isolated_consumer{isolated_literal = /datum/type_move_isolated},/turf,/area)\n\n(1,1,1) = {"\nab\n"}\n',encoding="utf-8")
     (root/"type_move.dmm").write_text('"a" = (/datum/type_move_source{move_value = 7},/datum/type_move_source/child,/turf,/area)\n"b" = (/turf,/area)\n"c" = (/datum/type_move_source/child,/turf,/area)\n\n(1,1,1) = {"\nab\nba\n"}\n',encoding="utf-8")
     (root/"type_move_overrides.dmm").write_text('"a" = (/datum/type_move_destination_parent{direct_link = /datum/type_move_source; nested_links = list(/datum/type_move_source/child, /datum/type_move_source, /datum/type_move_source); string_link = "/datum/type_move_source"},/turf,/area)\n"b" = (/datum/type_move_source{direct_link = /datum/type_move_source/child},/turf,/area)\n\n(1,1,1) = {"\naa\n"}\n',encoding="utf-8")
@@ -1222,7 +1224,32 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         rolled=call("dm_refactor_rollback",rollbackId=state["rollbackId"],expectedRevision=state["currentRevision"],acknowledgeRollback=True)
         assert rolled["status"]=="rolled_back" and (root/"other.dm").read_bytes()==signature_original,rolled
         assert call("dm_refactor_recovery_discard",rollbackId=state["rollbackId"],acknowledgeDiscard=True)["status"]=="discarded"
-        print("Native navigation, reviewed rename and signature application, multi-file recovery and single residency passed",flush=True)
+        # First write tier: only exact, fully observed DM/DMM candidates.
+        denied_move=call("dm_prepare_type_move_patch",path="/datum/type_move_isolated",destinationPath="/datum/type_move_isolated_new")
+        assert denied_move["status"]=="review_only" and not denied_move["writesPerformed"],denied_move
+        prepared_move=call("dm_prepare_type_move_patch",path="/datum/type_move_transaction",destinationPath="/datum/type_move_transaction_new")
+        assert prepared_move["status"]=="review_required" and not prepared_move["writesPerformed"],prepared_move
+        move_plan=prepared_move["plan"]
+        move_hashes={f["file"]:f["afterSha256"] for f in move_plan["files"]}
+        move_originals={f:(root/f).read_bytes() for f in move_hashes}
+        assert len(move_hashes)==2 and len(move_plan["mapEdits"])==1,move_plan
+        args=dict(planId=move_plan["id"],semanticValidationId=move_plan["semanticValidationId"],expectedAfterHashes=move_hashes,acknowledgeCoverage=True)
+        rejected=call("dm_apply_type_move_patch",**dict(args,semanticValidationId="wrong"))
+        assert rejected["detail"]=="semantic_validation_missing_or_mismatched" and not rejected["writesPerformed"],rejected
+        rejected=call("dm_apply_type_move_patch",**dict(args,expectedAfterHashes={f:"0"*64 for f in move_hashes}))
+        assert rejected["detail"]=="reviewed_after_hash_mismatch" and not rejected["writesPerformed"],rejected
+        assert all((root/f).read_bytes()==v for f,v in move_originals.items())
+        applied_move=call("dm_apply_type_move_patch",**args)
+        assert applied_move["status"]=="applied" and applied_move["replacedFiles"]==2,applied_move
+        assert all(hashlib.sha256((root/f).read_bytes()).hexdigest()==v for f,v in move_hashes.items())
+        state=call("dm_refactor_recovery_status")
+        assert state["status"]=="applied_present" and len(state["files"])==2,state
+        assert call("dm_apply_type_move_patch",**args)["status"]=="plan_missing_or_replaced"
+        rolled=call("dm_refactor_rollback",rollbackId=state["rollbackId"],expectedRevision=state["currentRevision"],acknowledgeRollback=True)
+        assert rolled["status"]=="rolled_back" and rolled["restoredFiles"]==2,rolled
+        assert all((root/f).read_bytes()==v for f,v in move_originals.items())
+        assert call("dm_refactor_recovery_discard",rollbackId=state["rollbackId"],acknowledgeDiscard=True)["status"]=="discarded"
+        print("Native navigation, reviewed rename, signature and type move application, multi-file recovery and single residency passed",flush=True)
     finally:
         if p.poll() is None:
             p.stdin.close()
