@@ -474,17 +474,19 @@ public sealed class Workspace : IDisposable
                     symbolCount=header.GetProperty("symbolCount").GetInt32(),uses,counts});
             }
             if(CurrentRevision!=expectedRevision)throw new InvalidOperationException("Workspace changed during shard capture.");
+            var assemblyStarted=Stopwatch.GetTimestamp();
             var combined=new SnapshotExport(result);
             combined.SetValue("capturedShards",shards);
             combined.SetValue("includeFreeShards",includeFreeShards);
             combined.SetValue("retainedShards",retainedShards);
             if(dependencyParts.Count>0)combined.SetValue("semanticDependencyParts",dependencyParts);
             if(editFingerprints.HasValue)combined.Set("editFingerprints",editFingerprints.Value);
+            var projectionAssemblyMs=Stopwatch.GetElapsedTime(assemblyStarted).TotalMilliseconds;
             combined.SetValue("captureMetrics",new {
                 workerStartupAndParseMs=initMs,dependencyExportMs=dependencyMs,editFingerprintMs,
                 shardExportMs=Stopwatch.GetElapsedTime(shardStarted).TotalMilliseconds,
                 workerPeakWorkingSetBytes=fresh.Sample()?.peakWorkingSetBytes,
-                shardBuilds=shards.Count,retainedShards,workerStarts=1});
+                shardBuilds=shards.Count,retainedShards,workerStarts=1,projectionAssemblyMs,ipc=fresh.Traffic()});
             // The caller's final hash scan and exact row comparison run under
             // this gate. No query can observe the candidate worker beforehand.
             var decision=acceptWorker is not null?await acceptWorker(combined,timeout.Token):default;
@@ -508,7 +510,7 @@ public sealed class Workspace : IDisposable
                     combined.SetValue("captureMetrics",new {
                         workerStartupAndParseMs=initMs,editFingerprintMs,restoreMs=Stopwatch.GetElapsedTime(importStarted).TotalMilliseconds,
                         workerPeakWorkingSetBytes=fresh.Sample()?.peakWorkingSetBytes,
-                        shardBuilds=0,retainedShards,workerStarts=1});
+                        shardBuilds=0,retainedShards,workerStarts=1,projectionAssemblyMs,ipc=fresh.Traffic()});
                 }
                 timeout.Token.ThrowIfCancellationRequested();
                 if(CurrentRevision!=expectedRevision||!fresh.IsAlive)
