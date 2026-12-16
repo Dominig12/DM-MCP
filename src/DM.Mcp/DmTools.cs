@@ -74,9 +74,9 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> SnapshotCapture(string? expectedSnapshot=null,CancellationToken cancellationToken=default)
         =>workspace.Snapshots.Capture(expectedSnapshot,cancellationToken);
 
-    [McpServerTool(Name = "dm_snapshot_compare"), Description("Compare current source hashes to saved baseline across host restarts; report added, removed, modified files and historical dependent candidates. Pass expectedSnapshot and expectedFingerprint for pagination.")]
-    public Task<string> SnapshotCompare(string? expectedSnapshot=null,string? expectedFingerprint=null,int offset=0,int limit=30,CancellationToken cancellationToken=default)
-        =>workspace.Snapshots.Compare(expectedSnapshot,expectedFingerprint,offset,limit,cancellationToken);
+    [McpServerTool(Name = "dm_snapshot_compare"), Description("Compare current source hashes to saved baseline across host restarts. Optional compareFresh performs a fresh native parse and compares observed macro candidate projections; it may discard the retained worker and never authorizes reuse. Pin snapshot, source and fresh projection fingerprints across pages.")]
+    public Task<string> SnapshotCompare(string? expectedSnapshot=null,string? expectedFingerprint=null,int offset=0,int limit=30,bool compareFresh=false,string? expectedFreshProjectionFingerprint=null,CancellationToken cancellationToken=default)
+        =>workspace.Snapshots.Compare(expectedSnapshot,expectedFingerprint,offset,limit,cancellationToken,compareFresh,expectedFreshProjectionFingerprint);
 
     [McpServerTool(Name = "dm_search_symbols"), Description("Semantic workspace symbol search. Use /type, proc/name, var/name or #macro prefixes. Offset is zero-based. Native navigation mode returns DM one-based point locations instead of LSP locations.")]
     public Task<string> Search(string query, int offset = 0, int limit = 30, long? expectedRevision = null, CancellationToken cancellationToken = default)
