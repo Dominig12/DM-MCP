@@ -610,7 +610,12 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert isolated_dependencies["allObservedRowsVerified"],isolated_dependencies
         assert len(isolated_move["edits"])==26,isolated_move
         isolated_constants=next(i for i in isolated_move["inventories"] if i["kind"]=="type_move_constants")
-        assert isolated_constants["totalObserved"]==2 and isolated_constants["allObservedRowsVerified"],isolated_constants
+        # Folded typed nulls are implicit dependencies, not literal initializer edits.
+        assert isolated_constants["totalObserved"]==20 and isolated_constants["verified"]==2 and isolated_constants["reviewOnly"]==18,isolated_constants
+        assert isolated_constants["allObservedRowsInspected"] and not isolated_constants["allObservedRowsVerified"],isolated_constants
+        isolated_constant_rows=call("dm_get_type_move_constants",path="/datum/type_move_isolated",destinationPath="/datum/type_move_isolated_new",limit=100,expectedRevision=move["revision"])
+        assert isolated_constant_rows["kindCounts"]=={"constant_typepath":2,"typed_null":18},isolated_constant_rows
+        assert {r["name"] for r in isolated_constant_rows["references"]["items"] if r["kind"]=="constant_typepath"}=={"isolated_literal","isolated_associative"},isolated_constant_rows
         combined_edits=[e for e in isolated_move["edits"] if "proc/consume_isolated(" in (root/e["file"]).read_text(encoding="utf-8").splitlines()[e["line"]-1]]
         assert len(combined_edits)==2 and len({(e["file"],e["line"]) for e in combined_edits})==1,isolated_move
         first,second=sorted(combined_edits,key=lambda e:e["startColumn"])
