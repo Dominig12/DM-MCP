@@ -243,3 +243,7 @@ IMPLEMENTED (pending CI): narrow physical range grammar for standalone typed loc
 ## Type Move: combined parameter and return declarations
 
 IMPLEMENTED (pending CI): the simple bare-parameter range grammar accepts an independently bounded absolute return type suffix. A combined procedure header now yields two non-overlapping edits with the original leading-slash conventions preserved. The same-parent isolated fixture expects both edits and retains the shape correspondence check. Defaults, complex headers and macro origin remain unsupported. Previous integration CI was still building; this batch remains on dev to avoid superseding it.
+
+## Type Move: bounded physical header reopening inventory
+
+IMPLEMENTED (pending CI): separate native header evidence scan across observed workspace DM files, exact standalone absolute paths, active same-line annotation and global ObjectTree identity, original vs additional declaration distinction, review-only unconfirmed hits, explicit file/byte/row limits. Host exposes the evidence on existing text plans without staging additional headers until verified on CI. Regression covers two active headers across files and an inactive duplicate. Linux 3ed5cc2 integration passed at observation; Windows and BlueMoon still running. No write permission or complete reopening guarantee.

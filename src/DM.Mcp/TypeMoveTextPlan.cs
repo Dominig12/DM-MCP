@@ -115,6 +115,14 @@ internal static class TypeMoveTextPlan
             }
             if(workspace.CurrentRevision!=revision)return Reject("stale","workspace_revision_changed");
             if(candidates.Count==0)return Reject("review_only","no_verified_source_candidates");
+            // Keep reopening observations separate from exact staged
+            // edits until the native header role is validated across CI.
+            var headerRaw=await workspace.Graph("type_move_headers",path,
+                JsonSerializer.Serialize(new {destination=destinationPath,root=workspace.Root}),false,0,1,ct,expectedRevision:revision);
+            using var headerDoc=JsonDocument.Parse(headerRaw);
+            var headerEvidence=headerDoc.RootElement.Clone();
+            if(workspace.CurrentRevision!=revision||headerEvidence.GetProperty("revision").GetInt64()!=revision)
+                return Reject("stale","header_inventory_changed");
             // Refuse the edit set before staging any bytes. The cap applies
             // to unique edits rather than repeated observations.
             if(candidates.Distinct().Count()>RefactoringText.MaxEdits)
@@ -142,7 +150,7 @@ internal static class TypeMoveTextPlan
             if(workspace.CurrentRevision!=revision)return Reject("stale","workspace_revision_changed");
             return JsonSerializer.Serialize(new {status="partial_text_candidates",revision,sourcePath=path,destinationPath,
                 edits=edits.Select((e,i)=>new {id=i+1,e.file,e.sha256,e.line,e.startColumn,e.endColumnExclusive,e.expectedText,e.newText,e.symbolId}),
-                files,inventories,reviewSites=review,duplicateObservations=candidates.Count-edits.Count,
+                files,inventories,headerEvidence,reviewSites=review,duplicateObservations=candidates.Count-edits.Count,
                 allObservedRowsInspected=inventories.All(i=>i.allObservedRowsInspected),
                 allObservedRowsVerified=inventories.All(i=>i.allObservedRowsVerified),
                 mapsInspected=false,preprocessorOriginsVerified=false,allDeclarationReopeningsVerified=false,

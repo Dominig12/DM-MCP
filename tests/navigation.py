@@ -39,6 +39,9 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         fixture.write("/datum/strict_single\n    var/strict_single_value = 1\n    proc/read_single()\n        return strict_single_value\n/datum/strict_multi\n    var/strict_multi_value = 2\n    proc/read_multi()\n        return strict_multi_value\n")
     with (root/"other.dm").open("a",encoding="utf-8") as fixture:
         fixture.write("/datum/strict_multi/proc/read_multi_other()\n    return src.strict_multi_value\n")
+        fixture.write("/datum/type_move_reopen_probe\n    var/reopen_second = 2\n#if 0\n/datum/type_move_reopen_probe\n    var/reopen_inactive = 3\n#endif\n")
+    with (root/"probe.dm").open("a",encoding="utf-8") as fixture:
+        fixture.write("/datum/type_move_reopen_probe\n    var/reopen_first = 1\n")
     # Deliberately test both physical newline encodings on each OS, not
     # only Python's platform default. Preserve all other fixture bytes.
     other_path=root/"other.dm"
@@ -550,6 +553,15 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
             assert hashlib.sha256(before).hexdigest()==file["beforeSha256"],file
             assert hashlib.sha256(b"".join(lines)).hexdigest()==file["afterSha256"],file
         assert (root/"other.dm").read_bytes()==original_move_bytes
+        reopening_plan=call("dm_prepare_type_move_text_plan",path="/datum/type_move_reopen_probe",destinationPath="/datum/type_move_reopen_new",expectedRevision=move["revision"])
+        reopening=reopening_plan["headerEvidence"]
+        assert reopening["status"]=="bounded_header_evidence" and not reopening["complete"] and not reopening["safeToApply"],reopening
+        assert reopening["totalObserved"]==3 and reopening["retained"]==3,reopening
+        confirmed=[row for row in reopening["items"] if row["status"]=="active_absolute_header"]
+        assert len(confirmed)==2 and reopening["additionalActiveHeaders"]==1,reopening
+        assert {Path(row["location"]["file"]).name for row in confirmed}=={"probe.dm","other.dm"},reopening
+        assert all(row["path"]=="/datum/type_move_reopen_probe" and row["projectedPath"]=="/datum/type_move_reopen_new" for row in confirmed),reopening
+        assert not reopening_plan["allDeclarationReopeningsVerified"] and len(reopening_plan["edits"])==1,reopening_plan
         isolated_move=call("dm_prepare_type_move_text_plan",path="/datum/type_move_isolated",destinationPath="/datum/type_move_isolated_new",expectedRevision=move["revision"],semanticCheck=True)
         assert isolated_move["status"]=="partial_text_candidates",isolated_move
         isolated_report=isolated_move["semantic"]

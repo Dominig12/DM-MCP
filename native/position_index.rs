@@ -1095,6 +1095,89 @@ impl PositionIndex{
         self.cached=Some(FileAnnotations{file:id,context:branch_ctx,annotations,key:requested,errors,branch_includes,source:bytes,line_starts});
         Ok(self.cached.as_ref().unwrap())
     }
+    // ObjectTree retains one type location. Independently inventory
+    // standalone absolute headers using active source annotations.
+    pub(super) fn type_move_headers(&mut self,ctx:&dm::Context,tree:&ObjectTree,history:&DefineHistory,
+        source:&str,destination:&str,root:&str)->Result<Value,String>{
+        const MAX_FILES:usize=64;
+        const MAX_BYTES:usize=16*1024*1024;
+        const MAX_ROWS:usize=128;
+        const MAX_ROW_BYTES:usize=128*1024;
+        let root=Path::new(root).canonicalize().map_err(|e|e.to_string())?;
+        let mut active=std::collections::BTreeSet::new();
+        let mut excluded=0usize;let mut inventory_limited=false;
+        ctx.files().for_each(|path|{
+            if inventory_limited||!path.extension().and_then(|e|e.to_str()).is_some_and(|e|e.eq_ignore_ascii_case("dm")){return;}
+            match path.canonicalize(){
+                Ok(p) if p.starts_with(&root)=>{
+                    active.insert(p);
+                    if active.len()>50_000{inventory_limited=true;}
+                }
+                _=>excluded+=1,
+            }
+        });
+        if inventory_limited{return Err("Active header scan file inventory capacity exceeded".into());}
+        let total_files=active.len();
+        let mut scanned=0usize;let mut failed=0usize;let mut bytes=0usize;let mut row_bytes=0usize;
+        let mut rows=Vec::new();let mut total=0usize;let mut verified=0usize;let mut reopened=0usize;
+        let mut diagnostics=0usize;let mut limited=false;
+        for path in active.iter().take(MAX_FILES){
+            let data=match read_position_source(path){Ok(data)=>data,Err(_)=>{failed+=1;continue;}};
+            if data.len()>MAX_BYTES.saturating_sub(bytes){limited=true;break;}
+            bytes+=data.len();scanned+=1;
+            let mut candidates=Vec::new();
+            for (index,line) in data.split(|b|*b==b'\n').enumerate(){
+                if line.len()>2048||!line.is_ascii(){continue;}
+                let text=std::str::from_utf8(line).expect("ASCII");
+                let header=text.trim();
+                if !super::within_move_path(header,source)||!super::valid_move_path(header){continue;}
+                let start=text.find(header).expect("trimmed substring");
+                let point=start+header.rfind('/').expect("absolute path")+2;
+                let Some(line)=u32::try_from(index+1).ok()else{limited=true;break;};
+                if candidates.len()>=MAX_ROWS{limited=true;break;}
+                candidates.push((line,point as u16,start+1,header.to_owned()));
+            }
+            if candidates.is_empty(){continue;}
+            let f=match self.load(ctx,history,&path.to_string_lossy()){Ok(f)=>f,Err(_)=>{failed+=1;continue;}};
+            if f.source!=data{failed+=1;continue;}
+            diagnostics=diagnostics.saturating_add(f.errors);
+            for (line,column,start,header) in candidates{
+                let location=dm::Location{file:f.file,line,column};
+                let mut tree_path=false;let mut type_path=false;let mut excluded_context=false;
+                for (span,a) in f.annotations.get_location(location){
+                    if span.start.file!=f.file||span.start>location||span.end<location{continue;}
+                    match a{
+                        Annotation::TreePath(true,parts) if span.start.line==line&&parts_path(parts)==header=>tree_path=true,
+                        Annotation::TypePath(parts) if span.start.line==line&&parts.iter().all(|(op,_)|*op==PathOp::Slash)
+                            &&format!("/{}",parts.iter().map(|(_,n)|n.as_str()).collect::<Vec<_>>().join("/"))==header=>type_path=true,
+                        Annotation::ProcBody(..)|Annotation::ProcHeader(..)|Annotation::MacroUse{..}|Annotation::MacroDefinition(_)=>excluded_context=true,
+                        _=>{}
+                    }
+                }
+                let ty=tree.find(&header);
+                let primary=ty.is_some_and(|t|!t.location.is_builtins()&&t.location.file==f.file&&t.location.line==line);
+                let confirmed=ty.is_some()&&!excluded_context&&f.errors==0&&(tree_path||(primary&&type_path));
+                total+=1;
+                if confirmed{verified+=1;if !primary{reopened+=1;}}
+                let row=json!({"path":header,"projectedPath":format!("{}{}",destination,&header[source.len()..]),
+                    "symbolId":type_id(&header),"location":loc(&f.context,dm::Location{column:start as u16,..location}),
+                    "primaryDeclaration":primary,"status":if confirmed{"active_absolute_header"}else{"review_only"},
+                    "treePathAnnotation":tree_path,"typePathAnnotation":type_path,"requiresReview":true});
+                let size=row.to_string().len();
+                if rows.len()<MAX_ROWS&&size<=MAX_ROW_BYTES.saturating_sub(row_bytes){rows.push(row);row_bytes+=size;}
+                else{limited=true;}
+            }
+        }
+        let retained=rows.len();
+        Ok(json!({"status":"bounded_header_evidence","items":rows,"totalObserved":total,"retained":retained,
+            "omittedRows":total-retained,"activeFiles":total_files,"scannedFiles":scanned,"failedFiles":failed,
+            "excludedFiles":excluded,"bytesRead":bytes,"annotationDiagnostics":diagnostics,
+            "activeAbsoluteHeaders":verified,"additionalActiveHeaders":reopened,
+            "scanLimited":limited||scanned!=total_files||failed>0||excluded>0||diagnostics>0,
+            "complete":false,"writesPerformed":false,"safeToApply":false,
+            "coverage":"Exact standalone absolute type headers in up to 64 observed DM files, 16 MiB source and 128 retained rows. Reconciles active same-line tree-path annotations or original type location plus type-path annotation. Inactive, macro, complex or ambiguous text is review-only. Does not cover relative headers, absolute member declarations, repeated include contexts, or all declaration reopenings. No edits."}))
+    }
+
     pub(super) fn export_shard(&mut self,ctx:&dm::Context,tree:&ObjectTree,history:&DefineHistory,q:&Value,
         offset:usize,limit:usize)->Result<Value,String>{
         let path=q["path"].as_str().ok_or("Missing source file")?;

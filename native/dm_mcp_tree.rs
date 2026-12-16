@@ -832,6 +832,13 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse
     let limit=q["limit"].as_u64().unwrap_or(30).clamp(1,100) as usize;
     let mut result = match method {
         "type_move" => type_move(ctx,tree,ty,q["name"].as_str().ok_or("Missing destination type path")?,offset,limit)?,
+        "type_move_headers" => {
+            let options:Value=serde_json::from_str(q["name"].as_str().unwrap_or("{}")).map_err(|e|e.to_string())?;
+            let destination=options["destination"].as_str().ok_or("Missing destination type path")?;
+            validate_type_move(ty,destination)?;
+            positions.type_move_headers(ctx,tree,history.ok_or("Missing preprocessor history")?,&ty.path,destination,
+                options["root"].as_str().ok_or("Missing workspace root")?)?
+        },
         "type_move_dependencies" => type_move_dependencies(ctx,tree,ty,q["name"].as_str().ok_or("Missing destination type path")?,offset,limit)?,
         "type_move_constants" => {
             let destination=q["name"].as_str().ok_or("Missing destination type path")?;
