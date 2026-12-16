@@ -1,12 +1,12 @@
 # DM-MCP — local agent handoff
 
-Updated 2026-12-16. Last fully verified code baseline: [938544aca540b2a227ad395b9524cf5e8270a5a0](https://github.com/Dominig12/DM-MCP/commit/938544aca540b2a227ad395b9524cf5e8270a5a0), release [v0.1.158](https://github.com/Dominig12/DM-MCP/releases/tag/v0.1.158).
+Updated 2026-12-16. Last fully verified code baseline: [da74dc2f5912897d100796af303800a91c528cbf](https://github.com/Dominig12/DM-MCP/commit/da74dc2f5912897d100796af303800a91c528cbf), release [v0.1.160](https://github.com/Dominig12/DM-MCP/releases/tag/v0.1.160).
 
-- [Core CI](https://github.com/Dominig12/DM-MCP/actions/runs/49889719564): Windows/Linux build, native IPC regression, six integration suites, observation equivalence, packaging and release all passed.
-- [BlueMoon](https://github.com/Dominig12/DM-MCP/actions/runs/49889719606): pinned checkout 5114c946b581d1d3e13f455f44e52dd680d65fc8, BYOND 516.1689, semantic/navigation/observation tests, native compile (0 errors, 0 warnings), real DreamDaemon lifecycle passed.
+- [Core CI](https://github.com/Dominig12/DM-MCP/actions/runs/49898274316): Windows/Linux build, native IPC regression, six integration suites, observation equivalence, packaging and release all passed.
+- [BlueMoon](https://github.com/Dominig12/DM-MCP/actions/runs/49898274262): pinned checkout 5114c946b581d1d3e13f455f44e52dd680d65fc8, BYOND 516.1689, semantic/navigation/observation tests, native compile (0 errors, 0 warnings), real DreamDaemon lifecycle passed.
 - 118 tools across 8 groups. Verify current HEAD/CI before acting; this is a dated baseline, not a claim about later commits.
 - Latest implemented CFG and summaries: DM switch, structured for loops, iterator bindings, explicit throw/try/catch/rethrow and uncatchable CRASH; conservative same-block forward/backward goto resolution and P0-1 graph revision/SymbolId unification are CI-verified at abeced3/938544a. See docs/semantic-identity-audit.md. Reaching definitions/SSA/dominance regression coverage follows the same CFG. No implicit/cross-procedure exception propagation yet.
-- Latest local P0-2 batch adds annotation-branch timing diagnostics and `tests/benchmark_annotation_branch.py`; fixture three-run equivalence and pinned BlueMoon document/source-origin equivalence plus unchanged-revision reference capture/restore were measured locally. CI pending.
+- Verified P0-2 batch `da74dc2` adds annotation-branch timing diagnostics and `tests/benchmark_annotation_branch.py`; fixture three-run equivalence and pinned BlueMoon document/source-origin equivalence plus unchanged-revision reference capture/restore were measured locally. CI passed.
 - Reference cache v4 and source snapshot schema 2; no legacy migration requirement. Retained-worker/pinned observation avoids two of three parses; genuine incremental Object Tree parsing remains unimplemented.
 
 ## Active backlog — implement in coherent batches
