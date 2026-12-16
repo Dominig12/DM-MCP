@@ -453,3 +453,7 @@ Signature validation additionally requires direct integer, float or null AST lit
 #### Physical type-path range candidates
 
 Optional `includeSourceRanges=true` on `dm_prepare_type_move` and `dm_get_type_move_expressions` checks up to sixteen absolute declaration or expression candidates on the current page. Requires a bounded ASCII line, unambiguous exact path text and matching native type identity/role at the final path identifier. Reports one-based exclusive-end ranges, projected replacement text and source SHA-256. Rechecks reviewed file hashes and semantic revision. Typed locals, external inheritance rows and other unsupported roles are review-only. Macro origin and multiline lexical context are not established; no writable plan or automatic edit is produced.
+
+#### Partial type move text staging
+
+`dm_prepare_type_move_text_plan(path,destinationPath,expectedRevision?)` aggregates the first bounded pages of native subtree, expression, typed declaration and folded initializer inventories under one revision, stages only verified absolute DM source candidates and returns exact edits plus before/after hashes. Shared `RefactoringText` rejects conflicting ranges and stale text; duplicate observations are coalesced. Destination collisions refuse staging. The output is always partial, with explicit coverage counters and gaps; it omits maps, macro origin proof, all reopenings and inheritance-preserving edits. No persisted plan ID, semantic receipt or application endpoint.

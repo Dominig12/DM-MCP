@@ -455,6 +455,26 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
                 assert candidate["status"]=="review_only",candidate
             if candidate["status"]=="verified_source_candidate":
                 assert candidate["expectedText"]==row["referencedPath"] and candidate["newText"]==row["projectedPath"],candidate
+        import hashlib
+        original_move_bytes=(root/"other.dm").read_bytes()
+        staged_move=call("dm_prepare_type_move_text_plan",path="/datum/type_move_source",destinationPath="/datum/type_move_destination_parent/moved",expectedRevision=move["revision"])
+        assert staged_move["status"]=="partial_text_candidates" and not staged_move["safeToApply"] and not staged_move["writesPerformed"],staged_move
+        assert not staged_move["complete"] and not staged_move["mapsInspected"] and not staged_move["allDeclarationReopeningsVerified"],staged_move
+        assert len(staged_move["inventories"])==4 and staged_move["edits"],staged_move
+        for file in staged_move["files"]:
+            before=(root/file["file"]).read_bytes()
+            lines=before.splitlines(keepends=True)
+            selected=[e for e in staged_move["edits"] if e["file"]==file["file"]]
+            for edit in sorted(selected,key=lambda e:(e["line"],e["startColumn"]),reverse=True):
+                index=edit["line"]-1
+                a,b=edit["startColumn"]-1,edit["endColumnExclusive"]-1
+                assert lines[index][a:b]==edit["expectedText"].encode("ascii"),edit
+                lines[index]=lines[index][:a]+edit["newText"].encode("ascii")+lines[index][b:]
+            assert hashlib.sha256(before).hexdigest()==file["beforeSha256"],file
+            assert hashlib.sha256(b"".join(lines)).hexdigest()==file["afterSha256"],file
+        assert (root/"other.dm").read_bytes()==original_move_bytes
+        rejected_move=call("dm_prepare_type_move_text_plan",path="/datum/type_move_source",destinationPath="/datum/type_move_conflict",expectedRevision=move["revision"])
+        assert rejected_move["status"]=="conflicts_detected" and not rejected_move["edits"] and not rejected_move["writesPerformed"],rejected_move
         constants=call("dm_get_type_move_constants",path="/datum/type_move_source",destinationPath="/datum/type_move_destination_parent/moved",limit=100,expectedRevision=move["revision"])
         assert not constants["complete"] and not constants["writesPerformed"],constants
         const_rows=constants["references"]["items"]

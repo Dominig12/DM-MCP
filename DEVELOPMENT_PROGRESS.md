@@ -179,3 +179,7 @@ be1a930 Linux failed native compilation with E0716 (temporary ProcRef owner drop
 ## Type Move: physical absolute-path range candidates
 
 IMPLEMENTED (pending CI): TypeMoveSourceRanges optional enrichment for declaration inventory and expression pages; exact bounded source text, native type ID/role confirmation, hash and revision recheck, explicit unsupported roles and bounded probes. Tests cover declaration candidates, exact physical spans and review-only locals. a68fb98 CI was still pending at observation; no write authorization or full declaration reopening/macro proof. Next: broader typed declaration coverage, map overrides and project-wide completeness before transaction planning.
+
+## Type Move: partial text staging
+
+IMPLEMENTED (pending CI): TypeMoveTextPlan aggregates bounded first pages of four inventories under one revision, stages internally verified physical ranges via RefactoringText, coalesces duplicates, rejects collisions/overlaps/stale hashes and reports before/after hashes plus explicit unsupported evidence. Regression independently reconstructs candidate bytes, checks hashes, unchanged source and destination collision refusal. No write permission or semantic receipt. a68fb98 builds still running and 680c0f0 queued at observation. Next: broaden range coverage and map/override inventory, then isolated semantic validation.
