@@ -309,4 +309,32 @@ with tempfile.TemporaryDirectory() as temp:
         legacy=h.call("dm_reference_cache_plan",expectedBundleId=legacy_id)
         assert legacy["semanticDependencies"] is None and legacy["status"]=="planned",legacy
         assert h.call("dm_reference_cache_validate",expectedBundleId=legacy_id,restore=True)["status"]=="recapture_required"
+    # Separate project: changed macro provider has no direct physical use
+    # in the consumer; its dependent macro does. Keep the historical worker.
+    root=Path(temp)/"macro-impact";root.mkdir()
+    (root/"probe.dme").write_text('#include "provider.dm"\n#include "wrapper.dm"\n#include "consumer.dm"\n',encoding="utf-8")
+    (root/"provider.dm").write_text("#define IMPACT_LEAF 7\n",encoding="utf-8")
+    (root/"wrapper.dm").write_text("#define IMPACT_MIDDLE IMPACT_LEAF\n#define IMPACT_ROOT IMPACT_MIDDLE\n",encoding="utf-8")
+    (root/"consumer.dm").write_text("/datum/impact_probe\n    var/value = IMPACT_ROOT\n",encoding="utf-8")
+    env["DM_MCP_ROOT"]=str(root)
+    with Host() as h:
+        baseline=h.call("dm_get_macro_dependencies",name="IMPACT_LEAF",direction="incoming")
+        revision=baseline["revision"]
+        started=h.call("dm_index_status")["graphStarts"]
+        (root/"provider.dm").write_text("#define IMPACT_LEAF 8\n",encoding="utf-8")
+        for _ in range(50):
+            journal=h.call("dm_get_index_changes",after=revision)
+            if any(row["file"]=="provider.dm" for row in journal["events"]):break
+            time.sleep(.1)
+        assert any(row["file"]=="provider.dm" for row in journal["events"]),journal
+        impact=h.call("dm_get_index_change_impact",expectedBaseRevision=revision)
+        candidate=impact["analysis"]["replacementCandidateImpact"]
+        assert impact["historicalSnapshot"] and impact["fullReparseRequired"],impact
+        assert candidate["rootMacroNames"]==1 and candidate["candidateDependentNames"]==2,candidate
+        assert not candidate["complete"] and not candidate["semanticReuseAllowed"],candidate
+        assert not candidate["walkLimited"] and not candidate["useScanLimited"],candidate
+        row=next(row for row in candidate["files"]["items"] if Path(row["file"]).name=="consumer.dm")
+        assert row["candidateUseAnnotations"]==1 and row["witness"]==["IMPACT_LEAF","IMPACT_MIDDLE","IMPACT_ROOT"],row
+        assert all(not edge["targetDefinitionResolved"] for edge in row["witnessEdges"]),row
+        assert h.call("dm_index_status")["graphStarts"]==started,impact
     print("Persistent snapshot, semantic dependency and cross-process invalidation checks passed",flush=True)
