@@ -85,3 +85,7 @@ Compare the previous revision and current host using identical fixture and pinne
 ## Native UTF-8 framing (pending measurements)
 
 Compare host allocation/working set, native payload bytes, and reference capture/restore times before and after direct UTF-8 framing. Keep the 32 MiB frame bound and regression suite enabled. The native JSON protocol remains line-delimited; no throughput improvement has been measured yet.
+
+## Pinned fingerprint pagination (pending measurements)
+
+Compare unpinned dm_get_semantic_fingerprint with subsequent expectedFingerprint pages in the same host. Report elapsedMs, host scan timings, observationReused and observationAgeMs. A hit avoids one fresh native parse, but repeats both full SHA-256 scans and the projection verification. Check identical fingerprints and paginated observedFiles, stale-source rejection and unchanged resident graph state. The cache holds at most one bounded native environment export for 30 seconds. No observed speedup claimed yet.
