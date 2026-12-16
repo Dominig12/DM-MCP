@@ -52,6 +52,8 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         fixture.write("/datum/type_move_multiline_literal\n    var/multiline_literal_marker = 1\n/datum/type_move_multiline_literal_consumer\n    var/list/paths = list(\n        /datum/type_move_multiline_literal,\n        /datum/type_move_multiline_literal = list(\n            /datum/type_move_multiline_literal\n        )\n    )\n")
         fixture.write("/datum/type_move_defaults\n    var/default_marker = 1\n/datum/type_move_defaults_consumer\n    proc/echo_defaults(datum/type_move_defaults/input = null, count = -2.5) as /datum/type_move_defaults\n        return input\n    proc/echo_defaults_multi(\n        datum/type_move_defaults/input = null,\n        count = 3\n    ) as /datum/type_move_defaults\n        return input\n")
         fixture.write("/datum/type_move_explicit_same\n    parent_type = /datum\n    var/move_explicit_marker = 1\n")
+    with (root/"other.dm").open("a",encoding="utf-8") as fixture:
+        fixture.write("#define ORIGIN_WRAP(a,b) ((a)+(b))\n/proc/origin_argument_probe()\n    return ORIGIN_WRAP(11, (22+3))\n")
     # Deliberately test both physical newline encodings on each OS, not
     # only Python's platform default. Preserve all other fixture bytes.
     other_path=root/"other.dm"
@@ -246,6 +248,17 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert "error" in invalid_origin and "items" not in invalid_origin,invalid_origin
         stale_origin=call("dm_get_source_origins",file="probe.dm",ranges=[[3,24,25]],expectedRevision=origin["revision"]+1)
         assert "error" in stale_origin and "items" not in stale_origin,stale_origin
+        origin_lines=(root/"other.dm").read_text(encoding="utf-8").splitlines()
+        invocation_line=next(i for i,v in enumerate(origin_lines,1) if "return ORIGIN_WRAP(" in v)
+        invocation_text=origin_lines[invocation_line-1]
+        argument_col=invocation_text.index("22")+1
+        argument_origin=call("dm_get_source_origin",file="other.dm",line=invocation_line,startColumn=argument_col,endColumnExclusive=argument_col+2,expectedRevision=origin["revision"])
+        assert any(row["name"]=="ORIGIN_WRAP" and row["argumentIndex"]==1 and row["argumentText"]=="(22+3)" and not row["expansionVerified"] for row in argument_origin["macroArgumentOverlaps"]),argument_origin
+        first_argument_col=invocation_text.index("11")+1
+        first_argument_origin=call("dm_get_source_origin",file="other.dm",line=invocation_line,startColumn=first_argument_col,endColumnExclusive=first_argument_col+2,expectedRevision=origin["revision"])
+        assert any(row["name"]=="ORIGIN_WRAP" and row["argumentIndex"]==0 and row["argumentText"]=="11" for row in first_argument_origin["macroArgumentOverlaps"]),first_argument_origin
+        prefix_origin=call("dm_get_source_origin",file="other.dm",line=invocation_line,startColumn=5,endColumnExclusive=11,expectedRevision=origin["revision"])
+        assert not prefix_origin["macroArgumentOverlaps"],prefix_origin
         proc_decl=call("dm_find_references",file="probe.dm",line=4,column=12)
         assert proc_decl["symbol"]["kind"]=="proc" and proc_decl["symbol"]["resolution"]=="procedure_declaration",proc_decl
         assert proc_decl["total"]==references["total"],proc_decl
