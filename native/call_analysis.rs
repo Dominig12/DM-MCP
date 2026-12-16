@@ -1039,6 +1039,205 @@ impl<'a> SummaryAnalysis<'a>{
         if result.falls_through||!result.may_return{return Err("no_explicit_final_return");}
         Ok(result.returns)
     }
+    // Structured for loops use the same bounded monotone iteration as
+    // while/do-while. Init/header-local declarations are scoped to the
+    // loop; increment runs after a falling-through or continuing body.
+    fn for_loop_summary(&mut self,p:ProcRef<'a>,init:Option<&Statement>,test:Option<&Expression>,
+        inc:Option<&Statement>,block:&Block,env:&mut BTreeMap<String,u32>,depth:usize,nesting:usize,
+        mut control:u32,statements:&mut usize,calls:&mut BTreeSet<Key>)->Result<SummaryBlock,&'static str>{
+        let outer_keys:Vec<String>=env.keys().cloned().collect();
+        let mut loop_env=env.clone();
+        if let Some(init)=init{
+            if *statements>=MAX_SUMMARY_STMTS{self.limits.insert("statement_capacity");return Err("statement_capacity");}
+            *statements+=1;
+            self.update_statement(p,init,&mut loop_env,control,depth,calls,true)?;
+        }
+        let mut head=loop_env;
+        let mut loop_control=control;
+        let mut exits:Option<SummaryExit>=None;
+        let mut loop_returns=0u32;
+        let mut loop_may_return=false;
+        let mut converged=false;
+        for _ in 0..MAX_SUMMARY_LOOP_ITERATIONS{
+            self.loop_iterations+=1;
+            let predicate=loop_control|if let Some(e)=test{
+                self.expression(p,e,&head,depth,0,calls)?
+            }else{0};
+            if test.is_some(){
+                SummaryExit::merge(&mut exits,SummaryExit{values:head.clone(),control:0});
+            }
+            let mut local=head.clone();
+            let branch=self.block_summary(p,block,&mut local,depth,nesting+1,predicate,true,statements,calls)?;
+            loop_returns|=branch.returns;
+            loop_may_return|=branch.may_return;
+            if let Some(exit)=branch.breaks{
+                let mut values=head.keys().map(|name|(name.clone(),0)).collect();
+                exit.join_bindings(&mut values,true);
+                SummaryExit::merge(&mut exits,SummaryExit{values,control:exit.control});
+            }
+            let mut back=None;
+            if branch.falls_through{
+                let mut values=head.keys().map(|name|(name.clone(),local[name])).collect();
+                let state_control=branch.control;
+                if let Some(step)=inc{
+                    if *statements>=MAX_SUMMARY_STMTS{self.limits.insert("statement_capacity");return Err("statement_capacity");}
+                    *statements+=1;
+                    self.update_statement(p,step,&mut values,state_control,depth,calls,false)?;
+                }
+                SummaryExit::merge(&mut back,SummaryExit{values,control:state_control});
+            }
+            if let Some(exit)=branch.continues{
+                let mut values=head.keys().map(|name|(name.clone(),0)).collect();
+                exit.join_bindings(&mut values,true);
+                if let Some(step)=inc{
+                    if *statements>=MAX_SUMMARY_STMTS{self.limits.insert("statement_capacity");return Err("statement_capacity");}
+                    *statements+=1;
+                    self.update_statement(p,step,&mut values,exit.control,depth,calls,false)?;
+                }
+                SummaryExit::merge(&mut back,SummaryExit{values,control:exit.control});
+            }
+            let mut next=head.clone();
+            let mut next_control=loop_control;
+            if let Some(back)=back{
+                back.join_bindings(&mut next,false);
+                next_control|=back.control;
+            }
+            if next==head&&next_control==loop_control{
+                converged=true;
+                if loop_may_return{control|=predicate|loop_control;}
+                break;
+            }
+            head=next;loop_control=next_control;
+        }
+        if !converged{self.limits.insert("loop_fixed_point");return Err("loop_fixed_point");}
+        if let Some(exit)=exits{
+            let mut joined=outer_keys.iter().map(|name|(name.clone(),0)).collect();
+            exit.join_bindings(&mut joined,false);
+            *env=joined;
+            Ok(SummaryBlock{returns:loop_returns,falls_through:true,may_return:loop_may_return,control,breaks:None,continues:None})
+        }else{
+            Ok(SummaryBlock{returns:loop_returns,falls_through:false,may_return:loop_may_return,control,breaks:None,continues:None})
+        }
+    }
+    // Iterator loops bind one or two variables per iteration. A typed
+    // iterator variable is a loop-scoped local; an untyped name updates an
+    // existing binding. Exhaustion is always a possible zero-iteration exit.
+    fn iterator_loop_summary(&mut self,p:ProcRef<'a>,inputs:&[&Expression],
+        bindings:&[(&str,bool)],block:&Block,env:&mut BTreeMap<String,u32>,depth:usize,nesting:usize,
+        mut control:u32,statements:&mut usize,calls:&mut BTreeSet<Key>)->Result<SummaryBlock,&'static str>{
+        let mut input_mask=0u32;
+        for input in inputs{input_mask|=self.expression(p,input,env,depth,0,calls)?;}
+        let outer_keys:Vec<String>=env.keys().cloned().collect();
+        let mut loop_env=env.clone();
+        for &(name,declared) in bindings{
+            if matches!(name,"src"|"usr"|"args"|"arglist"){return Err("ambiguous_local");}
+            if declared{
+                if loop_env.contains_key(name){return Err("ambiguous_local");}
+                if loop_env.len()>=MAX_SUMMARY_LOCALS{return Err("local_capacity");}
+                loop_env.insert(name.to_string(),0);
+            }else if !loop_env.contains_key(name){
+                return Err("nonlocal_or_indirect_write");
+            }
+        }
+        let mut head=loop_env;
+        let mut loop_control=control;
+        let mut exits:Option<SummaryExit>=None;
+        let mut loop_returns=0u32;
+        let mut loop_may_return=false;
+        let mut converged=false;
+        for _ in 0..MAX_SUMMARY_LOOP_ITERATIONS{
+            self.loop_iterations+=1;
+            let predicate=loop_control|input_mask;
+            SummaryExit::merge(&mut exits,SummaryExit{values:head.clone(),control:0});
+            let mut local=head.clone();
+            for &(name,_) in bindings{local.insert(name.to_string(),predicate);}
+            let branch=self.block_summary(p,block,&mut local,depth,nesting+1,predicate,true,statements,calls)?;
+            loop_returns|=branch.returns;
+            loop_may_return|=branch.may_return;
+            if let Some(exit)=branch.breaks{
+                let mut values=head.keys().map(|name|(name.clone(),0)).collect();
+                exit.join_bindings(&mut values,true);
+                SummaryExit::merge(&mut exits,SummaryExit{values,control:exit.control});
+            }
+            let mut back=None;
+            if branch.falls_through{
+                let values=head.keys().map(|name|(name.clone(),local[name])).collect();
+                SummaryExit::merge(&mut back,SummaryExit{values,control:branch.control});
+            }
+            if let Some(exit)=branch.continues{
+                let mut values=head.keys().map(|name|(name.clone(),0)).collect();
+                exit.join_bindings(&mut values,true);
+                SummaryExit::merge(&mut back,SummaryExit{values,control:exit.control});
+            }
+            let mut next=head.clone();
+            let mut next_control=loop_control;
+            if let Some(back)=back{
+                back.join_bindings(&mut next,false);
+                next_control|=back.control;
+            }
+            if next==head&&next_control==loop_control{
+                converged=true;
+                if loop_may_return{control|=predicate|loop_control;}
+                break;
+            }
+            head=next;loop_control=next_control;
+        }
+        if !converged{self.limits.insert("loop_fixed_point");return Err("loop_fixed_point");}
+        let Some(exit)=exits else{return Err("loop_fixed_point");};
+        let mut joined=outer_keys.iter().map(|name|(name.clone(),0)).collect();
+        exit.join_bindings(&mut joined,false);
+        *env=joined;
+        Ok(SummaryBlock{returns:loop_returns,falls_through:true,may_return:loop_may_return,control,breaks:None,continues:None})
+    }
+    // Shared scalar update used by ordinary statements and for-loop
+    // headers. Compound assignments include both the destination's old
+    // dependencies and the RHS; increment/decrement has the same scalar
+    // dependency as a read-modify-write.
+    fn update_statement(&mut self,p:ProcRef<'a>,statement:&Statement,env:&mut BTreeMap<String,u32>,
+        control:u32,depth:usize,calls:&mut BTreeSet<Key>,allow_declarations:bool)->Result<(),&'static str>{
+        match statement{
+            Statement::Var(v) if allow_declarations=>{
+                if v.var_type.flags.is_static()||v.var_type.flags.is_const(){return Err("nonlocal_storage");}
+                let name=v.name.to_string();
+                if matches!(name.as_str(),"src"|"usr"|"args"|"arglist")||env.contains_key(&name){
+                    return Err("ambiguous_local");
+                }
+                if env.len()>=MAX_SUMMARY_LOCALS{return Err("local_capacity");}
+                let mask=if let Some(e)=&v.value{self.expression(p,e,env,depth,0,calls)?}else{0};
+                env.insert(name,mask|control);
+                Ok(())
+            }
+            Statement::Expr(e)=>self.update_expression(p,e,env,control,depth,calls),
+            _=>Err("unsupported_statement"),
+        }
+    }
+    fn update_expression(&mut self,p:ProcRef<'a>,e:&Expression,env:&mut BTreeMap<String,u32>,
+        control:u32,depth:usize,calls:&mut BTreeSet<Key>)->Result<(),&'static str>{
+        match e{
+            Expression::AssignOp{op,lhs,rhs}=>{
+                let Expression::Base{term,follow}=&**lhs else{return Err("indirect_write");};
+                let Term::Ident(name)=&term.elem else{return Err("indirect_write");};
+                if !follow.is_empty()||!env.contains_key(name.as_str()){return Err("nonlocal_or_indirect_write");}
+                if matches!(op,AssignOp::AssignInto|AssignOp::AndAssign|AssignOp::OrAssign){
+                    return Err("unsupported_statement");
+                }
+                let rhs=self.expression(p,rhs,env,depth,0,calls)?;
+                let mask=if matches!(op,AssignOp::Assign){rhs}else{rhs|env[name.as_str()]};
+                env.insert(name.to_string(),mask|control);
+                Ok(())
+            }
+            Expression::Base{term,follow}=>{
+                let Term::Ident(name)=&term.elem else{return Err("indirect_write");};
+                if follow.len()!=1||!matches!(&follow[0].elem,Follow::Unary(UnaryOp::PreIncr|UnaryOp::PostIncr|UnaryOp::PreDecr|UnaryOp::PostDecr)){
+                    return Err("unsupported_statement");
+                }
+                let Some(old)=env.get(name.as_str()).copied()else{return Err("nonlocal_or_indirect_write");};
+                env.insert(name.to_string(),old|control);
+                Ok(())
+            }
+            _=>Err("unsupported_statement"),
+        }
+    }
     // Structured control flow. Each arm gets its own lexical
     // environment; only pre-existing bindings survive the join.
     // Include predicate masks in conditional writes and returns, even
@@ -1056,22 +1255,8 @@ impl<'a> SummaryAnalysis<'a>{
             }
             *statements+=1;
             match &statement.elem{
-                Statement::Var(v)=>{
-                    if v.var_type.flags.is_static()||v.var_type.flags.is_const(){return Err("nonlocal_storage");}
-                    let name=v.name.to_string();
-                    if matches!(name.as_str(),"src"|"usr"|"args"|"arglist")||env.contains_key(&name){
-                        return Err("ambiguous_local");
-                    }
-                    if env.len()>=MAX_SUMMARY_LOCALS{return Err("local_capacity");}
-                    let mask=if let Some(e)=&v.value{self.expression(p,e,env,depth,0,calls)?}else{0};
-                    env.insert(name,mask|control);
-                }
-                Statement::Expr(Expression::AssignOp{op:AssignOp::Assign,lhs,rhs})=>{
-                    let Expression::Base{term,follow}=&**lhs else{return Err("indirect_write");};
-                    let Term::Ident(name)=&term.elem else{return Err("indirect_write");};
-                    if !follow.is_empty()||!env.contains_key(name.as_str()){return Err("nonlocal_or_indirect_write");}
-                    let mask=self.expression(p,rhs,env,depth,0,calls)?;
-                    env.insert(name.to_string(),mask|control);
+                Statement::Var(_)|Statement::Expr(_)=>{
+                    self.update_statement(p,&statement.elem,env,control,depth,calls,true)?;
                 }
                 Statement::Return(Some(e))=>{
                     returns|=control|self.expression(p,e,env,depth,0,calls)?;
@@ -1191,6 +1376,41 @@ impl<'a> SummaryAnalysis<'a>{
                         return Ok(SummaryBlock{returns,falls_through:false,may_return,control,breaks,continues});
                     }
                     // No termination, trip-count or constant-condition proof.
+                }
+                Statement::ForInfinite{block}=>{
+                    let branch=self.for_loop_summary(p,None,None,None,block,env,depth,nesting,control,statements,calls)?;
+                    returns|=branch.returns;may_return|=branch.may_return;control=branch.control;
+                    if !branch.falls_through{
+                        return Ok(SummaryBlock{returns,falls_through:false,may_return,control,breaks,continues});
+                    }
+                }
+                Statement::ForLoop{init,test,inc,block}=>{
+                    let branch=self.for_loop_summary(p,init.as_deref(),test.as_deref(),inc.as_deref(),block,
+                        env,depth,nesting,control,statements,calls)?;
+                    returns|=branch.returns;may_return|=branch.may_return;control=branch.control;
+                    if !branch.falls_through{
+                        return Ok(SummaryBlock{returns,falls_through:false,may_return,control,breaks,continues});
+                    }
+                }
+                Statement::ForList(s)=>{
+                    let inputs:Vec<&Expression>=s.in_list.iter().collect();
+                    let branch=self.iterator_loop_summary(p,&inputs,&[(s.name.as_str(),s.var_type.is_some())],
+                        &s.block,env,depth,nesting,control,statements,calls)?;
+                    returns|=branch.returns;may_return|=branch.may_return;control=branch.control;
+                }
+                Statement::ForKeyValue(s)=>{
+                    let inputs:Vec<&Expression>=s.in_list.iter().collect();
+                    let branch=self.iterator_loop_summary(p,&inputs,
+                        &[(s.key.as_str(),s.var_type.is_some()),(s.value.as_str(),s.var_type.is_some())],
+                        &s.block,env,depth,nesting,control,statements,calls)?;
+                    returns|=branch.returns;may_return|=branch.may_return;control=branch.control;
+                }
+                Statement::ForRange(s)=>{
+                    let mut inputs=vec![&s.start,&s.end];
+                    if let Some(step)=&s.step{inputs.push(step);}
+                    let branch=self.iterator_loop_summary(p,&inputs,&[(s.name.as_str(),s.var_type.is_some())],
+                        &s.block,env,depth,nesting,control,statements,calls)?;
+                    returns|=branch.returns;may_return|=branch.may_return;control=branch.control;
                 }
                 Statement::Switch{input,cases,default}=>{
                     // DM syntax is an ordered if/else-if chain without
@@ -1327,7 +1547,7 @@ fn procedure_summary(ctx:&dm::Context,tree:&ObjectTree,p:ProcRef,offset:usize,li
         "terminationProven":false,"limitsReached":analysis.limits,
         "maxProcedures":MAX_SUMMARY_PROCS,"maxCallDepth":MAX_SUMMARY_DEPTH,"maxStatementsPerProcedure":MAX_SUMMARY_STMTS,
         "maxLocalSlots":MAX_SUMMARY_LOCALS,"maxExpressions":MAX_SUMMARY_EXPR,"maxBlockDepth":MAX_SUMMARY_BLOCK_DEPTH,"maxLoopIterations":MAX_SUMMARY_LOOP_ITERATIONS,"maxRecursionRounds":MAX_SUMMARY_RECURSION_ROUNDS,
-        "coverage":"Transitive syntactic may-dependencies on explicit parameters through locals, if/else joins, ordered non-fallthrough DM-syntax switch case/default joins, bounded while/do-while fixed points with unlabeled break/continue, early returns, scalar expressions and exactly resolved global calls with full positional arity. Includes predicate dependencies conservatively. Recursive exact-global-call SCCs use bounded synchronous monotone summary rounds. Masks describe possible normal returns only; an empty mask does not establish that a normal return exists. Rejects other loop forms, labeled jumps/goto, C-like switch syntax, exceptions, virtual/dynamic dispatch, defaults/omitted arguments, named arguments, implicit return and nonlocal writes/reads. Loop termination and exact iteration counts are not proven. Operator/runtime side effects and exceptions are not modeled. Per-query memo only; no purity or runtime guarantee."}))
+        "coverage":"Transitive syntactic may-dependencies on explicit parameters through locals, if/else joins, ordered non-fallthrough DM-syntax switch case/default joins, bounded while/do-while and structured for-loop fixed points (infinite, C-style init/test/increment, list/key-value/range iterators) with unlabeled break/continue, compound assignments, scalar increments, early returns, scalar expressions and exactly resolved global calls with full positional arity. Includes predicate dependencies conservatively. Recursive exact-global-call SCCs use bounded synchronous monotone summary rounds. Masks describe possible normal returns only; an empty mask does not establish that a normal return exists. Rejects labeled jumps/goto, C-like switch syntax, exceptions, virtual/dynamic dispatch, defaults/omitted arguments, named arguments, implicit return and nonlocal writes/reads. Loop termination and exact iteration counts are not proven. Operator/runtime side effects and exceptions are not modeled. Per-query memo only; no purity or runtime guarantee."}))
 }
 fn find<'a>(tree:&'a ObjectTree,key:&Key)->Option<ProcRef<'a>>{
     tree.find(&key.owner)?.iter_self_procs().find(|p|p.name()==key.name && p.index()==key.index)

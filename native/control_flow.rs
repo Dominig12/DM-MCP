@@ -59,6 +59,14 @@ impl Builder{
             Err(reason)=>{self.analysis_issues.insert(reason);}
         }
     }
+    fn add_effect(&mut self,id:usize,e:&Expression,statement:bool){
+        let Some(name)=self.binding.as_deref()else{return;};
+        let mut budget=512;
+        match expression_effect(e,if self.visible{name}else{""},statement,0,&mut budget){
+            Ok(effect)=>{self.nodes[id].effect.reads|=effect.reads;self.nodes[id].effect.writes|=effect.writes;}
+            Err(reason)=>{self.analysis_issues.insert(reason);}
+        }
+    }
     fn case_effect(&mut self,id:usize,cases:&[Case]){
         let Some(name)=self.binding.as_deref()else{return;};
         let mut effect=Effect::default();
@@ -165,21 +173,43 @@ impl Builder{
                 self.edge(id,body,"iterate");Ok(id)
             }
             Statement::ForLoop{init,test,inc,block}=>{
-                self.unsupported_analysis("for_loop_header");
+                let outer_visible=self.visible;
+                let init_declares_name=self.binding.as_deref().map_or(false,|name|
+                    matches!(init.as_deref(),Some(Statement::Var(v)) if v.name.as_str()==name));
+                let inner_visible=if init_declares_name{self.selected_declaration==Some(at)}else{outer_visible};
+                self.visible=inner_visible;
                 let condition=self.node("for_condition",at)?;
                 // These AST substatements have no independent statement
                 // span. Their locations are explicitly the header point.
+                if let Some(e)=test{self.add_effect(condition,e,false);}
                 let increment=if let Some(s)=inc{
                     self.statement(s,at,condition,Some(LoopTargets{break_to:next,continue_to:condition}),depth+1)?
                 }else{condition};
                 let body=self.block(block,increment,Some(LoopTargets{break_to:next,continue_to:increment}),depth)?;
                 self.edge(condition,body,if test.is_some(){"true"}else{"iterate"});
                 if test.is_some(){self.edge(condition,next,"false");}
-                if let Some(s)=init{self.statement(s,at,condition,loop_targets,depth+1)}else{Ok(condition)}
+                let result=if let Some(s)=init{
+                    self.visible=outer_visible;
+                    self.statement(s,at,condition,loop_targets,depth+1)?
+                }else{condition};
+                self.visible=outer_visible;
+                Ok(result)
             }
-            Statement::ForList(s)=>self.iterator(&s.block,at,next,depth),
-            Statement::ForKeyValue(s)=>self.iterator(&s.block,at,next,depth),
-            Statement::ForRange(s)=>self.iterator(&s.block,at,next,depth),
+            Statement::ForList(s)=>{
+                let inputs:Vec<&Expression>=s.in_list.iter().collect();
+                self.iterator(at,next,&s.block,&[(s.name.as_str(),s.var_type.as_ref())],&inputs,depth)
+            }
+            Statement::ForKeyValue(s)=>{
+                let inputs:Vec<&Expression>=s.in_list.iter().collect();
+                self.iterator(at,next,&s.block,
+                    &[(s.key.as_str(),s.var_type.as_ref()),(s.value.as_str(),s.var_type.as_ref())],&inputs,depth)
+            }
+            Statement::ForRange(s)=>{
+                let inputs=[&s.start,&s.end];
+                let mut all:Vec<&Expression>=inputs.to_vec();
+                if let Some(step)=&s.step{all.push(step);}
+                self.iterator(at,next,&s.block,&[(s.name.as_str(),s.var_type.as_ref())],&all,depth)
+            }
             Statement::Break(None)|Statement::Continue(None)=>{
                 let is_break=matches!(s,Statement::Break(_));
                 let kind=if is_break{"break"}else{"continue"};
@@ -215,11 +245,51 @@ impl Builder{
             Statement::TryCatch{..}=>self.opaque("try_catch",at,next,true),
         }
     }
-    fn iterator(&mut self,b:&Block,at:dm::Location,next:usize,depth:usize)->Result<usize,String>{
-        self.unsupported_analysis("implicit_iterator_writes");
-        let id=self.node("iterator_header",at)?;
-        let body=self.block(b,id,Some(LoopTargets{break_to:next,continue_to:id}),depth)?;
-        self.edge(id,body,"next_item");self.edge(id,next,"exhausted");Ok(id)
+    fn iterator(&mut self,at:dm::Location,next:usize,b:&Block,
+        bindings:&[(&str,Option<&dm::ast::VarType>)],inputs:&[&Expression],depth:usize)->Result<usize,String>{
+        let outer_visible=self.visible;
+        let declares_selected=bindings.iter().any(|(name,var_type)|
+            var_type.is_some()&&self.binding.as_deref()==Some(*name));
+        let inner_visible=if declares_selected{
+            bindings.iter().any(|(name,var_type)|
+                var_type.is_some()&&self.binding.as_deref()==Some(*name)&&self.selected_declaration==Some(at))
+        }else{outer_visible};
+        // Input expressions are evaluated before the loop bindings enter
+        // scope. A new binding node exists for each iterator variable so
+        // selected-name visibility and definitions stay per-variable.
+        self.visible=outer_visible;
+        let input=self.node("iterator_input",at)?;
+        for e in inputs{self.add_effect(input,e,false);}
+        let mut binding_ids=Vec::with_capacity(bindings.len());
+        for (name,var_type) in bindings{
+            let id=self.node("iterator_binding",at)?;
+            let selected_name=self.binding.as_deref()==Some(*name);
+            if let Some(var_type)=var_type{
+                self.nodes[id].declared_name=Some((*name).to_owned());
+                if selected_name&&self.selected_declaration==Some(at){
+                    if var_type.flags.is_static()||var_type.flags.is_const(){
+                        self.analysis_issues.insert("static_or_const_binding");
+                    }
+                    self.nodes[id].effect.writes=true;
+                }
+                self.nodes[id].visible=false;
+            }else{
+                self.nodes[id].effect.writes=selected_name&&outer_visible;
+                self.nodes[id].visible=outer_visible;
+            }
+            binding_ids.push(id);
+        }
+        let Some(&first)=binding_ids.first()else{return Err("Iterator loop has no bindings".into());};
+        self.visible=inner_visible;
+        let body=self.block(b,first,Some(LoopTargets{break_to:next,continue_to:first}),depth)?;
+        for (i,&id) in binding_ids.iter().enumerate(){
+            let target=binding_ids.get(i+1).copied().unwrap_or(body);
+            self.edge(id,target,"next");
+        }
+        self.edge(input,first,"next_item");
+        self.edge(input,next,"exhausted");
+        self.visible=outer_visible;
+        Ok(input)
     }
     fn reachable(&self)->BTreeSet<usize>{
         let mut seen=BTreeSet::from([ENTRY]);
@@ -252,7 +322,7 @@ pub(super) fn query(ctx:&dm::Context,p:ProcRef,offset:usize,limit:usize)->Result
         "nodes":page(rows,offset,limit),"unsupportedConstructs":b.unsupported,
         "allStatementKindsModeled":has_body&&b.unsupported.is_empty(),"complete":false,
         "maxNodes":MAX_NODES,"maxDepth":MAX_DEPTH,
-        "coverage":"Statement-level structural edges only. Conditions are not evaluated. DM-syntax switch statements model one selector input and ordered non-fallthrough case/default branches; C-like case/fallthrough syntax, expression-level short circuiting, exceptions from calls, runtime scheduling and opaque subtrees are not modeled. Unreached nodes are not proof of dead code. Node IDs are deterministic within a procedure revision; for initializer/increment locations refer to their header."
+        "coverage":"Statement-level structural edges only. Conditions are not evaluated. DM-syntax switch statements model one selector input and ordered non-fallthrough case/default branches; C-like case/fallthrough syntax, expression-level short circuiting, exceptions from calls, runtime scheduling and opaque subtrees are not modeled. Structured for loops model init/test/increment, iterator input plus per-variable binding nodes, and break/continue targets; initializer/increment and iterator locations refer to their header. Unreached nodes are not proof of dead code. Node IDs are deterministic within a procedure revision."
     }))
 }
 
