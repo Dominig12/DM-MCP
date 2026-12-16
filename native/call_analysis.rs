@@ -884,6 +884,7 @@ const MAX_SUMMARY_STMTS:usize=64;
 const MAX_SUMMARY_LOCALS:usize=64;
 const MAX_SUMMARY_EXPR:usize=8192;
 const MAX_SUMMARY_BLOCK_DEPTH:usize=16;
+const MAX_SUMMARY_LOOP_ITERATIONS:usize=32;
 struct SummaryBlock{returns:u32,falls_through:bool,may_return:bool,control:u32}
 #[derive(Clone)]
 struct ProcedureSummary{
@@ -910,6 +911,7 @@ struct SummaryAnalysis<'a>{
     active:BTreeSet<Key>,
     work:usize,
     hits:usize,
+    loop_iterations:usize,
     limits:BTreeSet<&'static str>,
 }
 impl<'a> SummaryAnalysis<'a>{
@@ -945,7 +947,7 @@ impl<'a> SummaryAnalysis<'a>{
         if result.falls_through||!result.may_return{return Err("no_explicit_final_return");}
         Ok(result.returns)
     }
-    // Acyclic structured control flow. Each arm gets its own lexical
+    // Structured control flow. Each arm gets its own lexical
     // environment; only pre-existing bindings survive the join.
     // Include predicate masks in conditional writes and returns, even
     // when both arms happen to compute equal values (may-dependency).
@@ -1012,6 +1014,45 @@ impl<'a> SummaryAnalysis<'a>{
                     // If only some paths return, later statements are
                     // control-dependent on choosing a surviving path.
                     if arm_returns{control|=predicates|continuing_control;}
+                }
+                Statement::While{condition,block}=>{
+                    // Head is the union of the zero-iteration entry and
+                    // every observed backedge. Never remove a head bit:
+                    // a later iteration may still observe that value.
+                    let mut head=env.clone();
+                    let mut loop_control=control;
+                    let mut loop_returns=0;
+                    let mut loop_may_return=false;
+                    let mut converged=false;
+                    for _ in 0..MAX_SUMMARY_LOOP_ITERATIONS{
+                        self.loop_iterations+=1;
+                        let predicate=loop_control|self.expression(p,&condition.elem,&head,depth,0,calls)?;
+                        let mut local=head.clone();
+                        let branch=self.block_summary(p,block,&mut local,depth,nesting+1,predicate,statements,calls)?;
+                        loop_returns|=branch.returns;
+                        loop_may_return|=branch.may_return;
+                        let mut next=head.clone();
+                        let mut next_control=loop_control;
+                        if branch.falls_through{
+                            for (name,mask) in next.iter_mut(){*mask|=local[name];}
+                            next_control|=branch.control;
+                        }
+                        if next==head&&next_control==loop_control{
+                            converged=true;
+                            // Choosing an exit instead of an early return
+                            // can affect which subsequent return is reached.
+                            if loop_may_return{control|=predicate;}
+                            break;
+                        }
+                        head=next;loop_control=next_control;
+                    }
+                    if !converged{
+                        self.limits.insert("loop_fixed_point");return Err("loop_fixed_point");
+                    }
+                    *env=head;
+                    returns|=loop_returns;may_return|=loop_may_return;
+                    // Zero iterations always remain a candidate normal exit.
+                    // No termination, trip-count or constant-condition proof.
                 }
                 _=>return Err("unsupported_statement"),
             }
@@ -1080,7 +1121,7 @@ impl<'a> SummaryAnalysis<'a>{
 }
 fn procedure_summary(ctx:&dm::Context,tree:&ObjectTree,p:ProcRef,offset:usize,limit:usize)->Result<Value,String>{
     let key=Key::of(p);
-    let mut analysis=SummaryAnalysis{tree,memo:BTreeMap::new(),active:BTreeSet::new(),work:0,hits:0,limits:BTreeSet::new()};
+    let mut analysis=SummaryAnalysis{tree,memo:BTreeMap::new(),active:BTreeSet::new(),work:0,hits:0,loop_iterations:0,limits:BTreeSet::new()};
     let _=analysis.visit(p,0);
     let root=analysis.memo.get(&key).ok_or("Missing root summary")?;
     let root_value=root.value(&key);
@@ -1090,10 +1131,10 @@ fn procedure_summary(ctx:&dm::Context,tree:&ObjectTree,p:ProcRef,offset:usize,li
         row
     }).collect();
     Ok(json!({"procedure":key.value(),"summary":root_value,"summaries":page(rows,offset,limit),
-        "complete":false,"memoHits":analysis.hits,"expressionWork":analysis.work,"limitsReached":analysis.limits,
+        "complete":false,"memoHits":analysis.hits,"expressionWork":analysis.work,"loopIterations":analysis.loop_iterations,"limitsReached":analysis.limits,
         "maxProcedures":MAX_SUMMARY_PROCS,"maxCallDepth":MAX_SUMMARY_DEPTH,"maxStatementsPerProcedure":MAX_SUMMARY_STMTS,
-        "maxLocalSlots":MAX_SUMMARY_LOCALS,"maxExpressions":MAX_SUMMARY_EXPR,"maxBlockDepth":MAX_SUMMARY_BLOCK_DEPTH,
-        "coverage":"Transitive syntactic may-dependencies on explicit parameters through locals, acyclic if/else joins, early returns, scalar expressions and exactly resolved global calls with full positional arity. Includes predicate dependencies conservatively. Rejects recursion, loops, switch, exceptions, virtual/dynamic dispatch, defaults/omitted arguments, named arguments, implicit return and nonlocal writes/reads. Operator/runtime side effects and exceptions are not modeled. Per-query memo only; no purity or runtime guarantee."}))
+        "maxLocalSlots":MAX_SUMMARY_LOCALS,"maxExpressions":MAX_SUMMARY_EXPR,"maxBlockDepth":MAX_SUMMARY_BLOCK_DEPTH,"maxLoopIterations":MAX_SUMMARY_LOOP_ITERATIONS,
+        "coverage":"Transitive syntactic may-dependencies on explicit parameters through locals, if/else joins, bounded while-loop fixed points, early returns, scalar expressions and exactly resolved global calls with full positional arity. Includes predicate dependencies conservatively. Rejects recursion, other loop forms, break/continue/goto, switch, exceptions, virtual/dynamic dispatch, defaults/omitted arguments, named arguments, implicit return and nonlocal writes/reads. Loop termination and exact iteration counts are not proven. Operator/runtime side effects and exceptions are not modeled. Per-query memo only; no purity or runtime guarantee."}))
 }
 fn find<'a>(tree:&'a ObjectTree,key:&Key)->Option<ProcRef<'a>>{
     tree.find(&key.owner)?.iter_self_procs().find(|p|p.name()==key.name && p.index()==key.index)
