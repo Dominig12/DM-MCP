@@ -337,3 +337,7 @@ IMPLEMENTED (pending CI): folded typed nulls with exact declaration identity/typ
 ## Type Move: mixed recovery and stale project receipt regression
 
 IMPLEMENTED (pending CI): regression mutates an otherwise unchanged map after type-move preparation and checks refusal before any source writes or journal creation. Reproduces mixed original/applied DM+DMM recovery state, verifies map conflict prevents all rollback writes, then restores only the still-applied DM file. This simulates interruption via a controlled on-disk fixture; it does not kill a process during the actual file replacement.
+
+## Type Move: explicit parent-control comparison
+
+IMPLEMENTED (pending CI): parent-preserved comparison narrowly accounts for newly introduced undeclared parent_type control fields and effective control owners only when tied to an anchored insertion and actual ancestor chain, with unchanged declaration metadata. Ordinary fields, signatures, parent edges and body bindings remain strict. Joint map evidence now also supports the parent-preserved variant separately from the path-only trial. Shared deterministic insertion helper exposed internally; still no write authorization in this commit.

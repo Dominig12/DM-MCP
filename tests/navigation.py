@@ -679,6 +679,8 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         preserved=preservation_trial["comparison"]
         assert preserved["parentMismatches"]==0 and preserved["effectiveProcedureMismatches"]==0,preserved
         assert preserved["bodyBindingMismatches"]==0,preserved
+        assert preserved["status"]=="observed_type_shape_consistent",preserved
+        assert preserved["memberInventoryMismatches"]==0 and preserved["fieldTypeMismatches"]==0 and preserved["effectiveFieldMismatches"]==0,preserved
         assert preserved["bodyCallMismatches"]==0 and preserved["bodyFieldMismatches"]==0,preserved
         assert not any("inherited_move_value" in row["changedMembers"] for row in preserved["effectiveFieldChanges"]),preserved
         assert not preservation_trial["safeToApply"] and not preservation_trial["workspaceWritesPerformed"],preservation_trial

@@ -10,11 +10,11 @@ internal static class TypeMoveSemanticProbe
         string effectiveFields,string effectiveProcedures,string bodyBindings,string constantPaths);
     private sealed record Observation(string[] inputs,Shape[] types,int parseErrors,
         int constantPathFields=0,int literalConstantPathFields=0,int unavailableInitializerFields=0);
-    private sealed record ParentInsertion(string file,string sha256,int line,string targetPath,string assignment);
+    internal sealed record ParentInsertion(string file,string sha256,int line,string targetPath,string assignment);
     // Only insert after an exact top-level header with an immediate
     // indented body line. Reuse that indentation and the physical EOL.
-    // This is a separate trial, never an executable workspace edit.
-    private static byte[] InsertParent(byte[] bytes,ParentInsertion insertion)
+    // Shared deterministic staging; authorization is separate.
+    internal static byte[] InsertParent(byte[] bytes,ParentInsertion insertion)
     {
         if(bytes.Length>RefactoringText.MaxBytes)throw new IOException("Parent trial source exceeds limit.");
         var utf8=new System.Text.UTF8Encoding(false,true);
@@ -254,7 +254,7 @@ internal static class TypeMoveSemanticProbe
                 if(workspace.CurrentRevision!=revision||!sources.SequenceEqual(finalSources)||
                     !Paths.Equals(dme,Relative(workspace.Root,workspace.Dme()))||workerHash!=await WorkerHash(executable,ct))
                 {report=Report("stale","Semantic inputs changed during trial.");return true;}
-                object CompareShapes(Observation modified)
+                object CompareShapes(Observation modified,bool parentPreserved=false)
                 {
                 if(modified.parseErrors!=0)
                     return new {status="modified_parse_errors",parseErrors=modified.parseErrors,complete=false,safeToApply=false,workspaceWritesPerformed=false};
@@ -263,6 +263,25 @@ internal static class TypeMoveSemanticProbe
                 var expectedTypes=baseline.types.Select(t=>t with {path=Project(t.path),parent=t.parent is null?null:Project(t.parent)})
                     .ToDictionary(t=>t.path,StringComparer.Ordinal);
                 var actualTypes=modified.types.ToDictionary(t=>t.path,StringComparer.Ordinal);
+                var insertedTargets=parentPreserved?insertions.Select(i=>i.targetPath).ToHashSet(StringComparer.Ordinal):new HashSet<string>(StringComparer.Ordinal);
+                var parentControlChanges=new List<object>();int parentControlCount=0;
+                // Only the specific compiler control field introduced by
+                // an anchored insertion is normalized. Parent edges,
+                // all ordinary fields and body bindings still compare.
+                static Dictionary<string,JsonElement> Properties(string raw)=>
+                    JsonSerializer.Deserialize<Dictionary<string,JsonElement>>(raw)!;
+                bool InsertedAncestor(string type,string owner)
+                {
+                    if(!insertedTargets.Contains(owner))return false;
+                    var seen=new HashSet<string>(StringComparer.Ordinal);
+                    string? current=type;
+                    while(current is not null&&seen.Add(current)&&actualTypes.TryGetValue(current,out var entry))
+                    {
+                        if(current==owner)return true;
+                        current=entry.parent;
+                    }
+                    return false;
+                }
                 var missing=expectedTypes.Keys.Except(actualTypes.Keys,StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
                 var unexpected=actualTypes.Keys.Except(expectedTypes.Keys,StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
                 var parents=new List<object>();var memberChanges=new List<object>();int parentCount=0,memberCount=0;
@@ -295,6 +314,44 @@ internal static class TypeMoveSemanticProbe
                 {
                     if(!actualTypes.TryGetValue(pair.Key,out var actual))continue;
                     var expected=pair.Value;
+                    if(parentPreserved)
+                    {
+                        if(insertedTargets.Contains(pair.Key))
+                        {
+                            var oldFields=Properties(expected.fields);var newFields=Properties(actual.fields);
+                            var oldTypes=Properties(expected.fieldTypes);var newTypes=Properties(actual.fieldTypes);
+                            if(!oldFields.ContainsKey("parent_type")&&!oldTypes.ContainsKey("parent_type")&&
+                                newFields.TryGetValue("parent_type",out var control)&&control.ValueKind==JsonValueKind.False&&
+                                newTypes.TryGetValue("parent_type",out var controlType)&&controlType.ValueKind==JsonValueKind.Null)
+                            {
+                                newFields.Remove("parent_type");newTypes.Remove("parent_type");
+                                expected=expected with {fields=JsonSerializer.Serialize(oldFields),fieldTypes=JsonSerializer.Serialize(oldTypes)};
+                                actual=actual with {fields=JsonSerializer.Serialize(newFields),fieldTypes=JsonSerializer.Serialize(newTypes)};
+                                parentControlCount++;
+                                if(parentControlChanges.Count<32)parentControlChanges.Add(new {path=pair.Key,role="added_own_parent_control"});
+                            }
+                        }
+                        var before=Properties(expected.effectiveFields);var after=Properties(actual.effectiveFields);
+                        if(after.TryGetValue("parent_type",out var newControl)&&newControl.ValueKind==JsonValueKind.Object&&
+                            newControl.TryGetProperty("valueOwner",out var ownerValue)&&ownerValue.ValueKind==JsonValueKind.String&&
+                            InsertedAncestor(pair.Key,ownerValue.GetString()!)&&
+                            newControl.TryGetProperty("declaration",out var newDeclaration))
+                        {
+                            bool had=before.TryGetValue("parent_type",out var oldControl);
+                            if((!had&&newDeclaration.ValueKind==JsonValueKind.Null)||
+                                (had&&oldControl.TryGetProperty("declaration",out var oldDeclaration)&&oldDeclaration.GetRawText()==newDeclaration.GetRawText()))
+                            {
+                                if(!had||oldControl.GetRawText()!=newControl.GetRawText())
+                                {
+                                    if(had)after["parent_type"]=oldControl;else after.Remove("parent_type");
+                                    expected=expected with {effectiveFields=JsonSerializer.Serialize(before)};
+                                    actual=actual with {effectiveFields=JsonSerializer.Serialize(after)};
+                                    parentControlCount++;
+                                    if(parentControlChanges.Count<32)parentControlChanges.Add(new {path=pair.Key,role="effective_parent_control",owner=ownerValue.GetString()});
+                                }
+                            }
+                        }
+                    }
                     if(expected.parent!=actual.parent)
                     {parentCount++;if(parents.Count<50)parents.Add(new {path=pair.Key,expectedParent=expected.parent,actualParent=actual.parent});}
                     if(expected.fields!=actual.fields||expected.procedures!=actual.procedures)
@@ -317,7 +374,8 @@ internal static class TypeMoveSemanticProbe
                     movedBaselineTypes=baseline.types.Count(t=>InSubtree(t.path)),
                     missingTypes=missing.Length,missingTypePaths=missing.Take(50),unexpectedTypes=unexpected.Length,unexpectedTypePaths=unexpected.Take(50),
                     remainingOldTypes=remainingOld.Length,remainingOldTypePaths=remainingOld.Take(50),
-                    parentMismatches=parentCount,parentChanges=parents,memberInventoryMismatches=memberCount,memberChanges,
+                    parentMismatches=parentCount,parentChanges=parents,parentControlChanges,parentControlChangeCount=parentControlCount,
+                    memberInventoryMismatches=memberCount,memberChanges,
                     fieldTypeMismatches=fieldTypeCount,fieldTypeChanges,procedureSignatureMismatches=signatureCount,signatureChanges,
                     procedureParentTargetMismatches=parentTargetCount,parentTargetChanges,
                     effectiveFieldMismatches=effectiveFieldCount,effectiveFieldChanges,
@@ -334,32 +392,38 @@ internal static class TypeMoveSemanticProbe
                 var pathOnlyComparison=JsonSerializer.SerializeToElement(CompareShapes(pathOnly));
                 var details=JsonSerializer.Deserialize<Dictionary<string,JsonElement>>(pathOnlyComparison.GetRawText())!;
                 details["inputFingerprint"]=JsonSerializer.SerializeToElement(Fingerprint(sources,dme,executable,workerHash));
+                object JointComparison(Observation observation,JsonElement comparison,string variant)
+                {
+                    var known=observation.types.Select(t=>t.path).ToHashSet(StringComparer.Ordinal);
+                    var unresolved=jointMaps!.targets.Where(p=>!known.Contains(p)).ToArray();
+                    bool consistent=comparison.GetProperty("status").GetString()=="observed_type_shape_consistent"&&unresolved.Length==0;
+                    return new {
+                        status=consistent?"observed_joint_shape_consistent":"joint_shape_mismatch_observed",
+                        performed=true,variant,mapFiles=jointMaps.maps,mapEdits=jointMaps.edits,workerSha256=jointMaps.workerSha256,
+                        projectedTargets=jointMaps.targets.Length,unresolvedTargets=unresolved.Length,unresolvedPaths=unresolved.Take(50),
+                        complete=false,safeToApply=false,workspaceWritesPerformed=false,
+                        coverage="DM and combined map projection in the same isolated copy; every edited map target must exist in the modified native type tree. No proof for dynamic references or write authorization."};
+                }
                 if(jointMaps is not null)
                 {
                     var resourceExecutable=workspace.Tool("dm-mcp-resources","DM_MCP_RESOURCES");
                     if(!Path.IsPathFullyQualified(resourceExecutable)||!File.Exists(resourceExecutable)||
                         jointMaps.workerSha256!=await WorkerHash(resourceExecutable,ct))
                     {report=Report("stale","Resource worker changed during joint trial.");return true;}
-                    var known=pathOnly.types.Select(t=>t.path).ToHashSet(StringComparer.Ordinal);
-                    var unresolved=jointMaps.targets.Where(p=>!known.Contains(p)).ToArray();
-                    bool consistent=pathOnlyComparison.GetProperty("status").GetString()=="observed_type_shape_consistent"&&unresolved.Length==0;
-                    details["projectMaps"]=JsonSerializer.SerializeToElement(new {
-                        status=consistent?"observed_joint_shape_consistent":"joint_shape_mismatch_observed",
-                        performed=true,mapFiles=jointMaps.maps,mapEdits=jointMaps.edits,workerSha256=jointMaps.workerSha256,
-                        projectedTargets=jointMaps.targets.Length,unresolvedTargets=unresolved.Length,unresolvedPaths=unresolved.Take(50),
-                        complete=false,safeToApply=false,workspaceWritesPerformed=false,
-                        coverage="DM path-only trial and combined map projection in the same isolated copy; verifies every edited map target exists in the modified native type tree. No proof for dynamic references or write authorization."});
+                    details["projectMaps"]=JsonSerializer.SerializeToElement(JointComparison(pathOnly,pathOnlyComparison,"path_only"));
                 }
                 else if(jointMapError is not null)
                     details["projectMaps"]=JsonSerializer.SerializeToElement(new {status="review_only",reason=jointMapError,performed=false,
                         complete=false,safeToApply=false,workspaceWritesPerformed=false});
                 if(insertions.Count>0||skippedParents.Count>0)
                 {
+                    var preservedComparison=preserved is not null?JsonSerializer.SerializeToElement(CompareShapes(preserved,true)):(JsonElement?)null;
                     details["inheritanceTrial"]=JsonSerializer.SerializeToElement(new {
                         status=preserved is not null?"compared":preservationError is not null?"incomplete":"no_supported_insertions",
                         proposedInsertions=insertions,skipped=skippedParents,error=preservationError,
                         files=preservationFiles,
-                        comparison=preserved is not null?CompareShapes(preserved):null,
+                        comparison=preservedComparison,
+                        projectMaps=preserved is not null&&jointMaps is not null?JointComparison(preserved,preservedComparison!.Value,"parent_preserved"):null,
                         complete=false,safeToApply=false,workspaceWritesPerformed=false});
                 }
                 report=details;
