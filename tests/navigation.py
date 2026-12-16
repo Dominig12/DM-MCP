@@ -19,10 +19,14 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         fixture.write("/proc/summary_pick(a,b)\n    return a\n/proc/summary_middle(x,y)\n    var/result = summary_pick(y,x)\n    result = summary_pick(result,x)\n    return result\n/proc/summary_top(a,b,c)\n    return summary_middle(a,b)+summary_pick(c,a)\n/proc/summary_recursive(x)\n    return summary_recursive(x)\n/proc/summary_omitted(x)\n    return boundary_add(x)\n/proc/summary_named(x)\n    return boundary_add(a=x,b=2)\n/proc/summary_branch(x)\n    if(x)\n        return 1\n    return 2\n/proc/summary_overwrite(x,y)\n    var/result = x\n    result = y\n    return result\n")
         fixture.write("/proc/local_rename_probe()\n    var/rename_outer = 1\n    if(rename_outer)\n        var/rename_inner = 2\n        rename_inner += rename_outer\n    return rename_outer\n/proc/local_rename_unrelated()\n    var/rename_unrelated = 3\n    return rename_unrelated\n")
         fixture.write("/datum/access_probe\n    var/access_value = 0\n    proc/test_access()\n        access_value = 1\n        access_value += 2\n        ++access_value\n        if(access_value > 0)\n            src.access_value = access_value + 1\n        return access_value * 2\n")
+    # Dedicated fixtures for semantically consistent write/recovery paths.
+    with (root/"probe.dm").open("a",encoding="utf-8") as fixture:
+        fixture.write("/datum/strict_single\n    var/strict_single_value = 1\n    proc/read_single()\n        return strict_single_value\n/datum/strict_multi\n    var/strict_multi_value = 2\n    proc/read_multi()\n        return strict_multi_value\n")
+    with (root/"other.dm").open("a",encoding="utf-8") as fixture:
+        fixture.write("/datum/strict_multi/proc/read_multi_other()\n    return src.strict_multi_value\n")
     (root/"inactive.dm").write_text('// deliberately not included\n',encoding="utf-8")
     env=dict(os.environ,DM_MCP_ROOT=str(root),DM_MCP_TOOL_GROUPS="all")
     env["DM_MCP_ALLOW_REFACTOR_WRITE"]="1"
-    env.pop("DM_MCP_REQUIRE_SEMANTIC_REFACTOR",None)
     env["DM_MCP_REFACTOR_JOURNAL_DIR"]=journal_dir
     for key in ("DM_MCP_CONFIG","DM_MCP_DME","DM_MCP_NAVIGATION_BACKEND","DM_MCP_SEMANTIC_RESIDENCY"):env.pop(key,None)
     p=subprocess.Popen([exe],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,encoding="utf-8",env=env)
@@ -433,10 +437,10 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert blocked["scopeConflicts"]["blockingConflicts"]==1,blocked
         blocked_ids=[e["id"] for e in blocked["edits"] if e["file"]=="probe.dm"]
         assert blocked_ids,blocked
-        blocked_dry=call("dm_validate_rename_patch",planId=blocked["id"],editIds=blocked_ids)
+        blocked_dry=call("dm_validate_rename_patch",planId=blocked["id"],editIds=blocked_ids,semanticCheck=False)
         assert blocked_dry["status"]=="text_preconditions_verified" and blocked_dry["semanticWriteBlocked"],blocked_dry
         assert blocked_dry["scopeConflicts"]["blockingConflicts"]==1,blocked_dry
-        blocked_apply=call("dm_apply_rename_patch",planId=blocked["id"],editIds=blocked_ids,expectedAfterSha256=blocked_dry["files"][0]["afterSha256"],acknowledgePartialRename=True)
+        blocked_apply=call("dm_apply_rename_patch",planId=blocked["id"],editIds=blocked_ids,expectedAfterSha256=blocked_dry["files"][0]["afterSha256"],acknowledgePartialRename=True,semanticValidationId="")
         assert blocked_apply["status"]=="precondition_failed" and blocked_apply["detail"]=="same_owner_member_conflict" and not blocked_apply["writesPerformed"],blocked_apply
         # Same spelling in a different procedure is not a parameter conflict.
         parameter_source=(root/"other.dm").read_text(encoding="utf-8").splitlines()
@@ -457,11 +461,11 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert free["scopeConflicts"]["status"]=="no_parameter_conflicts_observed",free
         parameter_plan=call("dm_prepare_rename_patch",file="other.dm",line=arg_line,column=arg_col,newName="b")["plan"]
         parameter_ids=[e["id"] for e in parameter_plan["edits"]]
-        parameter_dry=call("dm_validate_rename_patch",planId=parameter_plan["id"],editIds=parameter_ids)
+        parameter_dry=call("dm_validate_rename_patch",planId=parameter_plan["id"],editIds=parameter_ids,semanticCheck=False)
         assert parameter_dry["status"]=="text_preconditions_verified" and parameter_dry["semanticWriteBlocked"],parameter_dry
         assert parameter_dry["scopeConflicts"]["blockingConflicts"]==1,parameter_dry
         parameter_apply=call("dm_apply_rename_patch",planId=parameter_plan["id"],editIds=parameter_ids,
-            expectedAfterSha256=parameter_dry["files"][0]["afterSha256"],acknowledgePartialRename=True)
+            expectedAfterSha256=parameter_dry["files"][0]["afterSha256"],acknowledgePartialRename=True,semanticValidationId="")
         assert parameter_apply["status"]=="precondition_failed" and parameter_apply["detail"]=="same_procedure_parameter_conflict" and not parameter_apply["writesPerformed"],parameter_apply
         local_line=next(i for i,v in enumerate(source_lines,1) if "local_value += amount" in v)
         local_col=source_lines[local_line-1].index("local_value")+2
@@ -504,7 +508,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert len(plan["edits"])==len(exact),plan
         chosen=[e for e in plan["edits"] if e["file"]=="other.dm" and e["line"]==2]
         assert len(chosen)==1,chosen
-        dry=call("dm_validate_rename_patch",planId=plan["id"],editIds=[chosen[0]["id"]])
+        dry=call("dm_validate_rename_patch",planId=plan["id"],editIds=[chosen[0]["id"]],semanticCheck=False)
         assert dry["status"]=="text_preconditions_verified" and not dry["writesPerformed"] and not dry["safeToApply"],dry
         assert not dry["semanticWriteBlocked"] and dry["scopeConflicts"]["blockingConflicts"]==0 and not dry["scopeConflicts"]["complete"],dry
         assert dry["semantic"] is None,dry
@@ -524,6 +528,8 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert validation["id"] and not validation["eligible"],validation
         gate_args=dict(planId=plan["id"],editIds=[chosen[0]["id"]],
             expectedAfterSha256=dry["files"][0]["afterSha256"],acknowledgePartialRename=True)
+        missing=call("dm_apply_rename_patch",**gate_args,semanticValidationId="")
+        assert missing["status"]=="precondition_failed" and missing["detail"]=="semantic_validation_required" and not missing["writesPerformed"],missing
         refused=call("dm_apply_rename_patch",**gate_args,semanticValidationId=validation["id"])
         assert refused["status"]=="precondition_failed" and refused["detail"]=="semantic_validation_not_consistent" and not refused["writesPerformed"],refused
         wrong_receipt=call("dm_apply_rename_patch",**gate_args,semanticValidationId="wrong")
@@ -590,20 +596,33 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert changed_export["revision"]!=revision and changed_export["cacheHit"],changed_export
         # The changed inherited reference is no longer indexed under the old field ID.
         assert not any(r["symbolId"]==field_id and r["start"]["line"]==other_use["location"]["line"] for r in changed_export["uses"]["items"]),changed_export
-        # Use a fresh plan at the new revision. Apply only one reviewed
-        # exact candidate and verify the actual bytes and consumed plan.
-        apply_plan=call("dm_prepare_rename_patch",file="probe.dm",line=5,column=17,newName="probe_value_edited",
-            expectedRevision=after_edit["revision"])["plan"]
-        selected=[e["id"] for e in apply_plan["edits"] if e["file"]=="probe.dm" and e["line"]==5]
-        assert len(selected)==1,apply_plan
+        # Use a fresh plan at the new revision. A consistent declaration
+        # and all known uses must pass the mandatory semantic gate.
+        def strict_plan(token,new_name,**kwargs):
+            lines=(root/"probe.dm").read_text(encoding="utf-8").splitlines()
+            line=next(i for i,v in enumerate(lines,1) if "return "+token in v)
+            return call("dm_prepare_rename_patch",file="probe.dm",line=line,
+                column=lines[line-1].index(token)+2,newName=new_name,**kwargs)["plan"]
+        apply_plan=strict_plan("strict_single_value","strict_single_renamed",expectedRevision=after_edit["revision"])
+        selected=[e["id"] for e in apply_plan["edits"]]
+        assert len(selected)==2 and all(e["file"]=="probe.dm" for e in apply_plan["edits"]),apply_plan
         verified=call("dm_validate_rename_patch",planId=apply_plan["id"],editIds=selected)
-        assert verified["status"]=="text_preconditions_verified",verified
-        args=dict(planId=apply_plan["id"],editIds=selected,expectedAfterSha256=verified["files"][0]["afterSha256"],acknowledgePartialRename=True)
+        assert verified["status"]=="text_preconditions_verified" and verified["semanticValidationRequired"],verified
+        assert verified["semanticValidation"]["eligible"],verified
+        args=dict(planId=apply_plan["id"],editIds=selected,expectedAfterSha256=verified["files"][0]["afterSha256"],
+            acknowledgePartialRename=True,semanticValidationId=verified["semanticValidation"]["id"])
+        # A fresh semantic check supersedes the first receipt.
+        renewed=call("dm_validate_rename_patch",planId=apply_plan["id"],editIds=selected)
+        assert renewed["semanticValidation"]["eligible"],renewed
+        superseded=call("dm_apply_rename_patch",**args)
+        assert superseded["detail"]=="semantic_validation_missing_or_mismatched" and not superseded["writesPerformed"],superseded
+        args["semanticValidationId"]=renewed["semanticValidation"]["id"]
         wrong=call("dm_apply_rename_patch",**dict(args,expectedAfterSha256="0"*64))
         assert wrong["status"]=="precondition_failed" and not wrong["writesPerformed"],wrong
         original=(root/"probe.dm").read_bytes()
         applied=call("dm_apply_rename_patch",**args)
         assert applied["status"]=="applied" and applied["writesPerformed"] and not applied["safeToApply"],applied
+        assert applied["semanticValidationUsed"] and applied["semanticValidationId"]==args["semanticValidationId"],applied
         assert hashlib.sha256((root/"probe.dm").read_bytes()).hexdigest()==args["expectedAfterSha256"],applied
         assert (root/"probe.dm").read_bytes()!=original
         assert call("dm_validate_rename_patch",planId=apply_plan["id"],editIds=selected)["status"]=="plan_missing_or_replaced"
@@ -649,18 +668,22 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         other_path.write_text(other_before,encoding="utf-8")
         time.sleep(.3)
         call("dm_refresh_index")
-        multi=call("dm_prepare_rename_patch",file="probe.dm",line=5,column=17,newName="probe_value_transaction",referenceFiles=["other.dm"])["plan"]
-        ids=[e["id"] for e in multi["edits"] if e["line"] in (5,2) and e["file"] in ("probe.dm","other.dm")]
+        multi=strict_plan("strict_multi_value","strict_multi_renamed",referenceFiles=["other.dm"])
+        ids=[e["id"] for e in multi["edits"]]
+        assert len(ids)==3,multi
         preview=call("dm_validate_rename_patch",planId=multi["id"],editIds=ids)
         assert preview["status"]=="text_preconditions_verified" and len(preview["files"])==2,preview
+        assert preview["semanticValidation"]["eligible"],preview
+        validation_id=preview["semanticValidation"]["id"]
         hashes={f["file"]:f["afterSha256"] for f in preview["files"]}
         before={f:(root/f).read_bytes() for f in hashes}
         wrong=dict(hashes);wrong["other.dm"]="0"*64
-        rejected=call("dm_apply_rename_transaction",planId=multi["id"],editIds=ids,expectedAfterHashes=wrong,acknowledgePartialRename=True)
+        rejected=call("dm_apply_rename_transaction",planId=multi["id"],editIds=ids,expectedAfterHashes=wrong,acknowledgePartialRename=True,semanticValidationId=validation_id)
         assert rejected["status"]=="precondition_failed" and not rejected["writesPerformed"],rejected
         assert all((root/f).read_bytes()==v for f,v in before.items())
-        transaction=call("dm_apply_rename_transaction",planId=multi["id"],editIds=ids,expectedAfterHashes=hashes,acknowledgePartialRename=True)
+        transaction=call("dm_apply_rename_transaction",planId=multi["id"],editIds=ids,expectedAfterHashes=hashes,acknowledgePartialRename=True,semanticValidationId=validation_id)
         assert transaction["status"]=="applied" and transaction["replacedFiles"]==2,transaction
+        assert transaction["semanticValidationUsed"] and transaction["semanticValidationId"]==validation_id,transaction
         assert all(hashlib.sha256((root/f).read_bytes()).hexdigest()==v for f,v in hashes.items())
         assert call("dm_refactor_recovery_status")["status"]=="applied_present"
         (root/"other.dm").write_bytes(before["other.dm"])

@@ -103,3 +103,7 @@ IMPLEMENTED (pending CI): project versioned SymbolIds and same-line declaration 
 ## Semantic apply gate
 
 IMPLEMENTED (pending CI): session-local semantic validation receipt bound to plan, revision, selected edit set, output hashes, source/config manifest, DME and native worker hash. Optional ID on both apply APIs; operator opt-in mandatory policy. Recheck fingerprint under the write gate before journal/replacement, refuse inconsistent or mismatched receipts, invalidate after replacement/new plan/new check. Existing partial mode retained without receipt unless strict policy enabled; rollback unaffected. Regression covers inconsistent and wrong receipts and changed selection, not yet successful strict-mode application. No full equivalence or external writer exclusion.
+
+## Pre-1.0 API policy
+
+Backward compatibility is not a requirement before 1.0.0. Prefer a single coherent contract over legacy compatibility paths. Rename application now always requires a current consistent semantic validation receipt; semantic checking is the default, with text-only inspection still available but unable to authorize writes. Positive one-file and multi-file fixtures exercise the required path, invalid and superseded receipt rejection, and persistent recovery. CI pending.

@@ -490,7 +490,7 @@ try:
     assert integrated["status"]=="passed" and integrated["projectTests"]["status"]=="passed",integrated
     integrated_fail=call(252,"dm_validate_changes",dict(mode="parse",testProfile="fail",expectedRevision=clean["revision"]))
     assert integrated_fail["status"]=="failed" and integrated_fail["reason"]=="project_tests_failed",integrated_fail
-    denied_write=request(253,"tools/call",dict(name="dm_apply_rename_patch",arguments=dict(planId="unknown",editIds=[1],expectedAfterSha256="0"*64,acknowledgePartialRename=True)))
+    denied_write=request(253,"tools/call",dict(name="dm_apply_rename_patch",arguments=dict(planId="unknown",editIds=[1],expectedAfterSha256="0"*64,acknowledgePartialRename=True,semanticValidationId="unknown")))
     assert denied_write.get("isError"),denied_write
     denied_undo=request(254,"tools/call",dict(name="dm_rollback_rename_patch",arguments=dict(rollbackId="unknown",expectedRevision=0,acknowledgeRollback=True)))
     assert denied_undo.get("isError"),denied_undo

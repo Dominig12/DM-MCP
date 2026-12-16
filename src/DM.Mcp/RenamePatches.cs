@@ -18,7 +18,6 @@ internal sealed class RenamePatches(Workspace workspace)
     private sealed record SemanticReceipt(string id,string planId,long revision,int[] editIds,
         Dictionary<string,string> afterHashes,string status,string? inputFingerprint);
     private SemanticReceipt? semanticReceipt;
-    private static bool RequireSemanticValidation=>Environment.GetEnvironmentVariable("DM_MCP_REQUIRE_SEMANTIC_REFACTOR")=="1";
     private readonly RenameRecoveryJournal journal=new(workspace);
     private RenameUndoReceipt? undo;
     private sealed record WriteEntry(string file,string beforeSha256,byte[] bytes);
@@ -101,10 +100,10 @@ internal sealed class RenamePatches(Workspace workspace)
             throw new InvalidOperationException("Planned token range no longer matches.");
         return(start+a,start+b);
     }
-    internal Task<string> Validate(string planId,int[] editIds,CancellationToken token,bool semanticCheck=false)
+    internal Task<string> Validate(string planId,int[] editIds,CancellationToken token,bool semanticCheck=true)
         =>Process(planId,editIds,null,null,false,token,semanticCheck);
 
-    internal Task<string> Apply(string planId,int[] editIds,string expectedAfterSha256,bool acknowledgePartialRename,CancellationToken token,string? semanticValidationId=null)
+    internal Task<string> Apply(string planId,int[] editIds,string expectedAfterSha256,string semanticValidationId,bool acknowledgePartialRename,CancellationToken token)
     {
         if(Environment.GetEnvironmentVariable("DM_MCP_ALLOW_REFACTOR_WRITE")!="1")
             throw new InvalidOperationException("Refactoring writes disabled. Set DM_MCP_ALLOW_REFACTOR_WRITE=1 explicitly.");
@@ -114,7 +113,7 @@ internal sealed class RenamePatches(Workspace workspace)
         return Process(planId,editIds,expectedAfterSha256.ToLowerInvariant(),null,true,token,semanticValidationId:semanticValidationId);
     }
 
-    internal Task<string> ApplyTransaction(string planId,int[] editIds,Dictionary<string,string> expectedAfterHashes,bool acknowledgePartialRename,CancellationToken token,string? semanticValidationId=null)
+    internal Task<string> ApplyTransaction(string planId,int[] editIds,Dictionary<string,string> expectedAfterHashes,string semanticValidationId,bool acknowledgePartialRename,CancellationToken token)
     {
         if(!WriteEnabled)throw new InvalidOperationException("Refactoring writes disabled.");
         if(!acknowledgePartialRename)throw new ArgumentException("Explicit acknowledgement of partial rename coverage is required.");
@@ -143,10 +142,10 @@ internal sealed class RenamePatches(Workspace workspace)
             string Report(string status,string? detail=null,object? files=null,object? semantic=null)=>JsonSerializer.Serialize(new {
                 status,detail,planId=plan.id,plan.revision,currentRevision=workspace.CurrentRevision,plan.symbolId,
                 selectedEdits=editIds.Length,files,safeToApply=false,writesPerformed=false,
-                semanticWriteBlocked,plan.scopeConflicts,semantic,semanticValidationRequired=RequireSemanticValidation,
+                semanticWriteBlocked,plan.scopeConflicts,semantic,semanticValidationRequired=true,
                 semanticValidation=semanticCheck&&semanticReceipt?.planId==plan.id?new {semanticReceipt.id,semanticReceipt.status,
                     eligible=semanticReceipt.status=="selected_bindings_consistent"&&semanticReceipt.inputFingerprint is not null}:null,
-                coverage="Text validation is separate from semantic conflict evidence. Reported blockers prevent writes; absence of blockers does not prove semantic completeness or exclude concurrent external writes."});
+                coverage="Text validation alone cannot authorize application. A current consistent semantic receipt and all write preconditions are mandatory. Bounded semantic evidence does not prove complete equivalence or exclude concurrent external writes."});
             var selected=plan.edits.Where(e=>editIds.Contains(e.id)).ToArray();
             if(selected.Length!=editIds.Length)throw new ArgumentException("Unknown edit ID in current plan.");
             var selectedFiles=selected.Select(e=>e.file).ToHashSet(Paths);
@@ -160,7 +159,7 @@ internal sealed class RenamePatches(Workspace workspace)
                     ?"same_procedure_parameter_conflict":"same_owner_member_conflict");
             SemanticReceipt? checkedReceipt=null;
             if(semanticCheck)semanticReceipt=null;
-            if(apply&&(RequireSemanticValidation||semanticValidationId is not null))
+            if(apply)
             {
                 if(string.IsNullOrWhiteSpace(semanticValidationId))return Report("precondition_failed","semantic_validation_required");
                 checkedReceipt=semanticReceipt;
