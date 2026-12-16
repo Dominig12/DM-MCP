@@ -96,7 +96,7 @@ with tempfile.TemporaryDirectory() as temp:
         assert 1<=restored["hostMetrics"]["hashConcurrency"]<=8,restored
         assert restored["metrics"]["projectionAssemblyMs"]>=0,restored
         traffic=restored["metrics"]["ipc"]
-        assert traffic["queryCount"]>=2 and traffic["requestChars"]>0 and traffic["responseChars"]>0,restored
+        assert traffic["queryCount"]>=2 and traffic["requestBytes"]>0 and traffic["responseBytes"]>0 and traffic["maxFrameBytes"]==32*1024*1024,restored
         restored_refs=h.call("dm_find_references",file="nested.dm",line=4,column=17)
         assert restored_refs["items"]==refs["items"] and restored_refs["symbol"]==refs["symbol"],restored_refs
         assert restored_refs["semanticReferenceIndex"]["restoredFiles"]==1,restored_refs
