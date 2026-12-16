@@ -1692,7 +1692,7 @@ impl PositionIndex{
                     items.push(row);
                 }
                 return Ok(json!({"file":path,"sha256":sha256,"items":items,
-                    "returned":items.len(),"complete":false,"preprocessorOriginVerified":false,"safeToApply":false}));
+                    "returned":items.len(),"annotationDiagnostics":f.errors,"complete":false,"preprocessorOriginVerified":false,"safeToApply":false}));
             }
             let mut result=Self::source_origin(f,&point,&sha256)?;
             result["file"]=json!(path);
