@@ -50,7 +50,7 @@ internal sealed class ReferenceShardStore(Workspace workspace)
         var payload=envelope.GetProperty("payload");
         var id=envelope.GetProperty("sha256").GetString();
         if(id!=Hash(JsonSerializer.SerializeToUtf8Bytes(payload))||
-            payload.GetProperty("schema").GetInt32() is not (1 or 2 or Schema)||
+            payload.GetProperty("schema").GetInt32()!=Schema||
             !Paths.Equals(payload.GetProperty("root").GetString(),Path.TrimEndingDirectorySeparator(workspace.Root))||
             !Paths.Equals(payload.GetProperty("dme").GetString(),dme)||
             payload.GetProperty("shards").GetArrayLength()>MaxFiles)
@@ -93,11 +93,9 @@ internal sealed class ReferenceShardStore(Workspace workspace)
         createdUtc=stored.payload.GetProperty("createdUtc").GetString(),
         allObservedFilesHashed=stored.payload.GetProperty("allObservedFilesHashed").GetBoolean(),
         schema=stored.payload.GetProperty("schema").GetInt32(),
-        hasDependencyManifest=stored.payload.TryGetProperty("manifest",out _),
-        semanticDependencyFingerprint=stored.payload.TryGetProperty("manifest",out var manifest)&&
-            manifest.TryGetProperty("semanticDependencyFingerprint",out var semanticFingerprint)?semanticFingerprint.GetString():null,
-        hasEditFingerprints=manifest.ValueKind==JsonValueKind.Object&&manifest.TryGetProperty("edit",out var edit)&&
-            edit.ValueKind==JsonValueKind.Object,
+        hasDependencyManifest=true,
+        semanticDependencyFingerprint=stored.payload.GetProperty("manifest").GetProperty("semanticDependencyFingerprint").GetString(),
+        hasEditFingerprints=stored.payload.GetProperty("manifest").GetProperty("edit").ValueKind==JsonValueKind.Object,
         referenceEnvironmentFingerprint=stored.payload.TryGetProperty("referenceEnvironmentFingerprint",out var referenceFingerprint)?
             referenceFingerprint.GetString():null,
         shards=stored.payload.GetProperty("shards").EnumerateArray().Select(s=>new {
@@ -148,9 +146,7 @@ internal sealed class ReferenceShardStore(Workspace workspace)
             var (path,dme)=Location();
             var stored=await Load(path,dme,token)??throw new InvalidOperationException("No saved reference bundle.");
             if(stored.id!=expectedBundleId)throw new InvalidOperationException("Bundle differs; inspect its current ID.");
-            if(!stored.payload.TryGetProperty("manifest",out var manifest))
-                return JsonSerializer.Serialize(new {status="manifest_missing",bundleId=stored.id,semanticReuseAllowed=false,
-                    coverage="Version 1 bundles require recapture for file-level invalidation planning."});
+            var manifest=stored.payload.GetProperty("manifest");
             var now=await workspace.Snapshots.ObserveManifest(token);
             if(expectedSourceFingerprint is not null&&expectedSourceFingerprint!=now.fingerprint)
                 return JsonSerializer.Serialize(new {status="source_fingerprint_mismatch",bundleId=stored.id,
@@ -164,9 +160,8 @@ internal sealed class ReferenceShardStore(Workspace workspace)
             var old=entries.ToDictionary(e=>e.file,Paths);var current=now.files.ToDictionary(e=>e.file,Paths);
             var changed=old.Keys.Union(current.Keys,Paths).Where(file=>!old.TryGetValue(file,out var a)||
                 !current.TryGetValue(file,out var b)||a.sha256!=b.sha256).ToHashSet(Paths);
-            var semantic=stored.payload.GetProperty("schema").GetInt32()==Schema?
-                SemanticDependencyIndex.Read(manifest.GetProperty("semantic"),
-                    manifest.GetProperty("semanticDependencyFingerprint").GetString(),old,token):null;
+            var semantic=SemanticDependencyIndex.Read(manifest.GetProperty("semantic"),
+                manifest.GetProperty("semanticDependencyFingerprint").GetString(),old,token);
             var index=new SemanticDependencyIndex(includes,macros,semantic,token);
             var (reached,capped)=index.Trace(changed,token);
             var dependencyKey=dependencyFile??dependencySymbolId;
@@ -212,7 +207,7 @@ internal sealed class ReferenceShardStore(Workspace workspace)
             if(workspace.CurrentRevision!=now.revision)throw new InvalidOperationException("Workspace changed during invalidation planning.");
             return JsonSerializer.Serialize(new {status="planned",bundleId=stored.id,revision=now.revision,
                 sourceFingerprint=now.fingerprint,analyzerChanged,coverageLimited,traversalTruncated=capped,
-                semanticDependencies=semantic is null?null:new {semantic.version,edges=semantic.edges.Length,
+                semanticDependencies=new {semantic.version,edges=semantic.edges.Length,
                     semantic.truncated,semantic.excludedEdges,semantic.unresolvedCalls},
                 dependencyDirection=dependencyKey is null?null:dependencyDirection,dependencyEdges=dependencyPage,
                 nextSemanticAction=changed.Count>0||coverageLimited||analyzerChanged?"full_reparse":"fresh_validation",
@@ -250,9 +245,6 @@ internal sealed class ReferenceShardStore(Workspace workspace)
             var (path,dme)=Location();
             var stored=await Load(path,dme,token)??throw new InvalidOperationException("No saved reference bundle.");
             if(stored.id!=expectedBundleId)throw new InvalidOperationException("Bundle differs; inspect its current ID.");
-            if(restore&&stored.payload.GetProperty("schema").GetInt32()!=Schema)
-                return JsonSerializer.Serialize(new {status="recapture_required",bundleId=stored.id,workerAdopted=false,
-                    persistedRowsImported=false,semanticReuseAllowed=false});
             var expected=stored.payload.GetProperty("shards");
             SemanticEditFingerprints.Baseline? editBaseline=null;
             var selected=SelectFiles(expected.EnumerateArray().Select(s=>s.GetProperty("file").GetString()!).ToArray(),allowMissing:selective);
@@ -343,12 +335,13 @@ internal sealed class ReferenceShardStore(Workspace workspace)
             var revision=observed.GetProperty("revision").GetInt64();
             if(workspace.CurrentRevision!=revision)throw new InvalidOperationException("Workspace changed during capture.");
             var manifest=observed.GetProperty("captureManifest");
-            int schema=manifest.GetProperty("semantic").ValueKind==JsonValueKind.Null?2:Schema;
+            if(manifest.GetProperty("semantic").ValueKind!=JsonValueKind.Object)
+                throw new InvalidOperationException("Native semantic dependency evidence is required for reference capture.");
             var shards=observed.GetProperty("capturedShards");
-            var resolutionFingerprints=schema==Schema?shards.EnumerateArray().Select(
-                shard=>SemanticDependencyIndex.Fingerprint(shard)).ToArray():null;
+            var resolutionFingerprints=shards.EnumerateArray().Select(
+                shard=>SemanticDependencyIndex.Fingerprint(shard)).ToArray();
             var payload=JsonSerializer.SerializeToElement(new {
-                schema,root=Path.TrimEndingDirectorySeparator(workspace.Root),dme,createdUtc=DateTimeOffset.UtcNow,
+                schema=Schema,root=Path.TrimEndingDirectorySeparator(workspace.Root),dme,createdUtc=DateTimeOffset.UtcNow,
                 fingerprint=observed.GetProperty("fingerprint").GetString(),
                 referenceEnvironmentFingerprint=observed.GetProperty("referenceEnvironmentFingerprint").GetString(),
                 analyzerSha256=observed.GetProperty("analyzerSha256").GetString(),
