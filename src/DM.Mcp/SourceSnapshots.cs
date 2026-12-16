@@ -289,7 +289,7 @@ internal sealed class SourceSnapshots(Workspace workspace)
             bool rebuildAfterEdit=false;
             // Finish is also used by verified warm-up, inside the workspace
             // gate and before the fresh worker can be installed as resident.
-            async Task<string> Finish(SnapshotExport graph,CancellationToken checkToken)
+            async Task<JsonElement> Finish(SnapshotExport graph,CancellationToken checkToken)
             {
             var afterScanStarted=Stopwatch.GetTimestamp();
             var after=await ScanFiles(checkToken);
@@ -397,7 +397,7 @@ internal sealed class SourceSnapshots(Workspace workspace)
                 selection=SemanticEditFingerprints.Compare(editBaseline,editEnvironmentFingerprint,edit,inventory,includes,shardFiles,workspace.Root,checkToken);
             rebuildAfterEdit=fingerprintMismatch&&!restorable&&selection is null&&compareEdit;
             if(fingerprintMismatch&&!restorable&&selection is null&&!rebuildAfterEdit)
-                return JsonSerializer.Serialize(new {error="Semantic fingerprint changed; restart pagination.",fingerprint,revision,
+                return JsonSerializer.SerializeToElement(new {error="Semantic fingerprint changed; restart pagination.",fingerprint,revision,
                     hostMetrics=new {beforeScanMs,afterScanMs,verificationMs=Stopwatch.GetElapsedTime(verificationStarted).TotalMilliseconds,
                         hashConcurrency=workspace.Options.SnapshotHashConcurrency,sourceFiles=after.files.Length,sourceBytes=after.bytes},
                     editObservationStatus,
@@ -416,7 +416,7 @@ internal sealed class SourceSnapshots(Workspace workspace)
             if(macroCandidates is not null&&JsonSerializer.SerializeToUtf8Bytes(macroCandidates).Length>1024*1024)
                 macroCandidates=new(1,true,[],[],[]);
             var macroCandidateFingerprint=macroCandidates is null?null:SemanticDependencyIndex.Fingerprint(macroCandidates);
-            return JsonSerializer.Serialize(new {schema=1,fingerprint,revision,dme,analyzerSha256=analyzerHash,
+            return JsonSerializer.SerializeToElement(new {schema=1,fingerprint,revision,dme,analyzerSha256=analyzerHash,
                 sourceFingerprint,dependencyFingerprint,sourceFiles=after.files.Length,sourceBytes=after.bytes,
                 observedFiles=Page(observed.ToArray(),offset,limit),trackedObservedFiles=tracked,externalObservedFiles=external,
                 untrackedObservedFiles=untracked,unresolvedObservedFiles=unresolved,externalEdges,unknownMacroLocations=unknownMacros,
@@ -438,12 +438,12 @@ internal sealed class SourceSnapshots(Workspace workspace)
                 semanticReuseAllowed=false,elapsedMs=Stopwatch.GetElapsedTime(started).TotalMilliseconds,
                 coverage="Fresh parse between two bounded workspace source/config SHA-256 scans. Observed file inventory and include/macro edges participate in the fingerprint. External/untracked files are not hashed; parser observations may omit other inputs. This is not a transactional snapshot or permission to reuse resolved semantic shards. Each page performs a fresh observation."});
             }
-            string? verifiedObservation=null;
+            JsonElement? verifiedObservation=null;
             async Task<(bool accepted,int[]? restoreIndices)> Accept(SnapshotExport graph,CancellationToken checkToken)
             {
-                verifiedObservation=await Finish(graph,checkToken);
-                using var doc=JsonDocument.Parse(verifiedObservation);
-                bool accepted=doc.RootElement.TryGetProperty("canAdoptVerifiedWorker",out var allowed)&&allowed.GetBoolean();
+                var observed=await Finish(graph,checkToken);
+                verifiedObservation=observed;
+                bool accepted=observed.TryGetProperty("canAdoptVerifiedWorker",out var allowed)&&allowed.GetBoolean();
                 return (accepted,selection?.restore??(rebuildAfterEdit?Array.Empty<int>():null));
             }
             var graph=await workspace.ExportSnapshotDependencies(analyzer,revision,token,environment:true,shardFiles:shardFiles,
@@ -452,12 +452,12 @@ internal sealed class SourceSnapshots(Workspace workspace)
                 acceptWorker:expectedShards.HasValue||restoreShards.HasValue?Accept:null);
             if(restoreShards.HasValue&&verifiedObservation is not null)
             {
-                var result=JsonSerializer.Deserialize<Dictionary<string,JsonElement>>(verifiedObservation)!;
+                var result=verifiedObservation.Value.EnumerateObject().ToDictionary(p=>p.Name,p=>p.Value,StringComparer.Ordinal);
                 result["retainedShards"]=graph.GetProperty("retainedShards");
                 result["captureMetrics"]=graph.GetProperty("captureMetrics");
                 return JsonSerializer.Serialize(result);
             }
-            return verifiedObservation??await Finish(graph,token);
+            return (verifiedObservation??await Finish(graph,token)).GetRawText();
         }
         finally{control.Release();}
     }
