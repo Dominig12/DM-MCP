@@ -93,3 +93,11 @@ Compare unpinned dm_get_semantic_fingerprint with subsequent expectedFingerprint
 ## Verified Object Tree retention (pending measurements)
 
 Compare an unpinned fingerprint followed by a semantic query against `dm_get_semantic_fingerprint(retainWorker=true)` followed by the same query. Check observationWorkerAdopted, graphStarts and graphDirty; compare exact semantic outputs and end-to-end wall time. The retained fresh worker avoids a second parse; stale pins and incomplete input coverage must not permit adoption. No measured latency gain claimed yet.
+
+## Automated observation equivalence benchmark
+
+```powershell
+python tests/benchmark_observations.py dist/app/dm-mcp.exe --runs 3 --output dist/observation-benchmark.json
+```
+
+Compare three RPCs in isolated hosts on the same checkout: initial fingerprint, second observed-file page, and type navigation. Baseline uses independent fresh observations; retained mode uses retainWorker=true and expectedFingerprint. Compare fingerprints, observed pages and full type results except session revision. The isolated fixture requires three versus one native worker starts; the pinned BlueMoon run records actual coverage fallback and does not require the optimization to succeed. Timings are not pass/fail thresholds. Reports include phase medians, individual samples, hash concurrency and process telemetry. The CI artifacts are `observation-benchmark-win-x64`, `observation-benchmark-linux-x64` and `bluemoon-observation-benchmark`. Actual measurements are pending the new CI run.
