@@ -49,8 +49,8 @@ fn page(mut items: Vec<Value>, offset: usize, limit: usize) -> Value {
            "oversizedItem":next==offset && offset<total,"items":items})
 }
 // Internal isolated-probe inventory. Fail closed on capacity rather than
-// comparing two silently truncated type trees. This is structural evidence,
-// not an inventory of resolved body references or effective member bindings.
+// comparing two silently truncated type trees. Includes effective static
+// member lookup evidence, not resolved body references or runtime dispatch.
 fn type_move_shape(tree:&ObjectTree,q:&Value)->Result<Value,String>{
     use dm::ast::{VarType,ProcReturnType};
     // Project only structured type paths and owner identities, never
@@ -87,6 +87,10 @@ fn type_move_shape(tree:&ObjectTree,q:&Value)->Result<Value,String>{
     const MAX_MEMBERS:usize=100_000;
     const MAX_BYTES:usize=4*1024*1024;
     let mut rows=BTreeMap::new();let mut members=0usize;let mut bytes=0usize;
+    // Effective inheritance has its own work cap because many types can
+    // share a large ancestor inventory. Never compare a truncated result.
+    let mut effective_work=0usize;
+    const MAX_EFFECTIVE_WORK:usize=2_000_000;
     for ty in tree.iter_types(){
         if rows.len()>=MAX_TYPES{return Err("Type move shape type capacity exceeded".into());}
         members=members.saturating_add(ty.vars.len()).saturating_add(ty.procs.len());
@@ -129,13 +133,50 @@ fn type_move_shape(tree:&ObjectTree,q:&Value)->Result<Value,String>{
         }
         let path=if ty.is_root(){"/".to_owned()}else{ty.path.clone()};
         let parent=ty.parent_type().map(|p|if p.is_root(){"/".to_owned()}else{p.path.clone()});
+        // Match the instance-member scope of var_context: global
+        // declarations are not inherited instance fields. Root is
+        // inventoried independently. Track value vs declaration owners.
+        let ancestry=if ty.is_root(){vec![ty]}else{chain(ty)?};
+        let mut effective_fields:BTreeMap<String,Value>=BTreeMap::new();
+        let mut effective_declarations:BTreeMap<String,Value>=BTreeMap::new();
+        let mut proc_names=std::collections::BTreeSet::new();
+        for ancestor in &ancestry{
+            effective_work=effective_work.saturating_add(1)
+                .saturating_add(ancestor.vars.len()).saturating_add(ancestor.procs.len());
+            if effective_work>MAX_EFFECTIVE_WORK{return Err("Type move effective member scan capacity exceeded".into());}
+            let owner=project(if ancestor.is_root(){"/"}else{ancestor.path.as_str()});
+            for (name,field) in &ancestor.vars{
+                effective_fields.entry(name.to_string()).or_insert_with(||json!({"valueOwner":owner}));
+                if let Some(decl)=field.declaration.as_ref(){
+                    effective_declarations.entry(name.to_string()).or_insert_with(||json!({
+                        "owner":owner,"type":var_shape(&decl.var_type)
+                    }));
+                }
+            }
+            proc_names.extend(ancestor.procs.keys().map(|name|name.to_string()));
+        }
+        for (name,value) in &mut effective_fields{
+            value["declaration"]=effective_declarations.remove(name).unwrap_or(Value::Null);
+        }
+        let mut effective_procedures:BTreeMap<String,Value>=BTreeMap::new();
+        for name in proc_names{
+            effective_work=effective_work.saturating_add(ancestry.len().max(1));
+            if effective_work>MAX_EFFECTIVE_WORK{return Err("Type move effective procedure scan capacity exceeded".into());}
+            let resolved=ty.get_proc(&name).map(|p|{
+                let owner=p.ty();
+                json!({"owner":project(if owner.is_root(){"/"}else{owner.path.as_str()}),
+                    "definitionIndex":p.index()})
+            }).unwrap_or(Value::Null);
+            effective_procedures.insert(name,resolved);
+        }
         let row=json!({"path":path,"parent":parent,"fields":fields,"procedures":procedures,
-            "fieldTypes":field_types,"procedureSignatures":signatures,"procedureParentTargets":parent_targets});
+            "fieldTypes":field_types,"procedureSignatures":signatures,"procedureParentTargets":parent_targets,
+            "effectiveFields":effective_fields,"effectiveProcedures":effective_procedures});
         bytes=bytes.saturating_add(row.to_string().len());
         if bytes>MAX_BYTES{return Err("Type move shape export capacity exceeded".into());}
         rows.insert(path,row);
     }
-    Ok(json!({"types":rows.into_values().collect::<Vec<_>>(),"membersInspected":members}))
+    Ok(json!({"types":rows.into_values().collect::<Vec<_>>(),"membersInspected":members,"effectiveWork":effective_work}))
 }
 fn valid_move_path(path:&str)->bool{
     path.len()<=1024&&path.starts_with('/')&&path[1..].split('/').count()<=64&&

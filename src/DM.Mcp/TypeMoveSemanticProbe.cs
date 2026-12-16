@@ -6,7 +6,8 @@ using static SemanticSourceSnapshot;
 internal static class TypeMoveSemanticProbe
 {
     private sealed record Edit(string file,string sha256,int line,int startColumn,int endColumnExclusive,string expectedText,string newText);
-    private sealed record Shape(string path,string? parent,string fields,string procedures,string fieldTypes,string procedureSignatures,string procedureParentTargets);
+    private sealed record Shape(string path,string? parent,string fields,string procedures,string fieldTypes,string procedureSignatures,string procedureParentTargets,
+        string effectiveFields,string effectiveProcedures);
     private sealed record Observation(string[] inputs,Shape[] types,int parseErrors);
     private static async Task<Observation> Observe(Workspace workspace,string executable,string copy,string dme,CancellationToken ct,string? source=null,string? destination=null)
     {
@@ -39,7 +40,8 @@ internal static class TypeMoveSemanticProbe
             t.GetProperty("path").GetString()!,t.GetProperty("parent").GetString(),
             t.GetProperty("fields").GetRawText(),t.GetProperty("procedures").GetRawText(),
             t.GetProperty("fieldTypes").GetRawText(),t.GetProperty("procedureSignatures").GetRawText(),
-            t.GetProperty("procedureParentTargets").GetRawText())).ToArray();
+            t.GetProperty("procedureParentTargets").GetRawText(),t.GetProperty("effectiveFields").GetRawText(),
+            t.GetProperty("effectiveProcedures").GetRawText())).ToArray();
         if(types.Length==0||types.Length>8192||types.Select(t=>t.path).Distinct(StringComparer.Ordinal).Count()!=types.Length)
             throw new InvalidOperationException("Invalid bounded type shape inventory.");
         return new(inputs,types,inventory.GetProperty("parseErrors").GetInt32());
@@ -109,6 +111,8 @@ internal static class TypeMoveSemanticProbe
                 var parents=new List<object>();var memberChanges=new List<object>();int parentCount=0,memberCount=0;
                 var fieldTypeChanges=new List<object>();var signatureChanges=new List<object>();var parentTargetChanges=new List<object>();
                 int fieldTypeCount=0,signatureCount=0,parentTargetCount=0;
+                var effectiveFieldChanges=new List<object>();var effectiveProcedureChanges=new List<object>();
+                int effectiveFieldCount=0,effectiveProcedureCount=0;
                 // Compare exact per-member JSON from the deterministic
                 // native maps; retain bounded names, not the full metadata.
                 static string[] Changed(string before,string after)
@@ -137,10 +141,12 @@ internal static class TypeMoveSemanticProbe
                     Compare(pair.Key,expected.fieldTypes,actual.fieldTypes,fieldTypeChanges,ref fieldTypeCount);
                     Compare(pair.Key,expected.procedureSignatures,actual.procedureSignatures,signatureChanges,ref signatureCount);
                     Compare(pair.Key,expected.procedureParentTargets,actual.procedureParentTargets,parentTargetChanges,ref parentTargetCount);
+                    Compare(pair.Key,expected.effectiveFields,actual.effectiveFields,effectiveFieldChanges,ref effectiveFieldCount);
+                    Compare(pair.Key,expected.effectiveProcedures,actual.effectiveProcedures,effectiveProcedureChanges,ref effectiveProcedureCount);
                 }
                 var remainingOld=actualTypes.Keys.Where(InSubtree).Order(StringComparer.Ordinal).ToArray();
                 bool consistent=covered&&missing.Length==0&&unexpected.Length==0&&parentCount==0&&memberCount==0&&remainingOld.Length==0&&
-                    fieldTypeCount==0&&signatureCount==0&&parentTargetCount==0;
+                    fieldTypeCount==0&&signatureCount==0&&parentTargetCount==0&&effectiveFieldCount==0&&effectiveProcedureCount==0;
                 report=new {status=consistent?"observed_type_shape_consistent":"type_shape_mismatch_observed",
                     inputsCovered=covered,baselineTypes=baseline.types.Length,modifiedTypes=modified.types.Length,
                     movedBaselineTypes=baseline.types.Count(t=>InSubtree(t.path)),
@@ -149,8 +155,10 @@ internal static class TypeMoveSemanticProbe
                     parentMismatches=parentCount,parentChanges=parents,memberInventoryMismatches=memberCount,memberChanges,
                     fieldTypeMismatches=fieldTypeCount,fieldTypeChanges,procedureSignatureMismatches=signatureCount,signatureChanges,
                     procedureParentTargetMismatches=parentTargetCount,parentTargetChanges,
+                    effectiveFieldMismatches=effectiveFieldCount,effectiveFieldChanges,
+                    effectiveProcedureMismatches=effectiveProcedureCount,effectiveProcedureChanges,
                     complete=false,safeToApply=false,workspaceWritesPerformed=false,
-                    coverage="Bounded isolated whole-object-tree projection of paths, actual parent edges, own member inventories, declared field types/flags, procedure signatures (parameter names/types/flags, default/constraint presence, declared return type, body presence), varargs/visibility and parent procedure targets. Does not compare default values, body contents, effective field bindings, maps, macros or runtime semantics. No write authorization."};
+                    coverage="Bounded isolated whole-object-tree projection of paths, actual parent edges, own member inventories, declared field types/flags, procedure signatures (parameter names/types/flags, default/constraint presence, declared return type, body presence), varargs/visibility and parent procedure targets. Includes effective instance field value/declaration owners and declared types, and statically resolved procedure owners/definition indices (globals separately). Does not compare default values, body use-site bindings, field values, dynamic dispatch, maps, macros or runtime semantics. No write authorization."};
                 return true;
             },timeout.Token);
             if(!accepted)report=Report("stale","Workspace revision changed.");

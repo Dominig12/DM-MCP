@@ -195,3 +195,7 @@ IMPLEMENTED (pending CI): TypeMoveSemanticProbe optional semanticCheck for parti
 ## Type Move: typed member and parent procedure correspondence
 
 9ac637a Linux integration and BlueMoon compatibility passed; Windows running at observation. Expanded bounded native shape export and isolated comparison to projected declared field types/flags, procedure signatures and parent procedure targets, with varargs/visibility, default/constraint and body presence. Structural metadata is projected only on the baseline, and only for explicit type paths and parent owner identities. Added positive typed-member preservation and negative external field/parameter mismatch assertions (when modified parse is available). Pending CI; no write authorization or expression equivalence. Next: effective member resolution and exact typed-declaration ranges, then complete migration coverage.
+
+## Type Move: effective member resolution
+
+IMPLEMENTED (pending CI): whole-tree shape comparison now includes effective field value owners vs declaration owners/types, and static get_proc owner/definition index. Root/global scope independent, bounded inheritance/member lookup work, fail-closed output cap. Added positive same-parent and negative same-named member resolution after reparenting tests (local field value override retained while declaration owner changes). 435d235 CI had not completed at observation. No body reference correspondence or write authorization; next verify CI and expand typed declaration physical ranges.
