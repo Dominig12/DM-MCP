@@ -1,4 +1,4 @@
-import json, os, queue, subprocess, sys, tempfile, threading
+import hashlib, json, os, queue, subprocess, sys, tempfile, threading
 from pathlib import Path
 exe=str(Path(sys.argv[1]).resolve())
 with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as journal_dir:
