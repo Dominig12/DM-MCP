@@ -1600,6 +1600,56 @@ impl PositionIndex{
         if serialized_bytes<=4*1024*1024{self.reference_batch=Some(batch);}
         Ok(answer)
     }
+    // Parse only a bounded physical same-line invocation following an
+    // observed macro name. This is syntax evidence, not an expansion trace:
+    // object-like macros followed by parentheses may also match.
+    fn macro_argument_ranges(line:&str,start:usize,name:&str)->Option<(usize,Vec<(usize,usize)>)>{
+        if !line.is_ascii()||line.len()>2048||name.is_empty(){return None;}
+        let b=line.as_bytes();
+        let ident=|v:u8|v.is_ascii_alphanumeric()||v==b'_';
+        if start>0&&ident(*b.get(start-1)?){return None;}
+        let tail=line.get(start..)?.strip_prefix(name)?;
+        if tail.as_bytes().first().is_some_and(|v|ident(*v)){return None;}
+        let mut i=start+name.len();
+        while b.get(i).is_some_and(|v|matches!(*v,b' '|b'\t')){i+=1;}
+        if b.get(i)!=Some(&b'('){return None;}
+        let mut stack=vec![b')'];
+        i+=1;
+        let mut arg_start=i;
+        let mut args=Vec::new();
+        let trim=|mut a:usize,mut z:usize|{
+            while a<z&&matches!(b[a],b' '|b'\t'){a+=1;}
+            while z>a&&matches!(b[z-1],b' '|b'\t'){z-=1;}
+            (a,z)
+        };
+        while i<b.len(){
+            let ch=b[i];
+            if matches!(ch,b'"'|b'\''|b'\\'|b'#'|b'{'|b'}')||
+                (ch==b'/'&&matches!(b.get(i+1),Some(b'/')|Some(b'*'))){return None;}
+            match ch{
+                b'('=>stack.push(b')'),
+                b'['=>stack.push(b']'),
+                b')'|b']'=>{
+                    if stack.pop()!=Some(ch){return None;}
+                    if stack.is_empty(){
+                        if args.len()>=32{return None;}
+                        args.push(trim(arg_start,i));
+                        return Some((i+1,args));
+                    }
+                }
+                b',' if stack.len()==1=>{
+                    if args.len()>=31{return None;}
+                    args.push(trim(arg_start,i));
+                    arg_start=i+1;
+                }
+                _=>{}
+            }
+            if stack.len()>16{return None;}
+            i+=1;
+        }
+        None
+    }
+
     // Evidence only: the branch preprocessor annotates observed macro
     // use/definition spans but does not expose a complete expansion trace.
     fn source_origin(f:&FileAnnotations,point:&Value,sha256:&str)->Result<Value,String>{
@@ -1637,13 +1687,47 @@ impl PositionIndex{
             }
             if limited{break;}
         }
-        let status=if limited||f.errors>0{"incomplete"}else if overlaps.is_empty(){"no_macro_overlap_observed"}else{"macro_overlap_observed"};
+        // Inspect same-line macro name annotations even when the requested
+        // physical token lies beyond the annotation's own span.
+        let mut argument_overlaps=Vec::new();
+        let mut invocation_limited=physical.len()>2048;
+        let mut invocation_inspected=0usize;
+        let mut invocation_bytes=0usize;
+        if !invocation_limited{
+            let line_start=dm::Location{column:1,..left};
+            let line_end=dm::Location{column:(physical.len()+1) as u16,..left};
+            for (span,a) in f.annotations.get_range(line_start..line_end){
+                if invocation_inspected>=16384{invocation_limited=true;break;}
+                invocation_inspected+=1;
+                let Annotation::MacroUse{name,definition_location,..}=a else{continue;};
+                if span.start.file!=f.file||span.start.line!=line||span.start.column==0{continue;}
+                let name_start=span.start.column as usize-1;
+                let Some((call_end,args))=Self::macro_argument_ranges(physical,name_start,name.as_str()) else{continue;};
+                for (argument_index,(a,z)) in args.into_iter().enumerate(){
+                    if a>=z||a>=end as usize-1||z<=start as usize-1{continue;}
+                    let row=json!({"name":name,"definition":source_location(&f.context,*definition_location),
+                        "kind":"physical_macro_argument_candidate","argumentIndex":argument_index,
+                        "invocationStartColumn":name_start+1,"invocationEndColumnExclusive":call_end+1,
+                        "argumentStartColumn":a+1,"argumentEndColumnExclusive":z+1,
+                        "argumentText":&physical[a..z],"expansionVerified":false});
+                    if argument_overlaps.contains(&row){continue;}
+                    let size=row.to_string().len();
+                    if argument_overlaps.len()>=16||invocation_bytes+size>16384{invocation_limited=true;break;}
+                    invocation_bytes+=size;argument_overlaps.push(row);
+                }
+                if invocation_limited{break;}
+            }
+        }
+        let status=if limited||invocation_limited||f.errors>0{"incomplete"}else if !overlaps.is_empty(){"macro_overlap_observed"}
+            else if !argument_overlaps.is_empty(){"macro_argument_overlap_observed"}else{"no_macro_overlap_observed"};
         Ok(json!({"status":status,"line":line,"startColumn":start,"endColumnExclusive":end,
             "sourceText":&physical[start as usize-1..end as usize-1],"sha256":sha256,
             "macroOverlaps":overlaps,"annotationsInspected":inspected,"scanLimited":limited,
+            "macroArgumentOverlaps":argument_overlaps,"invocationScanLimited":invocation_limited,
+            "invocationAnnotationsInspected":invocation_inspected,
             "annotationDiagnostics":f.errors,"branchIncludes":f.branch_includes,
             "complete":false,"preprocessorOriginVerified":false,"safeToApply":false,
-            "coverage":"Bounded overlap with active branch macro annotations only. No expansion token mapping, inactive branch coverage, or proof of direct physical token origin."}))
+            "coverage":"Bounded active macro annotation overlaps and physical same-line argument candidates. No verified function-like macro identity, expansion token mapping, inactive branch coverage, or proof of direct physical token origin."}))
     }
 
     pub(super) fn query(&mut self,ctx:&dm::Context,tree:&ObjectTree,history:&DefineHistory,q:&Value,offset:usize,limit:usize)->Result<Value,String>{
