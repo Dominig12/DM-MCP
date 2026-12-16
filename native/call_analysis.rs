@@ -254,6 +254,112 @@ fn named_argument_label(e:&Expression)->Option<(&str,dm::Location)>{
     let Term::Ident(name)=&term.elem else{return None;};
     Some((name.as_str(),term.location))
 }
+// Conservative syntactic evidence; never infer purity from an empty
+// write set. Calls, overloaded operations and aliasing remain unknown.
+#[derive(Default)]
+struct ArgumentEffects {
+    reads:BTreeSet<String>,writes:BTreeSet<String>,calls:bool,mutation:bool,unknown:bool,truncated:bool,
+}
+impl ArgumentEffects {
+    fn slot(&mut self,name:String,write:bool){
+        let set=if write{&mut self.writes}else{&mut self.reads};
+        if name.len()>128||(set.len()>=16&&!set.contains(&name)){self.truncated=true;return;}
+        set.insert(name);
+    }
+    fn collect(&mut self,e:&Expression,depth:usize,budget:&mut usize){
+        if depth>=32||*budget==0{self.truncated=true;return;}
+        *budget-=1;
+        match e{
+            Expression::AssignOp{op,lhs,rhs}=>{
+                self.mutation=true;
+                if let Some((name,_))=flow_slot(lhs){
+                    if *op!=AssignOp::Assign{self.slot(name.clone(),false);}
+                    self.slot(name,true);
+                }else{self.unknown=true;self.collect(lhs,depth+1,budget);}
+                self.collect(rhs,depth+1,budget);
+            }
+            Expression::BinaryOp{lhs,rhs,..}=>{
+                // DM operators can be overloaded; scalar-looking arithmetic
+                // is not a proof of absence of side effects.
+                self.unknown=true;
+                self.collect(lhs,depth+1,budget);self.collect(rhs,depth+1,budget);
+            }
+            Expression::TernaryOp{cond,if_,else_}=>{
+                self.collect(cond,depth+1,budget);self.collect(if_,depth+1,budget);self.collect(else_,depth+1,budget);
+            }
+            Expression::Base{term,follow}=>{
+                let bare=match &term.elem{
+                    Term::Ident(n)=>Some(n.to_string()),
+                    Term::GlobalIdent(n)=>Some(format!("global.{}",n)),
+                    _=>None,
+                };
+                if let Some(n)=bare.as_ref(){self.slot(n.clone(),false);}
+                match &term.elem{
+                    Term::Ident(_)|Term::GlobalIdent(_)|Term::Null|Term::Int(_)|Term::Float(_)|Term::String(_)|Term::Resource(_)=>{},
+                    Term::Expr(inner)=>self.collect(inner,depth+1,budget),
+                    Term::Call(_,args)|Term::GlobalCall(_,args)|Term::SelfCall(args)|Term::ParentCall(args)=>{
+                        self.calls=true;
+                        for arg in args.iter(){if *budget==0{self.truncated=true;break;}self.collect(arg,depth+1,budget);}
+                    }
+                    _=>self.unknown=true,
+                }
+                for item in follow.iter(){
+                    if *budget==0{self.truncated=true;break;}*budget-=1;
+                    match &item.elem{
+                        Follow::Unary(UnaryOp::PreIncr|UnaryOp::PostIncr|UnaryOp::PreDecr|UnaryOp::PostDecr)=>{
+                            self.mutation=true;
+                            if follow.len()==1{
+                                if let Some(n)=bare.as_ref(){self.slot(n.clone(),true);}else{self.unknown=true;}
+                            }else{self.unknown=true;}
+                        }
+                        Follow::Call(_,_,args)=>{
+                            self.calls=true;
+                            for arg in args.iter(){if *budget==0{self.truncated=true;break;}self.collect(arg,depth+1,budget);}
+                        }
+                        Follow::Index(_,index)=>{self.unknown=true;self.collect(index,depth+1,budget);}
+                        _=>self.unknown=true,
+                    }
+                }
+            }
+        }
+    }
+    fn value(&self)->Value{
+        json!({"reads":self.reads,"writes":self.writes,"hasCall":self.calls,"hasMutation":self.mutation,
+            "unknownEffects":self.unknown,"truncated":self.truncated,
+            "classification":if self.mutation{"explicit_mutation"}else if self.calls{"call_present"}
+                else if self.unknown||self.truncated{"unknown"}else if !self.reads.is_empty(){"read_only_syntax"}else{"literal_syntax"}})
+    }
+}
+fn argument_effects(e:&Expression)->Value{
+    let mut effects=ArgumentEffects::default();let mut budget=128;
+    // The top-level bare named label is not an assignment to caller state.
+    let expression=if named_argument_label(e).is_some(){
+        if let Expression::AssignOp{rhs,..}=e{rhs.as_ref()}else{e}
+    }else{e};
+    effects.collect(expression,0,&mut budget);
+    effects.value()
+}
+fn argument_order_evidence(args:&[Value],new_index:&[usize],changed:bool,eligible:bool)->Value{
+    if !changed{return json!({"status":"unchanged_signature","invertedPairs":0,"riskyPairs":0,"items":[]});}
+    if !eligible||args.len()>new_index.len()||args.iter().any(|a|!a["namedLabel"].is_null()){
+        return json!({"status":"not_projected","invertedPairs":0,"riskyPairs":0,"items":[]});}
+    let mut rows=Vec::new();let mut pairs=0usize;let mut risky=0usize;
+    for i in 0..args.len(){for j in i+1..args.len(){
+        if new_index[i]<=new_index[j]{continue;}
+        pairs+=1;
+        let a=&args[i]["effects"];let b=&args[j]["effects"];
+        let labels=|v:&Value,key:&str|->BTreeSet<String>{v[key].as_array().into_iter().flatten().filter_map(|s|s.as_str().map(str::to_owned)).collect()};
+        let ar=labels(a,"reads");let aw=labels(a,"writes");let br=labels(b,"reads");let bw=labels(b,"writes");
+        let overlap=aw.intersection(&br).chain(aw.intersection(&bw)).chain(bw.intersection(&ar)).cloned().collect::<BTreeSet<_>>();
+        let effectful=|v:&Value|["hasCall","hasMutation","unknownEffects","truncated"].iter().any(|k|v[*k]==true);
+        let reason=if !overlap.is_empty(){"syntactic_read_write_overlap"}else if effectful(a)||effectful(b){"potential_effect_order_change"}else{"no_explicit_effect_observed"};
+        if reason!="no_explicit_effect_observed"{risky+=1;}
+        if rows.len()<32{rows.push(json!({"oldArgumentIndices":[i,j],"newSlots":[new_index[i],new_index[j]],"reason":reason,"overlappingLabels":overlap}));}
+    }}
+    json!({"status":if risky>0{"review_required"}else if pairs>0{"no_explicit_effect_observed"}else{"no_inversion_observed"},
+        "invertedPairs":pairs,"riskyPairs":risky,"omitted":pairs-rows.len(),"items":rows,
+        "complete":false,"coverage":"Hypothetical positional permutation only, even for opaque arguments. Bare slot labels are syntactic, not alias or binding identities. Calls, operators, unknown forms and truncation require review. No purity or runtime evaluation order proof."})
+}
 fn boundary_details(target:Option<ProcRef<'_>>,args:Option<&[Expression]>,kind:&str,location:dm::Location)->Value{
     let params:Vec<String>=target.map(|p|p.get().parameters.iter().take(MAX_BOUNDARY_ARGS).map(|v|v.name.to_string()).collect()).unwrap_or_default();
     let parameter_count=target.map(|p|p.get().parameters.len());
@@ -270,7 +376,7 @@ fn boundary_details(target:Option<ProcRef<'_>>,args:Option<&[Expression]>,kind:&
                 "sameFileAsCall":l.file==location.file,
                 "parameterIndices":params.iter().enumerate().filter_map(|(i,p)|(p==name).then_some(i)).collect::<Vec<_>>(),
                 "resolution":"syntactic_candidate"}));
-            summaries.push(json!({"index":i,"inputs":inputs,"opaque":opaque,"inputsTruncated":truncated,"namedLabel":label}));
+            summaries.push(json!({"index":i,"inputs":inputs,"opaque":opaque,"inputsTruncated":truncated,"namedLabel":label,"effects":argument_effects(e)}));
         }
     }
     let status=if target.is_none(){"unresolved_target"}
@@ -1026,6 +1132,7 @@ impl ReverseIndex {
         }
         let mut rows=Vec::new();let mut total=0usize;let mut bytes=0usize;let mut output_limited=false;
         let mut status_counts=BTreeMap::<&str,usize>::new();
+        let mut effect_risk_sites=0usize;let mut inversion_sites=0usize;
         for id in caller_ids{
             let source=&self.sources[id];
             let Some(caller)=find(tree,source)else{limited=true;continue;};
@@ -1062,12 +1169,17 @@ impl ReverseIndex {
                         else if moved{"argument_order_review"}
                         else{"positional_slots_unchanged_review"}
                     }else{"opaque_or_mixed_arguments"};
+                let effects=argument_order_evidence(args,&new_index,changed,!truncated&&!p.is_varargs()&&unique_names&&
+                    !matches!(mapping,"capacity"|"unmodeled_arguments"|"implicit_arguments"|"extra_arguments"));
+                if effects["riskyPairs"].as_u64().unwrap_or(0)>0{effect_risk_sites+=1;}
+                if effects["invertedPairs"].as_u64().unwrap_or(0)>0{inversion_sites+=1;}
                 *status_counts.entry(status).or_default()+=1;
                 let at=total;total+=1;
                 if at<offset||rows.len()>=limit||output_limited{continue;}
                 let row=json!({"call":site.value(ctx,source),"status":status,"boundary":details,
                     "positionalProjection":if mapping=="positional_candidate"&&changed{Some(projected.iter().map(|(slot,old)|json!({"newSlot":slot,"oldArgumentIndex":old})).collect::<Vec<_>>())}else{None},
                     "argumentOrderChanges":moved,"omittedSlotGap":holes,"requiresDispatchReview":site.resolution!="exact",
+                    "argumentOrderEvidence":effects,
                     "automaticEdit":false});
                 let size=row.to_string().len();
                 if bytes+size>80_000{output_limited=true;continue;}
@@ -1084,6 +1196,7 @@ impl ReverseIndex {
             "unresolvedSameNameSites":self.unresolved(&key.name).len(),
             "virtualCandidateSites":virtual_calls["total"],"virtualScanTruncated":virtual_calls["scanTruncated"],
             "scanLimited":limited,"statusCounts":status_counts,
+            "argumentEffectSummary":{"inversionSites":inversion_sites,"reviewSites":effect_risk_sites,"complete":false},
             "calls":{"total":total,"offset":start,"nextOffset":if end<total&&end>start{Some(end)}else{None},
                 "oversizedItem":end==start&&start<total,"items":rows},
             "complete":false,"writesPerformed":false,"safeToApply":false,

@@ -17,6 +17,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         fixture.write("/proc/rd_late(amount)\n    amount += 1\n    var/value = amount\n    return value\n")
         fixture.write("/proc/boundary_add(a,b=2)\n    return a+b\n/proc/boundary_caller(x,y)\n    var/result = boundary_add(x,y*2)\n    result += boundary_add(x)\n    return result\n/proc/boundary_named(x)\n    return boundary_add(a=x,b=3)\n/proc/boundary_nested(x)\n    return boundary_add(boundary_add(x,1),2)\n")
         fixture.write("/proc/summary_pick(a,b)\n    return a\n/proc/summary_middle(x,y)\n    var/result = summary_pick(y,x)\n    result = summary_pick(result,x)\n    return result\n/proc/summary_top(a,b,c)\n    return summary_middle(a,b)+summary_pick(c,a)\n/proc/summary_recursive(x)\n    return summary_recursive(x)\n/proc/summary_omitted(x)\n    return boundary_add(x)\n/proc/summary_named(x)\n    return boundary_add(a=x,b=2)\n/proc/summary_branch(x)\n    if(x)\n        return 1\n    return 2\n/proc/summary_overwrite(x,y)\n    var/result = x\n    result = y\n    return result\n")
+        fixture.write("/proc/signature_effect_target(a,b)\n    return a+b\n/proc/signature_effect_mutation(i)\n    return signature_effect_target(i++,i)\n/proc/signature_effect_nested(i)\n    return signature_effect_target(boundary_add(i,1),i)\n/proc/signature_effect_literal()\n    return signature_effect_target(1,2)\n/proc/signature_effect_named(i)\n    return signature_effect_target(a=i++,b=i)\n")
         fixture.write("/proc/signature_defaults(a,b=a,c=b)\n    return a+b+c\n/datum/signature_base\n    proc/signature_family(a,b=2)\n        return a+b\n/datum/signature_child\n    parent_type = /datum/signature_base\n    proc/signature_family(a,b=2)\n        return ..()\n/datum/signature_mismatch\n    parent_type = /datum/signature_base\n    proc/signature_family(a,c=2)\n        return a+c\n/datum/signature_unrelated\n    proc/signature_family(a,b=2)\n        return a+b\n")
         fixture.write("/proc/local_rename_probe()\n    var/rename_outer = 1\n    if(rename_outer)\n        var/rename_inner = 2\n        rename_inner += rename_outer\n    return rename_outer\n/proc/local_rename_unrelated()\n    var/rename_unrelated = 3\n    return rename_unrelated\n")
         fixture.write("/datum/access_probe\n    var/access_value = 0\n    proc/test_access()\n        access_value = 1\n        access_value += 2\n        ++access_value\n        if(access_value > 0)\n            src.access_value = access_value + 1\n        return access_value * 2\n")
@@ -397,6 +398,22 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert [p["newIndex"] for p in signature["parameters"]]==[1,0],signature
         assert signature["parameters"][1]["hasDefault"],signature
         assert signature["signatureFamily"]["total"]==0,signature
+        effects=call("dm_prepare_signature_change",path="/",name="signature_effect_target",newOrder=[1,0],limit=100)
+        by_source={row["call"]["source"]["name"]:row for row in effects["calls"]["items"]}
+        mutation=by_source["signature_effect_mutation"]
+        assert mutation["boundary"]["arguments"][0]["effects"]["hasMutation"],mutation
+        assert mutation["argumentOrderEvidence"]["items"][0]["reason"]=="syntactic_read_write_overlap",mutation
+        assert mutation["argumentOrderEvidence"]["items"][0]["overlappingLabels"]==["i"],mutation
+        nested=by_source["signature_effect_nested"]
+        assert nested["boundary"]["arguments"][0]["effects"]["hasCall"],nested
+        assert nested["argumentOrderEvidence"]["status"]=="review_required",nested
+        literal=by_source["signature_effect_literal"]
+        assert literal["argumentOrderEvidence"]["status"]=="no_explicit_effect_observed",literal
+        named_effect=by_source["signature_effect_named"]
+        assert named_effect["boundary"]["arguments"][0]["effects"]["writes"]==["i"],named_effect
+        assert named_effect["argumentOrderEvidence"]["status"]=="not_projected",named_effect
+        assert effects["argumentEffectSummary"]["reviewSites"]==2,effects
+        assert effects["argumentEffectSummary"]["inversionSites"]==3,effects
         defaults=call("dm_prepare_signature_change",path="/",name="signature_defaults",newOrder=[2,1,0])
         deps=defaults["parameterDependencies"]
         assert deps["newForwardDependencies"]==2 and deps["expressionsInspected"]==2,deps

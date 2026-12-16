@@ -115,3 +115,7 @@ IMPLEMENTED (pending CI): revision-checked read-only parameter permutation previ
 ## Change Signature: family and default dependencies
 
 IMPLEMENTED (pending CI): bounded semantic inheritance family scan with same-owner definitions, shape comparison and indexed incoming calls; syntactic parameter dependencies in defaults/input constraints and prior-to-forward risk after permutation. Regression covers explicit non-lexical inheritance, mismatching names, unrelated types, ancestor relation and reordered default dependencies. Candidate orders are not editable plans or equivalence proofs; sibling closure and side effects remain open.
+
+## Change Signature: argument evaluation-order evidence
+
+IMPLEMENTED (pending CI): bounded syntactic effect summaries on arguments, explicit assignments/increments and calls, unknown effects for operators/complex forms, hypothetical positional inversion pairs with read/write overlaps and aggregate risk counts. Named labels excluded from writes; named/mixed calls not projected. Regression covers increment/read conflicts, nested calls, literal reorder and named argument effects. No automatic edits or purity proof.
