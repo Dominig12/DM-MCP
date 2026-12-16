@@ -47,11 +47,13 @@ with tempfile.TemporaryDirectory() as temp:
         assert not h.call("dm_snapshot_info")["exists"]
         fingerprint=h.call("dm_get_semantic_fingerprint",limit=100)
         assert len(fingerprint["fingerprint"])==64 and not fingerprint["semanticReuseAllowed"],fingerprint
+        assert not fingerprint["observationReused"] and fingerprint["observationAgeMs"] is None,fingerprint
         assert fingerprint["sourceFiles"]==4 and fingerprint["trackedObservedFiles"]>=3,fingerprint
         assert fingerprint["externalObservedFiles"]==0 and fingerprint["untrackedObservedFiles"]==0,fingerprint
         assert any(v["file"]=="macros.dm" and v["status"]=="hashed" and len(v["sha256"])==64 for v in fingerprint["observedFiles"]["items"]),fingerprint
         page=h.call("dm_get_semantic_fingerprint",expectedFingerprint=fingerprint["fingerprint"],offset=1,limit=1)
         assert page["fingerprint"]==fingerprint["fingerprint"] and page["observedFiles"]["items"]==fingerprint["observedFiles"]["items"][1:2],page
+        assert page["observationReused"] and 0<=page["observationAgeMs"]<30000 and not page["semanticReuseAllowed"],page
         assert not h.call("dm_reference_cache_info")["exists"]
         bundle=h.call("dm_reference_cache_capture",files=["nested.dm"])["bundle"]
         assert bundle["fingerprint"]==fingerprint["fingerprint"] and not bundle["semanticReuseAllowed"],bundle
@@ -76,7 +78,27 @@ with tempfile.TemporaryDirectory() as temp:
         parallel=h.call("dm_get_semantic_fingerprint",limit=100,expectedFingerprint=fingerprint["fingerprint"])
         assert parallel["fingerprint"]==fingerprint["fingerprint"] and parallel["sourceFingerprint"]==fingerprint["sourceFingerprint"],parallel
         assert parallel["observedFiles"]==fingerprint["observedFiles"],parallel
-        assert parallel["hostMetrics"]["hashConcurrency"]==4,parallel
+        assert parallel["hostMetrics"]["hashConcurrency"]==4 and not parallel["observationReused"],parallel
+        h.call("dm_get_macro_dependencies",name="PROBE_VALUE")
+        prior=h.call("dm_index_status")
+        cached=h.call("dm_get_semantic_fingerprint",expectedFingerprint=fingerprint["fingerprint"],offset=1,limit=1)
+        assert cached["observationReused"] and not cached["semanticReuseAllowed"],cached
+        status=h.call("dm_index_status")
+        assert status["graphStarts"]==prior["graphStarts"] and status["graphRevision"]==prior["graphRevision"] and not status["graphDirty"],status
+        fresh=h.call("dm_get_semantic_fingerprint",limit=100)
+        assert not fresh["observationReused"] and fresh["fingerprint"]==fingerprint["fingerprint"],fresh
+        source=root/"macros.dm"
+        raw=source.read_bytes();stat=source.stat()
+        try:
+            changed=raw.replace(b"PROBE_VALUE 1",b"PROBE_VALUE 2")
+            assert changed!=raw and len(changed)==len(raw)
+            source.write_bytes(changed)
+            os.utime(source,ns=(stat.st_atime_ns,stat.st_mtime_ns))
+            stale=h.call("dm_get_semantic_fingerprint",expectedFingerprint=fresh["fingerprint"])
+            assert "error" in stale and not stale["observationReused"] and stale["fingerprint"]!=fresh["fingerprint"],stale
+        finally:
+            source.write_bytes(raw)
+            os.utime(source,ns=(stat.st_atime_ns,stat.st_mtime_ns))
     # New host: verify persisted rows and retain the SAME fresh worker.
     with Host() as h:
         assert h.call("dm_index_status")["graphStarts"]==0
