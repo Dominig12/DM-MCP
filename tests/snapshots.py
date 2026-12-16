@@ -94,6 +94,9 @@ with tempfile.TemporaryDirectory() as temp:
         assert restored["retainedShards"]==1 and restored["metrics"]["shardBuilds"]==0,restored
         assert all(restored["hostMetrics"][key]>=0 for key in ("beforeScanMs","afterScanMs","verificationMs")),restored
         assert 1<=restored["hostMetrics"]["hashConcurrency"]<=8,restored
+        assert restored["metrics"]["projectionAssemblyMs"]>=0,restored
+        traffic=restored["metrics"]["ipc"]
+        assert traffic["queryCount"]>=2 and traffic["requestChars"]>0 and traffic["responseChars"]>0,restored
         restored_refs=h.call("dm_find_references",file="nested.dm",line=4,column=17)
         assert restored_refs["items"]==refs["items"] and restored_refs["symbol"]==refs["symbol"],restored_refs
         assert restored_refs["semanticReferenceIndex"]["restoredFiles"]==1,restored_refs
