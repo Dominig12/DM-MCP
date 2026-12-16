@@ -77,3 +77,7 @@ On the pinned BlueMoon checkout, project-wide declaration, preprocessor and impl
 ## Parallel source fingerprint scans (pending measurements)
 
 Compare the same binary and checkout with `DM_MCP_SNAPSHOT_HASH_CONCURRENCY=1` and `=4` using the existing incremental harness, at least three runs per setting. The JSON report records `capture_host_metrics`, `warm_host_metrics` and validation `hostMetrics` alongside native phases. Compare median `beforeScanMs + afterScanMs`, end-to-end warm RPC and peak worker memory; confirm all clean-rebuild reference comparisons still pass. Keep storage medium, checkout and analyzer constant. The new implementation has no measured speedup yet.
+
+## Host export allocation reduction (pending measurements)
+
+Compare the previous revision and current host using identical fixture and pinned BlueMoon inputs. Record native `projectionAssemblyMs`, `ipc.queryCount`, `ipc.requestChars`, `ipc.responseChars`, existing host phase metrics and end-to-end time. IPC counts are UTF-16 code units, not wire bytes. This change removes repeated full-export host JSON conversions; it does not change the native wire format or eliminate the full parse. No measured improvement is claimed yet.
