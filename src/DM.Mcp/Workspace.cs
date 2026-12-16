@@ -379,7 +379,7 @@ public sealed class Workspace : IDisposable
             await fresh.Initialize(timeout.Token);
             var initMs=Stopwatch.GetElapsedTime(started).TotalMilliseconds;
             var parsedUtc=DateTime.UtcNow;
-            var response=await fresh.Query(new {method=environment?"semantic_environment":"pp_snapshot_edges",compact=true,replacementCandidates=!environment},timeout.Token);
+            var response=await fresh.Query(new {method=environment?"semantic_environment":"pp_snapshot_edges",compact=true,replacementCandidates=!environment||collectSemanticDependencies},timeout.Token);
             if(response.TryGetProperty("error",out var error))throw new InvalidOperationException(error.GetString());
             var result=response.GetProperty("result");
             if(result.GetProperty("partial").GetBoolean()||CurrentRevision!=expectedRevision)
