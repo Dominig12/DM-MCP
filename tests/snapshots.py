@@ -306,9 +306,8 @@ with tempfile.TemporaryDirectory() as temp:
         assert h.call("dm_reference_cache_info")["bundle"]["id"]==changed_id
         h.deny("dm_reference_cache_plan",expectedBundleId=changed_id)
         legacy_id=rewrap(payload.replace(b'"schema":3',b'"schema":2',1))
-        legacy=h.call("dm_reference_cache_plan",expectedBundleId=legacy_id)
-        assert legacy["semanticDependencies"] is None and legacy["status"]=="planned",legacy
-        assert h.call("dm_reference_cache_validate",expectedBundleId=legacy_id,restore=True)["status"]=="recapture_required"
+        h.deny("dm_reference_cache_plan",expectedBundleId=legacy_id)
+        h.deny("dm_reference_cache_validate",expectedBundleId=legacy_id,restore=True)
     # Separate project: changed macro provider has no direct physical use
     # in the consumer; its dependent macro does. Keep the historical worker.
     root=Path(temp)/"macro-impact";root.mkdir()
@@ -319,6 +318,7 @@ with tempfile.TemporaryDirectory() as temp:
     env["DM_MCP_ROOT"]=str(root)
     with Host() as h:
         saved_impact=h.call("dm_snapshot_capture")["snapshot"]
+        assert saved_impact["schema"]==2,saved_impact
         projection=saved_impact["replacementCandidates"]
         assert projection["definitions"]>=3 and projection["uses"]>=1 and projection["edges"]>=2,projection
         assert len(projection["fingerprint"])==64,projection
@@ -361,15 +361,17 @@ with tempfile.TemporaryDirectory() as temp:
             h.deny("dm_snapshot_compare")
         finally:
             snapshot_path.write_bytes(raw)
-        legacy=json.loads(raw)
-        del legacy["replacementCandidates"]
-        del legacy["replacementCandidateFingerprint"]
-        snapshot_path.write_text(json.dumps(legacy),encoding="utf-8")
-        try:
-            legacy_diff=h.call("dm_snapshot_compare")
-            assert legacy_diff["replacementCandidateImpact"] is None and not legacy_diff["semanticReuseAllowed"],legacy_diff
-        finally:
-            snapshot_path.write_bytes(raw)
+        for malformed in ("old_schema","missing_projection"):
+            incompatible=json.loads(raw)
+            if malformed=="old_schema":incompatible["schema"]=1
+            else:
+                del incompatible["replacementCandidates"]
+                del incompatible["replacementCandidateFingerprint"]
+            snapshot_path.write_text(json.dumps(incompatible),encoding="utf-8")
+            try:
+                h.deny("dm_snapshot_compare")
+            finally:
+                snapshot_path.write_bytes(raw)
     # A replacement value edit alone need not alter the candidate graph.
     with Host() as h:
         fresh=h.call("dm_snapshot_compare",expectedSnapshot=saved_impact["id"],compareFresh=True)
