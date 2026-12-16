@@ -388,6 +388,12 @@ internal sealed class SourceSnapshots(Workspace workspace)
             var semantic=graph.TryGetProperty("semanticDependencyParts",out var parts)?
                 SemanticDependencyIndex.Capture(parts,workspace.Root,inventory,checkToken):null;
             var semanticDependencyFingerprint=semantic is null?null:SemanticDependencyIndex.Fingerprint(semantic);
+            var macroCandidates=capture?MacroCandidateSnapshot.Capture(graph,workspace.Root,after.files,checkToken):null;
+            // Bound additional reference bundle storage independently of the
+            // diagnostic snapshot format; never claim coverage after omission.
+            if(macroCandidates is not null&&JsonSerializer.SerializeToUtf8Bytes(macroCandidates).Length>1024*1024)
+                macroCandidates=new(1,true,[],[],[]);
+            var macroCandidateFingerprint=macroCandidates is null?null:SemanticDependencyIndex.Fingerprint(macroCandidates);
             return JsonSerializer.Serialize(new {schema=1,fingerprint,revision,dme,analyzerSha256=analyzerHash,
                 sourceFingerprint,dependencyFingerprint,sourceFiles=after.files.Length,sourceBytes=after.bytes,
                 observedFiles=Page(observed.ToArray(),offset,limit),trackedObservedFiles=tracked,externalObservedFiles=external,
@@ -403,7 +409,7 @@ internal sealed class SourceSnapshots(Workspace workspace)
                 captureMetrics=shardFiles is null?(JsonElement?)null:graph.GetProperty("captureMetrics"),
                 captureManifest=shardFiles is null?null:new {files=after.files,includes,macroUses=macros,
                     externalEdges,unknownMacroLocations=unknownMacros,after.skippedLinks,after.skippedVcs,
-                    semantic,semanticDependencyFingerprint,edit=capture?edit:null,editEnvironmentFingerprint,
+                    semantic,semanticDependencyFingerprint,macroCandidates,macroCandidateFingerprint,edit=capture?edit:null,editEnvironmentFingerprint,
                     includeFreeShards=capture?graph.GetProperty("includeFreeShards"):(JsonElement?)null},
                 semanticReuseAllowed=false,elapsedMs=Stopwatch.GetElapsedTime(started).TotalMilliseconds,
                 coverage="Fresh parse between two bounded workspace source/config SHA-256 scans. Observed file inventory and include/macro edges participate in the fingerprint. External/untracked files are not hashed; parser observations may omit other inputs. This is not a transactional snapshot or permission to reuse resolved semantic shards. Each page performs a fresh observation."});
