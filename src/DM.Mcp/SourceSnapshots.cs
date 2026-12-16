@@ -5,7 +5,7 @@ using System.Text.Json;
 
 internal sealed class SourceSnapshots(Workspace workspace)
 {
-    private const int Schema=1, MaxBytes=32*1024*1024, MaxFiles=50_000;
+    private const int Schema=2, MaxBytes=32*1024*1024, MaxFiles=50_000;
     private static readonly HashSet<string> Extensions=new(StringComparer.OrdinalIgnoreCase)
         {".dm",".dme",".dmm",".dmf",".dms",".dmp",".toml"};
     private static readonly HashSet<string> Skip=new(StringComparer.OrdinalIgnoreCase){".git",".hg",".svn"};
@@ -15,7 +15,7 @@ internal sealed class SourceSnapshots(Workspace workspace)
     private sealed record Scan(Entry[] files,long bytes,int skippedLinks,int skippedVcs);
     public sealed record Edge(string from,string to,int sites);
     private sealed record Snapshot(int schema,string root,string dme,string analyzerSha256,string hostVersion,DateTimeOffset createdUtc,
-        string contentFingerprint,Entry[] files,Edge[] includes,Edge[] macroUses,int externalEdges,int unknownMacroLocations,int skippedLinks,int skippedVcs,MacroCandidateSnapshot.Evidence? replacementCandidates=null,string? replacementCandidateFingerprint=null);
+        string contentFingerprint,Entry[] files,Edge[] includes,Edge[] macroUses,int externalEdges,int unknownMacroLocations,int skippedLinks,int skippedVcs,MacroCandidateSnapshot.Evidence replacementCandidates,string replacementCandidateFingerprint);
     private sealed record Loaded(Snapshot snapshot,string id);
     private static string Hash(byte[] bytes)=>Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
     private static async Task<string> HashFile(string path,CancellationToken token)
@@ -110,9 +110,8 @@ internal sealed class SourceSnapshots(Workspace workspace)
             !Paths.Equals(value.dme,dme)||value.files.Length>MaxFiles||value.includes.Length>100_000||
             value.macroUses.Length>100_000||value.contentFingerprint!=Fingerprint(value.files))
             throw new InvalidOperationException("Snapshot schema, workspace or fingerprint mismatch.");
-        if(value.replacementCandidates is not null&&(!MacroCandidateSnapshot.Valid(value.replacementCandidates,value.files)||
-            value.replacementCandidateFingerprint!=SemanticDependencyIndex.Fingerprint(value.replacementCandidates))||
-            value.replacementCandidates is null&&value.replacementCandidateFingerprint is not null)
+        if(value.replacementCandidates is null||!MacroCandidateSnapshot.Valid(value.replacementCandidates,value.files)||
+            value.replacementCandidateFingerprint!=SemanticDependencyIndex.Fingerprint(value.replacementCandidates))
             throw new InvalidOperationException("Macro candidate snapshot fingerprint or projection mismatch.");
         return new(value,Hash(bytes));
     }
@@ -127,9 +126,10 @@ internal sealed class SourceSnapshots(Workspace workspace)
         v.snapshot.analyzerSha256,v.snapshot.hostVersion,files=v.snapshot.files.Length,
         includeEdges=v.snapshot.includes.Length,macroEdges=v.snapshot.macroUses.Length,
         v.snapshot.externalEdges,v.snapshot.unknownMacroLocations,v.snapshot.skippedLinks,v.snapshot.skippedVcs,
-        replacementCandidates=v.snapshot.replacementCandidates is { } candidates?new {
-            candidates.version,candidates.scanLimited,definitions=candidates.definitions.Length,uses=candidates.uses.Length,
-            edges=candidates.edges.Length,fingerprint=v.snapshot.replacementCandidateFingerprint}:null};
+        schema=v.snapshot.schema,replacementCandidates=new {
+            v.snapshot.replacementCandidates.version,v.snapshot.replacementCandidates.scanLimited,
+            definitions=v.snapshot.replacementCandidates.definitions.Length,uses=v.snapshot.replacementCandidates.uses.Length,
+            edges=v.snapshot.replacementCandidates.edges.Length,fingerprint=v.snapshot.replacementCandidateFingerprint}};
     internal async Task<string> Info(CancellationToken token)
     {
         if(string.IsNullOrWhiteSpace(DirectoryPath()))return JsonSerializer.Serialize(new {enabled=false});
@@ -211,7 +211,7 @@ internal sealed class SourceSnapshots(Workspace workspace)
             var candidates=MacroCandidateSnapshot.Capture(result,workspace.Root,after.files,token);
             var snapshot=new Snapshot(Schema,Path.TrimEndingDirectorySeparator(workspace.Root),dme,analyzerHash,
                 typeof(Workspace).Assembly.GetName().Version?.ToString()??"unknown",DateTimeOffset.UtcNow,
-                fingerprint,after.files,includes,macros,external,result.GetProperty("unknownMacroLocations").GetInt32(),after.skippedLinks,after.skippedVcs,candidates,candidates is null?null:SemanticDependencyIndex.Fingerprint(candidates));
+                fingerprint,after.files,includes,macros,external,result.GetProperty("unknownMacroLocations").GetInt32(),after.skippedLinks,after.skippedVcs,candidates,SemanticDependencyIndex.Fingerprint(candidates));
             var bytes=JsonSerializer.SerializeToUtf8Bytes(snapshot);
             if(bytes.Length>MaxBytes)throw new InvalidOperationException("Snapshot exceeds size limit.");
             var lockPath=path+".lock";
@@ -493,13 +493,12 @@ internal sealed class SourceSnapshots(Workspace workspace)
                         previousSha256=a?.sha256,currentSha256=b?.sha256,includeDistance=affected.TryGetValue(file,out var d)?(int?)d:null,
                         macroUseSites=macroSites.GetValueOrDefault(file)};
                 }).ToArray();
-            var candidateImpact=previous.replacementCandidates is { } candidates?
-                MacroCandidateSnapshot.Compare(candidates,changed,token):null;
+            var candidateImpact=MacroCandidateSnapshot.Compare(previous.replacementCandidates,changed,token);
             string? analyzerHash=null;
             object? freshComparison=null;
             if(expectedFreshProjectionFingerprint is not null&&!compareFresh)
                 throw new ArgumentException("Fresh projection fingerprint requires compareFresh.");
-            if(compareFresh&&previous.replacementCandidates is { } baselineCandidates)
+            if(compareFresh)
             {
                 var analyzer=Analyzer();
                 analyzerHash=await HashFile(analyzer,token);
@@ -510,18 +509,11 @@ internal sealed class SourceSnapshots(Workspace workspace)
                     analyzerHash!=await HashFile(analyzer,token))
                     throw new InvalidOperationException("Sources or analyzer changed during fresh comparison; retry.");
                 var fresh=MacroCandidateSnapshot.Capture(graph,workspace.Root,verified.files,token);
-                if(fresh is null)
-                {
-                    if(expectedFreshProjectionFingerprint is not null)
-                        throw new InvalidOperationException("No fresh macro projection is available.");
-                    freshComparison=new {status="worker_unsupported",semanticReuseAllowed=false};
-                }
-                else
                 {
                     var projectionFingerprint=SemanticDependencyIndex.Fingerprint(fresh);
                     if(expectedFreshProjectionFingerprint is not null&&expectedFreshProjectionFingerprint!=projectionFingerprint)
                         throw new InvalidOperationException("Fresh macro projection changed; restart comparison.");
-                    var delta=MacroCandidateSnapshot.Difference(baselineCandidates,fresh,token);
+                    var delta=MacroCandidateSnapshot.Difference(previous.replacementCandidates,fresh,token);
                     var currentImpact=MacroCandidateSnapshot.Compare(fresh,changed,token);
                     freshComparison=new {status="compared",baselineProjectionFingerprint=previous.replacementCandidateFingerprint,
                         freshProjectionFingerprint=projectionFingerprint,delta.scanLimited,
@@ -536,12 +528,8 @@ internal sealed class SourceSnapshots(Workspace workspace)
             }
             else
             {
-                if(compareFresh)freshComparison=new {status="baseline_projection_unavailable",semanticReuseAllowed=false};
                 try{analyzerHash=await HashFile(Analyzer(),token);}catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or InvalidOperationException){}
             }
-            if(expectedFreshProjectionFingerprint is not null&&
-                (freshComparison is null||!compareFresh||previous.replacementCandidates is null))
-                throw new InvalidOperationException("No fresh macro projection is available.");
             if(workspace.CurrentRevision!=revision)
                 throw new InvalidOperationException("Workspace changed during comparison; retry.");
             return JsonSerializer.Serialize(new {snapshot=Identity(loaded),currentFingerprint=fingerprint,revision,
@@ -549,12 +537,12 @@ internal sealed class SourceSnapshots(Workspace workspace)
                 summary=new {added=rows.Count(r=>r.status=="added"),removed=rows.Count(r=>r.status=="removed"),modified=rows.Count(r=>r.status=="modified"),
                     historicalIncludeDependents=affected.Count,macroUseFiles=macroSites.Count},
                 files=Page(rows,offset,limit),scanTruncated=capped,sourceChangesObserved=changed.Count>0,
-                replacementCandidateImpact=candidateImpact is null?null:new {
+                replacementCandidateImpact=new {
                     candidateImpact.rootMacroNames,candidateImpact.candidateDependentNames,candidateImpact.examinedEdges,
                     candidateImpact.walkLimited,candidateImpact.depthBoundary,candidateImpact.scanLimited,
                     files=Page(candidateImpact.files,offset,limit),complete=false,expansionVerified=false,semanticReuseAllowed=false},
                 freshReplacementComparison=freshComparison,semanticReuseAllowed=false,currentSkippedLinks=now.skippedLinks,
-                coverage="Content diff and historical dependency candidates only. Separate macro replacement candidate impact is diagnostic and may be absent from older snapshots. Optional fresh comparison parses current sources and compares observed projections only; equality is not proof of semantic equivalence. Selected source extensions are hashed; new directives, external files, skipped links, inactive branches, unrecognized macro locations and runtime dependencies are not resolved. Matching fingerprints do not prove AST validity."});
+                coverage="Content diff and historical dependency candidates only. Separate macro replacement candidate impact is diagnostic. Optional fresh comparison parses current sources and compares observed projections only; equality is not proof of semantic equivalence. Selected source extensions are hashed; new directives, external files, skipped links, inactive branches, unrecognized macro locations and runtime dependencies are not resolved. Matching fingerprints do not prove AST validity."});
         }
         finally{control.Release();}
     }
