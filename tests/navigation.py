@@ -17,6 +17,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         fixture.write("/proc/rd_late(amount)\n    amount += 1\n    var/value = amount\n    return value\n")
         fixture.write("/proc/boundary_add(a,b=2)\n    return a+b\n/proc/boundary_caller(x,y)\n    var/result = boundary_add(x,y*2)\n    result += boundary_add(x)\n    return result\n/proc/boundary_named(x)\n    return boundary_add(a=x,b=3)\n/proc/boundary_nested(x)\n    return boundary_add(boundary_add(x,1),2)\n")
         fixture.write("/proc/summary_pick(a,b)\n    return a\n/proc/summary_middle(x,y)\n    var/result = summary_pick(y,x)\n    result = summary_pick(result,x)\n    return result\n/proc/summary_top(a,b,c)\n    return summary_middle(a,b)+summary_pick(c,a)\n/proc/summary_recursive(x)\n    return summary_recursive(x)\n/proc/summary_omitted(x)\n    return boundary_add(x)\n/proc/summary_named(x)\n    return boundary_add(a=x,b=2)\n/proc/summary_branch(x)\n    if(x)\n        return 1\n    return 2\n/proc/summary_overwrite(x,y)\n    var/result = x\n    result = y\n    return result\n")
+        fixture.write("/proc/signature_defaults(a,b=a,c=b)\n    return a+b+c\n/datum/signature_base\n    proc/signature_family(a,b=2)\n        return a+b\n/datum/signature_child\n    parent_type = /datum/signature_base\n    proc/signature_family(a,b=2)\n        return ..()\n/datum/signature_mismatch\n    parent_type = /datum/signature_base\n    proc/signature_family(a,c=2)\n        return a+c\n/datum/signature_unrelated\n    proc/signature_family(a,b=2)\n        return a+b\n")
         fixture.write("/proc/local_rename_probe()\n    var/rename_outer = 1\n    if(rename_outer)\n        var/rename_inner = 2\n        rename_inner += rename_outer\n    return rename_outer\n/proc/local_rename_unrelated()\n    var/rename_unrelated = 3\n    return rename_unrelated\n")
         fixture.write("/datum/access_probe\n    var/access_value = 0\n    proc/test_access()\n        access_value = 1\n        access_value += 2\n        ++access_value\n        if(access_value > 0)\n            src.access_value = access_value + 1\n        return access_value * 2\n")
     # Dedicated fixtures for semantically consistent write/recovery paths.
@@ -395,6 +396,19 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert signature["orderChanged"] and signature["newOrder"]==[1,0],signature
         assert [p["newIndex"] for p in signature["parameters"]]==[1,0],signature
         assert signature["parameters"][1]["hasDefault"],signature
+        assert signature["signatureFamily"]["total"]==0,signature
+        defaults=call("dm_prepare_signature_change",path="/",name="signature_defaults",newOrder=[2,1,0])
+        deps=defaults["parameterDependencies"]
+        assert deps["newForwardDependencies"]==2 and deps["expressionsInspected"]==2,deps
+        assert all(row["dependencies"][0]["newForwardDependency"] for row in deps["items"]),deps
+        family=call("dm_prepare_signature_change",path="/datum/signature_base",name="signature_family",newOrder=[1,0])["signatureFamily"]
+        assert family["total"]==2 and family["sameParameterShape"]==1,family
+        by_owner={row["procedure"]["owner"]:row for row in family["items"]}
+        assert by_owner["/datum/signature_child"]["candidateOrder"]==[1,0],family
+        assert by_owner["/datum/signature_mismatch"]["candidateOrder"] is None,family
+        assert all(row["relation"]=="descendant" for row in family["items"]),family
+        child=call("dm_prepare_signature_change",path="/datum/signature_child",name="signature_family",newOrder=[1,0])["signatureFamily"]
+        assert any(row["relation"]=="ancestor" and row["procedure"]["owner"]=="/datum/signature_base" for row in child["items"]),child
         assert signature["statusCounts"]["argument_order_review"]>=1,signature
         assert signature["statusCounts"]["omitted_argument_gap_review"]>=1,signature
         assert signature["statusCounts"]["named_labels_unchanged_review"]>=1,signature

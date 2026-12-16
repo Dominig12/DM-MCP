@@ -892,6 +892,75 @@ impl ReverseIndex {
             "unresolvedSameNameSites":self.unresolved(proc_name).len(),
             "coverage":"Bounded reinspection of indexed callers with this static target. Bare identifier assignment labels are syntactic candidates, never edits. Virtual dispatch alternatives, dynamic calls, expanded arguments, macro locations and complete binding changes are not proven."})
     }
+    // Same-name definitions on the actual ancestor/descendant chain.
+    // Sibling overrides reachable through a shared ancestor are not yet
+    // expanded into a coordinated signature migration.
+    fn signature_family(&self,ctx:&dm::Context,tree:&ObjectTree,p:ProcRef<'_>,order:&[usize])->Value{
+        const MAX_TYPES:usize=100_000;
+        const MAX_STEPS:usize=2_000_000;
+        const MAX_DEFINITIONS:usize=4096;
+        let key=Key::of(p);
+        let declaring=p.ty();
+        let mut ancestors=BTreeSet::new();
+        let mut current=declaring.parent_type();
+        let mut limited=false;
+        for _ in 0..128{
+            let Some(t)=current else{break;};
+            if !ancestors.insert(t.path.clone()){limited=true;break;}
+            current=t.parent_type();
+        }
+        limited|=current.is_some();
+        let mut rows=Vec::new();let mut total=0usize;let mut bytes=0usize;
+        let mut types=0usize;let mut steps=0usize;let mut definitions=0usize;
+        let mut compatible=0usize;let mut incoming=0usize;
+        'types: for ty in tree.iter_types(){
+            if types>=MAX_TYPES{limited=true;break;}
+            types+=1;
+            if declaring.is_root()&&!ty.is_root(){continue;}
+            if !ty.procs.contains_key(p.name()){continue;}
+            let relation=if ty.path==declaring.path{"same_owner"}
+                else if ancestors.contains(&ty.path)&&!ty.is_root(){"ancestor"}
+                else{
+                    let mut cursor=ty.parent_type();let mut descendant=false;
+                    for _ in 0..128{
+                        let Some(t)=cursor else{break;};
+                        if steps>=MAX_STEPS{limited=true;break 'types;}
+                        steps+=1;
+                        if t.path==declaring.path{descendant=true;cursor=None;break;}
+                        cursor=t.parent_type();
+                    }
+                    limited|=cursor.is_some();
+                    if !descendant{continue;}
+                    "descendant"
+                };
+            for other in ty.iter_self_procs().filter(|v|v.name()==p.name()){
+                if definitions>=MAX_DEFINITIONS{limited=true;break 'types;}
+                definitions+=1;
+                let other_key=Key::of(other);
+                if other_key==key{continue;}
+                let params=&other.get().parameters;
+                let same_arity=params.len()==order.len()&&!other.is_varargs()&&!p.is_varargs();
+                let same_names=same_arity&&params.iter().zip(p.get().parameters.iter()).all(|(a,b)|a.name==b.name);
+                let same_shape=same_names&&params.iter().zip(p.get().parameters.iter()).all(|(a,b)|
+                    a.var_type.type_path==b.var_type.type_path&&a.default.is_some()==b.default.is_some()&&a.in_list.is_some()==b.in_list.is_some());
+                if same_shape{compatible+=1;}
+                total+=1;
+                let callers=self.resolved(&other_key).len();incoming+=callers;
+                let row=json!({"procedure":other_key.value(),"location":loc(ctx,other.get().location),"relation":relation,
+                    "parameterCount":params.len(),"varargs":other.is_varargs(),"sameArity":same_arity,"sameParameterNames":same_names,
+                    "sameParameterShape":same_shape,"candidateOrder":if same_shape{Some(order)}else{None},
+                    "parameters":params.iter().take(MAX_BOUNDARY_ARGS).map(|v|json!({"name":v.name.as_str(),"hasDefault":v.default.is_some(),
+                        "hasInputConstraint":v.in_list.is_some(),"typePath":v.var_type.type_path.iter().map(|n|n.to_string()).collect::<Vec<_>>()})).collect::<Vec<_>>(),
+                    "indexedIncomingSites":callers,"requiresReview":true});
+                let size=row.to_string().len();
+                if rows.len()<100&&bytes+size<=40_000{bytes+=size;rows.push(row);}
+            }
+        }
+        json!({"status":if total>0{"review_required"}else if limited{"incomplete"}else{"no_related_definitions_observed"},
+            "total":total,"sameParameterShape":compatible,"indexedIncomingSites":incoming,"omitted":total-rows.len(),
+            "items":rows,"typesInspected":types,"inheritanceSteps":steps,"definitionsInspected":definitions,"scanLimited":limited,
+            "complete":false,"coverage":"Same-owner definitions and actual ancestor/descendant same-name procedures. Matching names, types and default/constraint presence are shape evidence only, not expression equivalence. Sibling branches, runtime dispatch and coordinated edits are not covered."})
+    }
     // Read-only permutation impact: never reorder expressions automatically.
     // Evaluation order, defaults, implicit forwarding and dispatch require
     // separate semantic proof before an editable plan can be produced.
@@ -916,7 +985,38 @@ impl ReverseIndex {
             "hasDefault":v.default.is_some(),"hasInputConstraint":v.in_list.is_some()
         })).collect();
         let unique_names=params.iter().map(|v|v.name.as_str()).collect::<BTreeSet<_>>().len()==params.len();
+        let mut dependency_rows=Vec::new();let mut forward_changes=0usize;let mut opaque_expressions=0usize;
+        for (i,param) in params.iter().enumerate(){
+            for (kind,expression) in [("default",param.default.as_ref()),("input_constraint",param.in_list.as_ref())]{
+                let Some(e)=expression else{continue;};
+                let (labels,opaque,truncated)=expression_inputs(e,param.location);
+                // Only an exact bare parameter label is a dependency
+                // candidate; qualified slots and other names are opaque
+                // with respect to the parameter environment.
+                let mut dependencies=Vec::new();let mut other_inputs=Vec::new();
+                for label in &labels{
+                    let matches:Vec<_>=params.iter().enumerate().filter(|(_,v)|v.name.as_str()==label.as_str()).map(|(j,_)|j).collect();
+                    if matches.len()!=1{other_inputs.push(label);continue;}
+                    let j=matches[0];
+                    let was_prior=j<i;
+                    let remains_prior=new_index[j]<new_index[i];
+                    let forward=was_prior&&!remains_prior;
+                    if forward{forward_changes+=1;}
+                    dependencies.push(json!({"parameterIndex":j,"name":label,"oldIndex":j,"newIndex":new_index[j],
+                        "wasPrior":was_prior,"remainsPrior":remains_prior,"newForwardDependency":forward}));
+                }
+                let needs_review=opaque||truncated||!other_inputs.is_empty();
+                if needs_review{opaque_expressions+=1;}
+                dependency_rows.push(json!({"parameterIndex":i,"parameterName":param.name.as_str(),"expressionKind":kind,
+                    "dependencies":dependencies,"otherInputs":other_inputs,"opaque":opaque,"inputsTruncated":truncated,
+                    "requiresReview":needs_review||dependencies.iter().any(|d|d["newForwardDependency"]==true)}));
+            }
+        }
+        let dependency_evidence=json!({"expressionsInspected":dependency_rows.len(),"newForwardDependencies":forward_changes,
+            "opaqueOrUnknownExpressions":opaque_expressions,"items":dependency_rows,"complete":false,
+            "coverage":"Bounded syntactic parameter-name dependencies in defaults and input constraints. No evaluation, semantic binding, side effect or proof of parameter availability."});
         self.ensure(tree)?;
+        let family=self.signature_family(ctx,tree,p,&order);
         let incoming=self.resolved(&key);
         let mut caller_ids=BTreeSet::new();
         let mut limited=incoming.len()>100_000;
@@ -979,7 +1079,8 @@ impl ReverseIndex {
         Ok(json!({"status":"review_required","procedure":key.value(),"parameters":signature,
             "newOrder":order,"orderChanged":changed,"varargs":p.is_varargs(),
             "hasDefaultsOrConstraints":params.iter().any(|v|v.default.is_some()||v.in_list.is_some()),
-            "uniqueParameterNames":unique_names,"indexedIncomingSites":incoming.len(),
+            "uniqueParameterNames":unique_names,"signatureFamily":family,"parameterDependencies":dependency_evidence,
+            "indexedIncomingSites":incoming.len(),
             "unresolvedSameNameSites":self.unresolved(&key.name).len(),
             "virtualCandidateSites":virtual_calls["total"],"virtualScanTruncated":virtual_calls["scanTruncated"],
             "scanLimited":limited,"statusCounts":status_counts,

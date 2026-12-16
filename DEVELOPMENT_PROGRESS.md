@@ -111,3 +111,7 @@ Backward compatibility is not a requirement before 1.0.0. Prefer a single cohere
 ## Change Signature: parameter permutation impact
 
 IMPLEMENTED (pending CI): revision-checked read-only parameter permutation preview, original and proposed indices, default/constraint presence, bounded reverse caller AST analysis, positional slot projections and named/opaque/omission evidence. Virtual and unresolved counts are explicit; no automatic edits or full safety claim. Regression covers permutation, default gap, positional reorder, named and opaque calls, invalid indices and pagination. Future work: signature family/default dependency analysis and safe source edit planning.
+
+## Change Signature: family and default dependencies
+
+IMPLEMENTED (pending CI): bounded semantic inheritance family scan with same-owner definitions, shape comparison and indexed incoming calls; syntactic parameter dependencies in defaults/input constraints and prior-to-forward risk after permutation. Regression covers explicit non-lexical inheritance, mismatching names, unrelated types, ancestor relation and reordered default dependencies. Candidate orders are not editable plans or equivalence proofs; sibling closure and side effects remain open.
