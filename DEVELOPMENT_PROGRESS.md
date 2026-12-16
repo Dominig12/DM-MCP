@@ -251,3 +251,7 @@ IMPLEMENTED (pending CI): separate native header evidence scan across observed w
 ## Type Move: exact reopening staging
 
 IMPLEMENTED (pending CI): native header evidence includes the SHA-256 of its branch source bytes. The host checks revision, projected identity, complete source spelling, source hash, range bounds and edit capacity before staging active standalone headers; duplicate primary evidence coalesces. Added a positive two-file isolated shape trial and checks that inactive duplicates are not edited. No automatic application or exhaustive reopening coverage. Previous batch CI was still running at observation.
+
+## Type Move: inheritance preservation review proposals
+
+IMPLEMENTED (pending CI): distinguishes own source parent_type expression, unverified own value and absence of an observed own value from lexical equality. Reports required preservation, proposed explicit assignment for narrow implicit candidates and verified primary-header anchor/hash. Existing source assignments are review-only rather than replaced by an inferred insertion. Host includes bounded inheritanceReview alongside staged edits; no insertion or write authorization yet. Regression covers cross-parent move, same-lexical explicit assignment and changed effective member lookup. Prior CI remains in progress.

@@ -27,6 +27,7 @@ internal static class TypeMoveTextPlan
         var candidates=new List<Edit>();
         var inventories=new List<Inventory>();
         var review=new List<object>();
+        var inheritanceRows=new List<JsonElement>();
         bool ValidRevision(JsonElement root)=>!root.TryGetProperty("error",out _)&&root.GetProperty("revision").GetInt64()==revision;
         try
         {
@@ -63,6 +64,11 @@ internal static class TypeMoveTextPlan
                         return Reject("stale","inventory_pagination_changed");
                     total=observed;omitted=omittedHere;
                     pages++;items+=count;
+                    if(method=="type_move")
+                        foreach(var row in page.GetProperty("items").EnumerateArray())
+                            if(row.GetProperty("kind").GetString()=="moved_type"&&
+                                row.GetProperty("parentPreservation").GetProperty("required").GetBoolean())
+                                inheritanceRows.Add(row.Clone());
                     scanLimited|=root.GetProperty("scanLimited").GetBoolean();
                     oversized|=page.GetProperty("oversizedItem").GetBoolean();
                     next=page.GetProperty("nextOffset").ValueKind==JsonValueKind.Number?page.GetProperty("nextOffset").GetInt32():null;
@@ -158,6 +164,31 @@ internal static class TypeMoveTextPlan
                 }
             }
             else review.Add(new {inventory="type_move_headers",reason="header_inventory_unavailable"});
+            // Parent preservation is an explicit review proposal, not
+            // a single-line text edit. It is not passed to the shared
+            // text engine or the isolated trial at this stage.
+            var inheritanceReview=new List<object>();
+            foreach(var row in inheritanceRows)
+            {
+                var oldPath=row.GetProperty("path").GetString();
+                var preservation=row.GetProperty("parentPreservation");
+                var headers=headerEvidence.TryGetProperty("items",out var headerItems)?
+                    headerItems.EnumerateArray().Where(h=>h.GetProperty("path").GetString()==oldPath&&
+                        h.GetProperty("status").GetString()=="active_absolute_header").ToArray():Array.Empty<JsonElement>();
+                var primary=headers.Where(h=>h.GetProperty("primaryDeclaration").GetBoolean()).ToArray();
+                var proposal=preservation.GetProperty("proposedAssignment").GetString();
+                inheritanceReview.Add(new {path=oldPath,targetPath=row.GetProperty("targetPath").GetString(),
+                    actualParent=row.GetProperty("actualParent").GetString(),
+                    projectedPreservedParent=row.GetProperty("projectedPreservedParent").GetString(),
+                    newLexicalParent=row.GetProperty("newLexicalParent").GetString(),
+                    status=preservation.GetProperty("status").GetString(),origin=preservation.GetProperty("origin").GetString(),
+                    ownExpressionLocation=preservation.GetProperty("ownExpressionLocation").Clone(),
+                    proposedAssignment=proposal,
+                    observedActiveHeaders=headers.Length,
+                    anchor=proposal is not null&&primary.Length==1?primary[0].GetProperty("location").Clone():(JsonElement?)null,
+                    anchorSha256=proposal is not null&&primary.Length==1?primary[0].GetProperty("sha256").GetString():null,
+                    staged=false,automaticEdit=false});
+            }
             if(candidates.Count==0)return Reject("review_only","no_verified_source_candidates");
             if(candidates.Count>RefactoringText.MaxEdits*2)
                 return Reject("review_only","candidate_capacity_exceeded");
@@ -188,7 +219,7 @@ internal static class TypeMoveTextPlan
             if(workspace.CurrentRevision!=revision)return Reject("stale","workspace_revision_changed");
             return JsonSerializer.Serialize(new {status="partial_text_candidates",revision,sourcePath=path,destinationPath,
                 edits=edits.Select((e,i)=>new {id=i+1,e.file,e.sha256,e.line,e.startColumn,e.endColumnExclusive,e.expectedText,e.newText,e.symbolId}),
-                files,inventories,headerEvidence,headerCandidates,reviewSites=review,duplicateObservations=candidates.Count-edits.Count,
+                files,inventories,headerEvidence,headerCandidates,inheritanceReview,reviewSites=review,duplicateObservations=candidates.Count-edits.Count,
                 allObservedRowsInspected=inventories.All(i=>i.allObservedRowsInspected),
                 allObservedRowsVerified=inventories.All(i=>i.allObservedRowsVerified),
                 mapsInspected=false,preprocessorOriginsVerified=false,allDeclarationReopeningsVerified=false,

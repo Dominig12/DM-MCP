@@ -252,11 +252,31 @@ fn type_move(ctx:&dm::Context,tree:&ObjectTree,ty:TypeRef<'_>,destination:&str,o
             let implicit_candidate=actual==lexical_parent;
             let parent_review=implicit_candidate&&new_lexical_parent!=preserved_parent;
             if parent_review{inherited_parent_changes+=1;}
+            // Equality with the lexical parent alone cannot prove that
+            // parent_type was implicit: an explicit assignment can agree
+            // with the default. Keep the own-value evidence separate.
+            let (parent_origin,parent_location)=match t.vars.get("parent_type"){
+                None=>("no_own_parent_value_observed",None),
+                Some(field) if !field.value.location.is_builtins()&&field.value.location.file!=dm::FileId::UNKNOWN
+                    &&field.value.expression.is_some()=>("own_source_expression",Some(loc(ctx,field.value.location))),
+                Some(_)=>("own_parent_value_unverified",None),
+            };
+            let preserve_required=new_lexical_parent!=preserved_parent;
+            let assignment=if preserve_required&&implicit_candidate&&parent_origin=="no_own_parent_value_observed"{
+                preserved_parent.as_ref().filter(|p|valid_move_path(p)).map(|p|format!("parent_type = {p}"))
+            }else{None};
+            let preservation_status=if !preserve_required{"lexical_parent_matches"}
+                else if parent_origin=="own_source_expression"{"existing_assignment_review"}
+                else if assignment.is_some(){"implicit_parent_assignment_candidate"}
+                else{"manual_parent_review"};
             add(json!({"kind":"moved_type","path":t.path,"targetPath":target,
                 "symbolId":position_index::type_id(&t.path),"location":loc(ctx,t.location),
                 "actualParent":actual,"lexicalParent":lexical_parent,
                 "projectedPreservedParent":preserved_parent,"newLexicalParent":new_lexical_parent,
                 "implicitParentChangeCandidate":parent_review,"destinationExists":collision,
+                "parentPreservation":{"required":preserve_required,"status":preservation_status,
+                    "origin":parent_origin,"ownExpressionLocation":parent_location,"proposedAssignment":assignment,
+                    "automaticEdit":false},
                 "blocking":collision,"ownVariables":t.vars.len(),"ownProcedureNames":t.procs.len()}));
         }else if actual_descendant{
             dependent+=1;

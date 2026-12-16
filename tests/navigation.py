@@ -42,6 +42,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         fixture.write("/datum/type_move_reopen_probe\n    var/reopen_second = 2\n#if 0\n/datum/type_move_reopen_probe\n    var/reopen_inactive = 3\n#endif\n")
     with (root/"probe.dm").open("a",encoding="utf-8") as fixture:
         fixture.write("/datum/type_move_reopen_probe\n    var/reopen_first = 1\n")
+        fixture.write("/datum/type_move_explicit_same\n    parent_type = /datum\n    var/move_explicit_marker = 1\n")
     # Deliberately test both physical newline encodings on each OS, not
     # only Python's platform default. Preserve all other fixture bytes.
     other_path=root/"other.dm"
@@ -428,6 +429,14 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert by_path["/datum/type_move_source"]["targetPath"]=="/datum/type_move_destination_parent/moved",move
         assert by_path["/datum/type_move_source/child"]["targetPath"]=="/datum/type_move_destination_parent/moved/child",move
         assert by_path["/datum/type_move_source"]["projectedPreservedParent"]=="/datum",move
+        preservation=by_path["/datum/type_move_source"]["parentPreservation"]
+        assert preservation["required"] and preservation["status"]=="implicit_parent_assignment_candidate",preservation
+        assert preservation["proposedAssignment"]=="parent_type = /datum" and not preservation["automaticEdit"],preservation
+        explicit_move=call("dm_prepare_type_move",path="/datum/type_move_explicit_same",destinationPath="/datum/type_move_destination_parent/explicit_same",expectedRevision=move["revision"])
+        explicit_row=next(r for r in explicit_move["inventory"]["items"] if r["kind"]=="moved_type")
+        explicit_parent=explicit_row["parentPreservation"]
+        assert explicit_parent["required"] and explicit_parent["origin"]=="own_source_expression",explicit_parent
+        assert explicit_parent["status"]=="existing_assignment_review" and explicit_parent["proposedAssignment"] is None,explicit_parent
         assert by_path["/datum/type_move_external"]["directParentMoves"],move
         assert not by_path["/datum/type_move_external/leaf"]["directParentMoves"],move
         move_page=call("dm_prepare_type_move",path="/datum/type_move_source",destinationPath="/datum/type_move_destination_parent/moved",offset=1,limit=1,expectedRevision=move["revision"])
@@ -536,6 +545,9 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
             assert inventory["unvisitedObserved"]==inventory["totalObserved"]-inventory["pageItems"],inventory
             assert inventory["unvisitedObserved"]>=inventory["omittedByInventoryCap"],inventory
         assert not staged_move["allObservedRowsVerified"],staged_move
+        parent_proposal=next(row for row in staged_move["inheritanceReview"] if row["path"]=="/datum/type_move_source")
+        assert parent_proposal["proposedAssignment"]=="parent_type = /datum" and not parent_proposal["staged"],parent_proposal
+        assert parent_proposal["anchor"] is not None and len(parent_proposal["anchorSha256"])==64,parent_proposal
         staged_dependencies=next(i for i in staged_move["inventories"] if i["kind"]=="type_move_dependencies")
         assert staged_dependencies["verified"]>=3 and staged_dependencies["pagesInspected"]==1,staged_dependencies
         for name in ("external_link","internal_link","consume_move","parent_type"):
@@ -600,6 +612,9 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         # nevertheless report changed lookup targets (including the field
         # declaration owner despite its preserved local value override).
         binding_move=call("dm_prepare_type_move_text_plan",path="/datum/type_move_binding_base/leaf",destinationPath="/datum/type_move_binding_destination/leaf",expectedRevision=move["revision"],semanticCheck=True)
+        binding_parent=next(row for row in binding_move["inheritanceReview"] if row["path"]=="/datum/type_move_binding_base/leaf")
+        assert binding_parent["proposedAssignment"]=="parent_type = /datum/type_move_binding_base",binding_parent
+        assert not binding_parent["staged"] and not binding_parent["automaticEdit"],binding_parent
         binding_report=binding_move["semantic"]
         assert binding_report["status"]=="type_shape_mismatch_observed",binding_report
         assert binding_report["effectiveFieldMismatches"]>=1 and binding_report["effectiveProcedureMismatches"]>=1,binding_report
