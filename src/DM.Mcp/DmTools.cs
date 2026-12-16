@@ -290,6 +290,18 @@ public sealed class DmTools(Workspace workspace)
             JsonSerializer.Serialize(new {line,startColumn,endColumnExclusive}),false,0,1,cancellationToken,expectedRevision:expectedRevision);
     }
 
+    [McpServerTool(Name = "dm_get_source_origins"), Description("Inspect 1..8 same-file physical ASCII ranges in one native request. Each entry is [line,startColumn,endColumnExclusive], one-based byte coordinates, maximum 2048 bytes per range. Preserves input order; invalid ranges or response budget overflow reject the batch. Observed overlaps are not complete macro expansion provenance.")]
+    public Task<string> SourceOrigins(string file,int[][] ranges,long? expectedRevision=null,CancellationToken cancellationToken=default)
+    {
+        if(workspace.Options.NavigationBackend!="native")throw new ArgumentException("Source origin inspection requires native navigation.");
+        if(ranges is null||ranges.Length is <1 or >8||ranges.Any(r=>r is null||r.Length!=3||r[0]<1||r[1]<1||
+            r[2]<=r[1]||r[2]>ushort.MaxValue||r[2]-r[1]>2048))
+            throw new ArgumentException("Expected 1..8 bounded [line,startColumn,endColumnExclusive] ranges.");
+        return workspace.Graph("native_source_origin",workspace.FileInRoot(file,".dm"),
+            JsonSerializer.Serialize(new {ranges=ranges.Select(r=>new {line=r[0],startColumn=r[1],endColumnExclusive=r[2]})}),
+            false,0,1,cancellationToken,expectedRevision:expectedRevision);
+    }
+
     [McpServerTool(Name = "dm_get_definition"), Description("Find static definition candidates at a source position. Native mode uses one-based DM lexer coordinates; LSP mode uses one-based UTF-16 coordinates. Dynamic and unsupported constructs may be unresolved.")]
     public Task<string> Definition(string file, int line, int column, CancellationToken cancellationToken = default)
     {
