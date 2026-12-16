@@ -143,3 +143,7 @@ IMPLEMENTED (pending CI): extracted workspace-scoped transaction lock, guarded w
 ## CI repair: shared refactoring staging and transaction
 
 Source-range commit b974bda passed Windows/Linux build and integration tests (49742495139) and BlueMoon compatibility (49742495242). Shared transaction CI 49743184748 failed at C# compilation with CS0136 (shadowed fingerprint local) and CS0266 (object assigned to JsonElement dictionary). Renamed the verified apply fingerprint variable and explicitly serialized signature text-plan output into JsonElement. Recheck required; signature application remains disabled pending the signature-specific semantic validator.
+
+## Isolated signature semantic validation (first subset)
+
+IMPLEMENTED (pending CI): shared SemanticSourceSnapshot capture/fingerprint primitives, signature semanticCheck for verified bare-parameter global permutations and literal exact callers, isolated before/after native queries, projected parameter reference set and call inventory comparison, source/worker recheck. Body name evidence now includes implicit argument-list candidates for permutation requests. Positive and unsupported regression fixtures. No write permission or receipt yet; observed correspondence is not complete semantic equivalence.

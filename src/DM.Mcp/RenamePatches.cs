@@ -193,7 +193,7 @@ internal sealed class RenamePatches(Workspace workspace)
                     return Report("precondition_failed","semantic_validation_required");
                 var application=await workspace.RefactoringTransaction.ApplyLocked(plan.revision,expected,writes,pendingUndo,
                     async cancellation=>{
-                        var matches=await RenameSemanticProbe.MatchesFingerprint(workspace,verifiedFingerprint,cancellation);
+                        var matches=await SemanticSourceSnapshot.MatchesFingerprint(workspace,verifiedFingerprint,cancellation);
                         if(!matches)semanticReceipt=null;
                         return matches;
                     },ct);

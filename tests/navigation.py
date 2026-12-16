@@ -429,6 +429,15 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         expected_signature=original_signature_bytes.replace(b"signature_text_target(a,b)",b"signature_text_target(b, a)").replace(b"signature_text_target(10,20)",b"signature_text_target(20, 10)")
         assert text_plan["files"][0]["afterSha256"]==hashlib.sha256(expected_signature).hexdigest(),text_plan
         assert (root/"other.dm").read_bytes()==original_signature_bytes
+        semantic_signature=call("dm_prepare_signature_change",path="/",name="signature_text_target",newOrder=[1,0],semanticCheck=True,limit=100)
+        signature_report=semantic_signature["semantic"]
+        assert signature_report["status"]=="observed_signature_consistent",signature_report
+        assert signature_report["inputsCovered"] and signature_report["callInventoryMatches"],signature_report
+        assert len(signature_report["parameterChecks"])==2 and all(r["matches"] and r["beforeReferences"]==1 for r in signature_report["parameterChecks"]),signature_report
+        assert not signature_report["complete"] and not signature_report["workspaceWritesPerformed"],signature_report
+        assert (root/"other.dm").read_bytes()==original_signature_bytes
+        unsafe_signature=call("dm_prepare_signature_change",path="/",name="signature_effect_target",newOrder=[1,0],semanticCheck=True,limit=100)
+        assert unsafe_signature["semantic"]["status"]=="unsupported",unsafe_signature
         risky_plan=ranged["textPlan"]
         assert risky_plan["status"]=="partial_text_candidates" and len(risky_plan["reviewSites"])>=2,risky_plan
         assert not risky_plan["safeToApply"],risky_plan

@@ -419,3 +419,7 @@ Pass `includeSourceRanges=true` to `dm_prepare_signature_change` to request phys
 #### Shared transaction ownership
 
 `RefactoringTransaction` owns the workspace-wide cooperating refactor lock, guarded staged file replacement, recovery journal and in-session rollback state. Rename retains its specific plan and semantic receipt but delegates writes to the common engine with a mandatory semantic verifier callback under the workspace gate. Recovery metadata and staged bytes are cross-checked before forward writes; source replacement invalidates pending plans. Rollback uses the same engine and remains independent of forward semantic validation. No arbitrary write API is exposed, and signature candidates are still read-only.
+
+#### Isolated signature semantic probe
+
+`semanticCheck=true` on signature preview requests source ranges, text candidates and two native parses of a bounded temporary source copy. The initial validator supports bare named parameters of global fixed-arity procedures without defaults and exact full-arity literal positional callers only. It compares original/projected parameter reference locations and access modes, call inventory and observed parser input coverage; staged output hashes are checked before the modified parse. Implicit argument-list name evidence, incomplete scans and unsupported shapes refuse validation. Shared source manifest and worker fingerprint logic is reused by rename. The report is read-only and does not grant application authorization or establish runtime equivalence.

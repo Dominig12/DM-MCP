@@ -1144,7 +1144,7 @@ impl ReverseIndex {
         // Body access evidence is syntax-only: shadowed locals and macro
         // positions are not proven to refer to the removed declaration.
         let mut removal_rows=Vec::new();let mut removal_total=0usize;let mut removal_truncated=false;
-        if !removed.is_empty()||!added.is_empty(){
+        if changed{
             let mut v=Visitor{tree,proc:p,sites:Vec::new(),resource_literals:None,flow:None,boundaries:None,
                 accesses:Some(AccessCollector{file:Some(p.get().location.file),..Default::default()}),scopes:vec![BTreeMap::new()]};
             for param in params.iter(){v.bind(&param.name,Some(&param.var_type));}
@@ -1252,7 +1252,7 @@ impl ReverseIndex {
         let virtual_calls=self.virtual_callers(ctx,tree,&key,0,1);
         let start=offset.min(total);let end=start+rows.len();
         Ok(json!({"status":"review_required","procedure":key.value(),"declarationLocation":loc(ctx,p.get().location),"parameters":signature,
-            "newOrder":slots,"orderChanged":changed,"arityChanged":arity_changed,"varargs":p.is_varargs(),
+            "newOrder":slots,"orderChanged":changed,"arityChanged":arity_changed,"varargs":p.is_varargs(),"hasBody":p.get().code.is_some(),
             "addedParameters":added,"removedParameterIndices":removed,"bodyNameEvidence":body_evidence,
             "hasDefaultsOrConstraints":params.iter().any(|v|v.default.is_some()||v.in_list.is_some()),
             "uniqueParameterNames":unique_names,"signatureFamily":family,"parameterDependencies":dependency_evidence,
