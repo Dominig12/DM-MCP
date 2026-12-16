@@ -55,7 +55,7 @@ with tempfile.TemporaryDirectory() as temp:
         bundle=h.call("dm_reference_cache_capture",files=["nested.dm"])["bundle"]
         assert bundle["fingerprint"]==fingerprint["fingerprint"] and not bundle["semanticReuseAllowed"],bundle
         assert bundle["shards"][0]["file"]=="nested.dm" and bundle["shards"][0]["uses"]>=1,bundle
-        assert bundle["schema"]==3 and bundle["hasDependencyManifest"],bundle
+        assert bundle["schema"]==4 and bundle["hasDependencyManifest"] and len(bundle["macroCandidateFingerprint"])==64,bundle
         assert len(bundle["semanticDependencyFingerprint"])==64,bundle
         plan=h.call("dm_reference_cache_plan",expectedBundleId=bundle["id"])
         assert plan["status"]=="planned" and plan["changedFiles"]["total"]==0 and not plan["semanticReuseAllowed"],plan
@@ -305,7 +305,7 @@ with tempfile.TemporaryDirectory() as temp:
         changed_id=rewrap(changed_payload)
         assert h.call("dm_reference_cache_info")["bundle"]["id"]==changed_id
         h.deny("dm_reference_cache_plan",expectedBundleId=changed_id)
-        legacy_id=rewrap(payload.replace(b'"schema":3',b'"schema":2',1))
+        legacy_id=rewrap(payload.replace(b'"schema":4',b'"schema":3',1))
         h.deny("dm_reference_cache_plan",expectedBundleId=legacy_id)
         h.deny("dm_reference_cache_validate",expectedBundleId=legacy_id,restore=True)
     # Separate project: changed macro provider has no direct physical use
@@ -318,6 +318,7 @@ with tempfile.TemporaryDirectory() as temp:
     env["DM_MCP_ROOT"]=str(root)
     with Host() as h:
         saved_impact=h.call("dm_snapshot_capture")["snapshot"]
+        macro_bundle=h.call("dm_reference_cache_capture",files=["consumer.dm"])["bundle"]
         assert saved_impact["schema"]==2,saved_impact
         projection=saved_impact["replacementCandidates"]
         assert projection["definitions"]>=3 and projection["uses"]>=1 and projection["edges"]>=2,projection
@@ -344,6 +345,13 @@ with tempfile.TemporaryDirectory() as temp:
         assert h.call("dm_index_status")["graphStarts"]==started,impact
     with Host() as h:
         assert h.call("dm_index_status")["graphStarts"]==0
+        plan=h.call("dm_reference_cache_plan",expectedBundleId=macro_bundle["id"])
+        shard=plan["shards"][0]
+        assert "historical_macro_candidate_changed" in shard["reasons"] and not shard["semanticReuseAllowed"],plan
+        assert shard["status"] in ("revalidation_required","rebuild_required"),shard
+        assert shard["macroCandidateWitness"]["witness"]==["IMPACT_LEAF","IMPACT_MIDDLE","IMPACT_ROOT"],shard
+        assert plan["macroCandidateImpact"]["affectedFiles"]>=1 and not plan["macroCandidateImpact"]["semanticReuseAllowed"],plan
+        assert h.call("dm_index_status")["graphStarts"]==0,plan
         diff=h.call("dm_snapshot_compare",expectedSnapshot=saved_impact["id"])
         candidate=diff["replacementCandidateImpact"]
         assert candidate["rootMacroNames"]==1 and candidate["candidateDependentNames"]==2,candidate
