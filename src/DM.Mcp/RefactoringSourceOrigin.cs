@@ -55,7 +55,8 @@ internal static class RefactoringSourceOrigin
                         origin.GetProperty("sourceText").GetString()!=range.expectedText)
                         return Result("source_origin_range_unavailable_or_changed",range);
                     var status=origin.GetProperty("status").GetString()??"incomplete";
-                    var count=origin.GetProperty("macroOverlaps").GetArrayLength();
+                    var count=origin.GetProperty("macroOverlaps").GetArrayLength()+
+                        origin.GetProperty("macroArgumentOverlaps").GetArrayLength();
                     rows[index]=new(range.file,range.line,range.startColumn,range.endColumnExclusive,status);
                     if(status!="no_macro_overlap_observed")incomplete++;
                     overlaps+=count;
