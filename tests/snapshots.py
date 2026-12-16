@@ -94,11 +94,32 @@ with tempfile.TemporaryDirectory() as temp:
             assert changed!=raw and len(changed)==len(raw)
             source.write_bytes(changed)
             os.utime(source,ns=(stat.st_atime_ns,stat.st_mtime_ns))
+            # Wait for the write and timestamp-change notifications before
+            # asking for a deterministic stale-fingerprint result.
+            time.sleep(.3)
             stale=h.call("dm_get_semantic_fingerprint",expectedFingerprint=fresh["fingerprint"])
             assert "error" in stale and not stale["observationReused"] and stale["fingerprint"]!=fresh["fingerprint"],stale
         finally:
             source.write_bytes(raw)
             os.utime(source,ns=(stat.st_atime_ns,stat.st_mtime_ns))
+    # Explicitly keep a verified fresh Object Tree, not cached semantic
+    # rows. The next graph query must use the same worker.
+    with Host() as h:
+        retained=h.call("dm_get_semantic_fingerprint",retainWorker=True)
+        assert retained["observationWorkerAdopted"] and not retained["observationReused"],retained
+        assert not retained["semanticReuseAllowed"],retained
+        status=h.call("dm_index_status")
+        assert status["graphStarts"]==1 and not status["graphDirty"],status
+        h.call("dm_get_macro_dependencies",name="PROBE_VALUE")
+        assert h.call("dm_index_status")["graphStarts"]==1
+        page=h.call("dm_get_semantic_fingerprint",expectedFingerprint=retained["fingerprint"],offset=1,limit=1)
+        assert page["observationReused"] and not page["observationWorkerAdopted"],page
+        assert h.call("dm_index_status")["graphStarts"]==1
+        # A stale pin must never adopt the candidate worker.
+        rejected=h.call("dm_get_semantic_fingerprint",expectedFingerprint="0"*64,retainWorker=True)
+        assert "error" in rejected and not rejected["observationReused"],rejected
+        status=h.call("dm_index_status")
+        assert status["graphStarts"]==1 and status["graphDirty"],status
     # New host: verify persisted rows and retain the SAME fresh worker.
     with Host() as h:
         assert h.call("dm_index_status")["graphStarts"]==0
