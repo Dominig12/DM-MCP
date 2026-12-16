@@ -64,7 +64,7 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> IndexChangeImpact(long? expectedBaseRevision=null,long? expectedThrough=null,int offset=0,int limit=30,CancellationToken cancellationToken=default)
         =>workspace.ChangeImpact(expectedBaseRevision,expectedThrough,offset,limit,cancellationToken);
 
-    [McpServerTool(Name = "dm_get_semantic_fingerprint"), Description("Observe a fresh semantic environment between two bounded workspace SHA-256 scans; returns analyzer, source and observed dependency fingerprints, input coverage and paginated observed files. External/untracked inputs are explicit. Does not persist or authorize semantic reuse; each page reparses. Pass expectedFingerprint for pages.")]
+    [McpServerTool(Name = "dm_get_semantic_fingerprint"), Description("Observe a fresh semantic environment between two bounded workspace SHA-256 scans; returns analyzer, source and observed dependency fingerprints, input coverage and paginated observed files. External/untracked inputs are explicit. Does not persist or authorize semantic reuse. Pass expectedFingerprint for pages; a matching closed-input observation may be reused for 30 seconds after two fresh source hash scans. Unpinned requests always reparse.")]
     public Task<string> SemanticFingerprint(string? expectedFingerprint=null,int offset=0,int limit=30,CancellationToken cancellationToken=default)
         =>workspace.Snapshots.SemanticFingerprint(expectedFingerprint,offset,limit,cancellationToken);
 
