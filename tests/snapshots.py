@@ -109,12 +109,13 @@ with tempfile.TemporaryDirectory() as temp:
         assert retained["observationWorkerAdopted"] and not retained["observationReused"],retained
         assert not retained["semanticReuseAllowed"],retained
         status=h.call("dm_index_status")
-        assert status["graphStarts"]==1 and not status["graphDirty"],status
+        assert status["graphStarts"]==1 and status["snapshotParseStarts"]==1 and not status["graphDirty"],status
         h.call("dm_get_macro_dependencies",name="PROBE_VALUE")
         assert h.call("dm_index_status")["graphStarts"]==1
         page=h.call("dm_get_semantic_fingerprint",expectedFingerprint=retained["fingerprint"],offset=1,limit=1)
         assert page["observationReused"] and not page["observationWorkerAdopted"],page
-        assert h.call("dm_index_status")["graphStarts"]==1
+        status=h.call("dm_index_status")
+        assert status["graphStarts"]==1 and status["snapshotParseStarts"]==1,status
         # A stale pin must never adopt the candidate worker.
         rejected=h.call("dm_get_semantic_fingerprint",expectedFingerprint="0"*64,retainWorker=True)
         assert "error" in rejected and not rejected["observationReused"],rejected
