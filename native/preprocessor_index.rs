@@ -189,7 +189,12 @@ impl PreprocessorIndex {
                 let defs=self.macros.get(name).map(Vec::as_slice).unwrap_or(&[]);
                 json!({"name":name,"definitions":bounded_page(defs,defs.len(),offset,limit,|d|json!({
                     "location":loc(ctx,d.location),"historyEnd":if d.end.file==dm::FileId::UNKNOWN{None}else{Some(loc(ctx,d.end))},
-                    "parameters":d.parameters,"variadic":d.variadic,"text":d.text,"textTruncated":d.truncated
+                    "parameters":d.parameters,"variadic":d.variadic,"text":d.text,"textTruncated":d.truncated,
+                    "replacementTokenCount":d.replacement_tokens,"parameterUsageScanLimited":d.parameter_usage.is_none(),
+                    "parameterUsage":d.parameter_usage.as_ref().map(|usage|usage.iter().enumerate().map(|(index,u)|json!({
+                        "parameterIndex":index,"parameterName":d.parameters[index],"identifierOccurrences":u.identifier_occurrences,
+                        "stringifyAdjacent":u.stringify_adjacent,"tokenPasteAdjacent":u.paste_adjacent
+                    })).collect::<Vec<_>>())
                 })),"useCount":self.uses.get(name).map_or(0,Vec::len),
                 "historyNote":"Definitions are historical intervals, not a claim that every definition is active at a given source position."})
             }
