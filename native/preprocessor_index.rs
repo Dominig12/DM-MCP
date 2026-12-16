@@ -225,6 +225,78 @@ impl PreprocessorIndex {
                 "historicalTokenOccurrences":evidence.token_occurrences,"targetDefinitionResolved":false}))
         }).collect()
     }
+    // Historical edit-impact evidence is deliberately separate from the
+    // resolved definition/use edges. Missing edges must never permit reuse.
+    fn replacement_edit_impact(&self,ctx:&dm::Context,roots:&BTreeSet<String>,offset:usize,limit:usize)->Value{
+        let mut file_keys=BTreeMap::new();
+        let mut seeds=BTreeSet::<String>::new();
+        let mut inspected_definitions=0usize;
+        let mut definition_scan_limited=false;
+        'definitions: for (name,defs) in &self.macros{
+            for d in defs{
+                if inspected_definitions>=100_000{definition_scan_limited=true;break 'definitions;}
+                inspected_definitions+=1;
+                if d.location.file==dm::FileId::UNKNOWN||d.location.is_builtins(){continue;}
+                let file=file_keys.entry(d.location.file).or_insert_with(||path_key(&ctx.file_path(d.location.file)));
+                if roots.contains(file.as_str()){
+                    if seeds.len()>=2_000&&!seeds.contains(name){definition_scan_limited=true;break 'definitions;}
+                    seeds.insert(name.clone());
+                }
+            }
+        }
+        let mut seen=seeds.clone();
+        let mut queue=VecDeque::from_iter(seeds.iter().map(|name|vec![name.clone()]));
+        let mut reached=BTreeMap::<String,Vec<String>>::new();
+        let mut examined_edges=0usize;
+        let mut walk_limited=false;
+        let mut depth_boundary=false;
+        'walk: while let Some(witness)=queue.pop_front(){
+            let Some(name)=witness.last() else{continue;};
+            let Some(next)=self.replacement_reverse.get(name) else{continue;};
+            for target in next{
+                if examined_edges>=20_000{walk_limited=true;break 'walk;}
+                examined_edges+=1;
+                if seen.contains(target){continue;}
+                if witness.len()>16{depth_boundary=true;continue;}
+                if seen.len()>=2_000{walk_limited=true;break 'walk;}
+                seen.insert(target.clone());
+                let mut path=witness.clone();path.push(target.clone());
+                reached.insert(target.clone(),path.clone());
+                queue.push_back(path);
+            }
+        }
+        // Keep a deterministic shortest name-level witness per file and
+        // count only observed annotations of non-seed dependent names.
+        let mut files=BTreeMap::<String,(usize,Vec<String>)>::new();
+        let mut examined_uses=0usize;
+        let mut unknown_uses=0usize;
+        let mut use_scan_limited=false;
+        'uses: for (name,witness) in &reached{
+            if let Some(uses)=self.uses.get(name){
+                for u in uses{
+                    if examined_uses>=100_000{use_scan_limited=true;break 'uses;}
+                    examined_uses+=1;
+                    if u.location.file==dm::FileId::UNKNOWN||u.location.is_builtins(){unknown_uses+=1;continue;}
+                    let file=file_keys.entry(u.location.file).or_insert_with(||path_key(&ctx.file_path(u.location.file)));
+                    if !files.contains_key(file.as_str())&&files.len()>=2_000{use_scan_limited=true;break 'uses;}
+                    let row=files.entry(file.clone()).or_insert_with(||(0,witness.clone()));
+                    row.0+=1;
+                    if (witness.len(),witness)<(row.1.len(),&row.1){row.1=witness.clone();}
+                }
+            }
+        }
+        json!({"rootMacroNames":seeds.len(),"candidateDependentNames":reached.len(),
+            "inspectedDefinitions":inspected_definitions,"examinedEdges":examined_edges,
+            "examinedUseAnnotations":examined_uses,"unknownUseLocations":unknown_uses,
+            "graphScanLimited":self.replacement_scan_limited,"definitionScanLimited":definition_scan_limited,
+            "walkLimited":walk_limited,"depthBoundary":depth_boundary,"useScanLimited":use_scan_limited,
+            "complete":false,"expansionVerified":false,"semanticReuseAllowed":false,
+            "files":bounded_page(files.iter(),files.len(),offset,limit,|(file,(count,witness))|json!({
+                "file":file,"candidateUseAnnotations":count,"witness":witness,
+                "witnessEdges":self.macro_witnesses(ctx,witness,"incoming"),"changedFile":roots.contains(file)})),
+            "coverage":"Pre-edit candidate reverse graph seeded by historical definitions in changed files. Non-seed dependent name uses only; historical union can overapproximate, and new definitions, generated tokens and nested expansions are not resolved."})
+    }
+
     fn macro_use_impact(&self,ctx:&dm::Context,name:&str,rows:&[(String,Vec<String>)],offset:usize,limit:usize)->Value{
         // Observed use locations, not proof of transitive expansion. Include
         // all historical definitions of each candidate name, not just latest.
@@ -431,6 +503,7 @@ impl PreprocessorIndex {
                 let affected:BTreeSet<_>=dependents.keys().chain(macro_files.keys()).cloned().collect();
                 json!({"includeDependents":dependents.len(),"macroUseFiles":macro_files.len(),
                     "macroNames":macro_names.len(),"macroUseSites":use_sites,"examinedEdges":edges,"scanTruncated":capped,
+                    "replacementCandidateImpact":self.replacement_edit_impact(ctx,&roots,offset,limit),
                     "affected":bounded_page(affected.iter(),affected.len(),offset,limit,|file|json!({
                         "file":file,"includeDistance":dependents.get(file),"macroUseSites":macro_files.get(file).copied().unwrap_or(0),
                         "changedFile":roots.contains(file)
