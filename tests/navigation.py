@@ -1311,6 +1311,10 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         # A map not in the edited set is still part of the observed snapshot.
         # External modification must invalidate the reviewed receipt.
         typed_plan=typed_move["plan"]
+        origin_evidence=typed_move["sourceOriginEvidence"]
+        assert origin_evidence["checkedRanges"]==len(typed_plan["dmEdits"]) and origin_evidence["observedOverlaps"]==0,origin_evidence
+        assert not origin_evidence["complete"] and not origin_evidence["preprocessorOriginVerified"],origin_evidence
+        assert [(row["file"],row["line"],row["startColumn"],row["endColumnExclusive"]) for row in origin_evidence["items"]]==[(row["file"],row["line"],row["startColumn"],row["endColumnExclusive"]) for row in typed_plan["dmEdits"]],origin_evidence
         typed_hashes={f["file"]:f["afterSha256"] for f in typed_plan["files"]}
         typed_originals={f:(root/f).read_bytes() for f in typed_hashes}
         unrelated_map=root/"type_move_transaction.dmm"
@@ -1329,6 +1333,10 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         prepared_move=call("dm_prepare_type_move_patch",path="/datum/type_move_transaction",destinationPath="/datum/type_move_transaction_new")
         assert prepared_move["status"]=="review_required" and not prepared_move["writesPerformed"],prepared_move
         move_plan=prepared_move["plan"]
+        origin_evidence=prepared_move["sourceOriginEvidence"]
+        assert origin_evidence["checkedRanges"]==len(move_plan["dmEdits"]) and origin_evidence["observedOverlaps"]==0,origin_evidence
+        assert not origin_evidence["complete"] and not origin_evidence["preprocessorOriginVerified"],origin_evidence
+        assert [(row["file"],row["line"],row["startColumn"],row["endColumnExclusive"]) for row in origin_evidence["items"]]==[(row["file"],row["line"],row["startColumn"],row["endColumnExclusive"]) for row in move_plan["dmEdits"]],origin_evidence
         move_hashes={f["file"]:f["afterSha256"] for f in move_plan["files"]}
         move_originals={f:(root/f).read_bytes() for f in move_hashes}
         assert len(move_hashes)==2 and len(move_plan["mapEdits"])==1,move_plan
@@ -1374,6 +1382,10 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         parent_move=call("dm_prepare_type_move_patch",path="/datum/type_move_binding_base/leaf",destinationPath="/datum/type_move_binding_destination/leaf")
         assert parent_move["status"]=="review_required" and not parent_move["writesPerformed"],parent_move
         parent_plan=parent_move["plan"]
+        origin_evidence=parent_move["sourceOriginEvidence"]
+        assert origin_evidence["checkedRanges"]==len(parent_plan["dmEdits"]) and origin_evidence["observedOverlaps"]==0,origin_evidence
+        assert not origin_evidence["complete"] and not origin_evidence["preprocessorOriginVerified"],origin_evidence
+        assert [(row["file"],row["line"],row["startColumn"],row["endColumnExclusive"]) for row in origin_evidence["items"]]==[(row["file"],row["line"],row["startColumn"],row["endColumnExclusive"]) for row in parent_plan["dmEdits"]],origin_evidence
         assert parent_plan["variant"]=="parent_preserved" and len(parent_plan["parentInsertions"])==1,parent_plan
         assert parent_move["semantic"]["inheritanceTrial"]["projectMaps"]["status"]=="observed_joint_shape_consistent",parent_move
         parent_hashes={f["file"]:f["afterSha256"] for f in parent_plan["files"]}
@@ -1399,6 +1411,10 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         relative_move=call("dm_prepare_type_move_patch",path="/datum/type_move_relative/child",destinationPath="/datum/type_move_relative/renamed_child")
         assert relative_move["status"]=="review_required" and not relative_move["writesPerformed"],relative_move
         relative_plan=relative_move["plan"]
+        origin_evidence=relative_move["sourceOriginEvidence"]
+        assert origin_evidence["checkedRanges"]==len(relative_plan["dmEdits"]) and origin_evidence["observedOverlaps"]==0,origin_evidence
+        assert not origin_evidence["complete"] and not origin_evidence["preprocessorOriginVerified"],origin_evidence
+        assert [(row["file"],row["line"],row["startColumn"],row["endColumnExclusive"]) for row in origin_evidence["items"]]==[(row["file"],row["line"],row["startColumn"],row["endColumnExclusive"]) for row in relative_plan["dmEdits"]],origin_evidence
         assert relative_plan["variant"]=="path_only" and len(relative_plan["dmEdits"])==1 and len(relative_plan["mapEdits"])==2,relative_plan
         relative_hashes={f["file"]:f["afterSha256"] for f in relative_plan["files"]}
         relative_before={f:(root/f).read_bytes() for f in relative_hashes}
