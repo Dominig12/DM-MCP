@@ -279,3 +279,7 @@ IMPLEMENTED (pending CI): separates call/field ordinal mismatches, retaining bou
 ## Type Move: direct constant initializer ranges
 
 IMPLEMENTED (pending CI): folded value inventory supplies direct prefab shape and same-line declaration identity; host checks exact simple literal RHS plus native field declaration and type roles before staging. Adds constant inventory source-range probing to the existing bounded dry run. Regression checks direct path migration and string exclusion. No apply permission; lists/computed/implicit values remain review-only.
+
+## Type Move: nested literal path list ranges
+
+IMPLEMENTED (pending CI): bounded folded literal path tree preserves positional list nesting and duplicate leaves. Exact RHS grammar comparison and per-occurrence native type resolution allow additional disjoint ranges for one inventory row; host verifies edit identity and bounds before staging. Tests exercise nested duplicate path leaves, retain deduplicated inventory rows, and exclude strings. No associative/computed or macro edit claims.

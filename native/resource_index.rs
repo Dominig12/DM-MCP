@@ -103,6 +103,27 @@ impl ResourceIndex{
 // Folded constants can reveal dependencies that are not in the procedure
 // AST. They are semantic values, not proof of the original source spelling.
 use super::type_constant_paths::collect_type_constants;
+// Narrow shape for a pure literal list tree, retaining order and
+// multiplicity. Reject association, overrides and non-path leaves.
+fn literal_path_shape(value:&Constant,depth:usize,budget:&mut usize)->Option<Value>{
+    if depth>8||*budget==0{return None;}
+    *budget-=1;
+    match value{
+        Constant::Prefab(p) if p.vars.is_empty()=>{
+            let path=p.path.to_string();
+            super::valid_move_path(&path).then(||json!(path))
+        },
+        Constant::List(args)=>{
+            let mut rows=Vec::new();
+            for (key,value) in args.iter(){
+                if value.is_some(){return None;}
+                rows.push(literal_path_shape(key,depth+1,budget)?);
+            }
+            Some(json!(rows))
+        },
+        _=>None,
+    }
+}
 pub(super) fn type_move_constants(ctx:&dm::Context,tree:&ObjectTree,source:&str,destination:&str,offset:usize,limit:usize)->Value{
     const MAX_WORK:usize=1_000_000;
     let mut work=0usize;let mut rows=Vec::new();let mut bytes=0usize;
@@ -131,6 +152,7 @@ pub(super) fn type_move_constants(ctx:&dm::Context,tree:&ObjectTree,source:&str,
             work+=initial-budget;
             if truncated{truncated_fields+=1;limited=true;}
             if !paths.is_empty(){affected+=1;}
+            let literal_shape=if paths.is_empty(){None}else{literal_path_shape(value,0,&mut 32usize)};
             for (kind,path) in paths{
                 total+=1;*counts.entry(kind).or_default()+=1;
                 let external=!super::within_move_path(owner,source);
@@ -143,7 +165,7 @@ pub(super) fn type_move_constants(ctx:&dm::Context,tree:&ObjectTree,source:&str,
                     .and_then(|_|super::position_index::field_id(ctx,ty,name.as_str(),at));
                 let row=json!({"kind":kind,"owner":owner,"name":name.to_string(),"location":loc(ctx,at),
                     "referencedPath":path,"projectedPath":projected,"targetResolved":resolved,"externalOwner":external,
-                    "directFoldedPrefab":direct_literal,"declarationSymbolId":declaration_id,
+                    "directFoldedPrefab":direct_literal,"literalPathShape":literal_shape,"declarationSymbolId":declaration_id,
                     "requiresReview":true,"sourceSpellingVerified":false});
                 let size=row.to_string().len();
                 if rows.len()<8192&&bytes+size<=2*1024*1024{bytes+=size;rows.push(row);}

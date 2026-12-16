@@ -100,7 +100,21 @@ internal static class TypeMoveTextPlan
                                     reason=range.GetProperty("reason").GetString()});
                                 continue;
                             }
-                            candidates.Add(range.Deserialize<Edit>()!);
+                            var first=range.Deserialize<Edit>()!;
+                            candidates.Add(first);
+                            if(range.TryGetProperty("additionalRanges",out var extras))
+                            {
+                                if(extras.GetArrayLength()>15)return Reject("review_only","extra_source_range_capacity");
+                                foreach(var extra in extras.EnumerateArray())
+                                {
+                                    var edit=extra.Deserialize<Edit>()!;
+                                    if(method!="type_move_constants"||!Paths.Equals(first.file,edit.file)||first.line!=edit.line||
+                                        first.sha256!=edit.sha256||first.symbolId!=edit.symbolId||first.expectedText!=edit.expectedText||
+                                        first.newText!=edit.newText||edit.startColumn<first.endColumnExclusive)
+                                        return Reject("review_only","invalid_additional_constant_range");
+                                    candidates.Add(edit);
+                                }
+                            }
                             verifiedRows++;
                         }
                         if(verifiedRows!=pageVerified)
@@ -224,7 +238,7 @@ internal static class TypeMoveTextPlan
                 allObservedRowsVerified=inventories.All(i=>i.allObservedRowsVerified),
                 mapsInspected=false,preprocessorOriginsVerified=false,allDeclarationReopeningsVerified=false,
                 complete=false,writesPerformed=false,safeToApply=false,
-                coverage="Up to four pages of sixteen rows per declaration, procedure expression, typed declaration and folded initializer inventory. Stages verified physical DM ranges, including simple typed fields, bare parameters, standalone typed locals, explicit return type suffixes and literal parent_type references. Reports unvisited pages and oversized or omitted evidence. Adds exact standalone active absolute headers, including observed reopenings, after SHA-256 and projection checks, and direct literal field initializer type paths. No implicit parent-preserving insertion, map edits, macro origin proof, complete declaration coverage or semantic validation. No plan ID or apply endpoint."});
+                coverage="Up to four pages of sixteen rows per declaration, procedure expression, typed declaration and folded initializer inventory. Stages verified physical DM ranges, including simple typed fields, bare parameters, standalone typed locals, explicit return type suffixes and literal parent_type references. Reports unvisited pages and oversized or omitted evidence. Adds exact standalone active absolute headers, including observed reopenings, after SHA-256 and projection checks, and literal field initializer type paths in simple positional nested lists, retaining repeated physical occurrences. No implicit parent-preserving insertion, map edits, macro origin proof, complete declaration coverage or semantic validation. No plan ID or apply endpoint."});
         }
         catch(OperationCanceledException) when(token.IsCancellationRequested){throw;}
         catch(OperationCanceledException){return Reject("review_only","text_plan_timeout");}
