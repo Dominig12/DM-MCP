@@ -1,0 +1,62 @@
+using System.Buffers;
+using System.Text.Json;
+
+// Newline-delimited UTF-8 JSON, shared by tree and resource workers.
+// A frame must end with LF; CRLF is accepted by the JSON parser.
+internal sealed class NativeJsonFrames(Stream input,Stream output,int maxFrameBytes=32*1024*1024)
+{
+    private readonly byte[] readBuffer=new byte[16*1024];
+    private int start,end;
+    private long requestBytes,responseBytes,queryCount;
+    internal object Traffic()=>new {queryCount,requestBytes,responseBytes,maxFrameBytes};
+
+    internal async Task<JsonElement> Read(CancellationToken token)
+    {
+        ArrayBufferWriter<byte>? frame=null;
+        while(true)
+        {
+            token.ThrowIfCancellationRequested();
+            if(start==end)
+            {
+                start=0;
+                end=await input.ReadAsync(readBuffer.AsMemory(),token);
+                if(end==0)throw new EndOfStreamException("Native worker exited before a complete JSON frame.");
+            }
+            int newline=Array.IndexOf(readBuffer,(byte)'\n',start,end-start);
+            int length=(newline<0?end:newline)-start;
+            if(length>maxFrameBytes-(frame?.WrittenCount??0))
+                throw new InvalidDataException("Native worker JSON response exceeds frame limit.");
+            if(newline>=0&&frame is null)
+            {
+                // Most responses fit in a single buffer: no accumulation.
+                using var doc=JsonDocument.Parse(readBuffer.AsMemory(start,length));
+                var value=doc.RootElement.Clone();
+                responseBytes+=length;
+                start=newline+1;
+                return value;
+            }
+            frame??=new ArrayBufferWriter<byte>();
+            frame.Write(readBuffer.AsSpan(start,length));
+            start=newline<0?end:newline+1;
+            if(newline>=0)
+            {
+                using var doc=JsonDocument.Parse(frame.WrittenMemory);
+                var value=doc.RootElement.Clone();
+                responseBytes+=frame.WrittenCount;
+                return value;
+            }
+        }
+    }
+
+    internal async Task Write(object args,CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var request=JsonSerializer.SerializeToUtf8Bytes(args);
+        if(request.Length>maxFrameBytes)throw new InvalidDataException("Native worker JSON request exceeds frame limit.");
+        await output.WriteAsync(request.AsMemory(),token);
+        await output.WriteAsync("\n"u8.ToArray().AsMemory(),token);
+        await output.FlushAsync(token);
+        queryCount++;
+        requestBytes+=request.Length;
+    }
+}
