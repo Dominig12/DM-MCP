@@ -33,7 +33,7 @@ internal static class TypeMoveTextPlan
         {
             foreach(var method in new[]{"type_move","type_move_expressions","type_move_dependencies","type_move_constants"})
             {
-                bool probe=method!="type_move_constants";
+                bool probe=true;
                 string pageName=method=="type_move"?"inventory":method=="type_move_dependencies"?"dependencies":"references";
                 int offset=0,pages=0,items=0,verified=0,reviewOnly=0,total=-1,omitted=-1;
                 int? next=0;
@@ -49,7 +49,7 @@ internal static class TypeMoveTextPlan
                             return Reject("conflicts_detected","destination_type_collision");
                     }
                     if(probe)raw=await TypeMoveSourceRanges.Enrich(workspace,raw,method=="type_move",ct,
-                        typedDeclarations:method=="type_move_dependencies");
+                        typedDeclarations:method=="type_move_dependencies",constants:method=="type_move_constants");
                     using var doc=JsonDocument.Parse(raw);
                     var root=doc.RootElement;
                     if(!ValidRevision(root))return Reject("stale","source_range_inventory_changed");
@@ -224,7 +224,7 @@ internal static class TypeMoveTextPlan
                 allObservedRowsVerified=inventories.All(i=>i.allObservedRowsVerified),
                 mapsInspected=false,preprocessorOriginsVerified=false,allDeclarationReopeningsVerified=false,
                 complete=false,writesPerformed=false,safeToApply=false,
-                coverage="Up to four pages of sixteen rows per declaration, procedure expression, typed declaration and folded initializer inventory. Stages verified physical DM ranges, including simple typed fields, bare parameters, standalone typed locals, explicit return type suffixes and literal parent_type references. Reports unvisited pages and oversized or omitted evidence. Adds exact standalone active absolute headers, including observed reopenings, after SHA-256 and projection checks. No implicit parent-preserving insertion, map edits, macro origin proof, complete declaration coverage or semantic validation. No plan ID or apply endpoint."});
+                coverage="Up to four pages of sixteen rows per declaration, procedure expression, typed declaration and folded initializer inventory. Stages verified physical DM ranges, including simple typed fields, bare parameters, standalone typed locals, explicit return type suffixes and literal parent_type references. Reports unvisited pages and oversized or omitted evidence. Adds exact standalone active absolute headers, including observed reopenings, after SHA-256 and projection checks, and direct literal field initializer type paths. No implicit parent-preserving insertion, map edits, macro origin proof, complete declaration coverage or semantic validation. No plan ID or apply endpoint."});
         }
         catch(OperationCanceledException) when(token.IsCancellationRequested){throw;}
         catch(OperationCanceledException){return Reject("review_only","text_plan_timeout");}

@@ -138,8 +138,12 @@ pub(super) fn type_move_constants(ctx:&dm::Context,tree:&ObjectTree,source:&str,
                 let resolved=tree.find(&path).is_some();
                 if !resolved{unresolved+=1;}
                 let projected=format!("{}{}",destination,&path[source.len()..]);
+                let direct_literal=matches!(value,Constant::Prefab(p) if p.vars.is_empty()&&p.path.to_string()==path);
+                let declaration_id=var.declaration.as_ref().filter(|d|d.location.file==at.file&&d.location.line==at.line)
+                    .and_then(|_|super::position_index::field_id(ctx,ty,name.as_str(),at));
                 let row=json!({"kind":kind,"owner":owner,"name":name.to_string(),"location":loc(ctx,at),
                     "referencedPath":path,"projectedPath":projected,"targetResolved":resolved,"externalOwner":external,
+                    "directFoldedPrefab":direct_literal,"declarationSymbolId":declaration_id,
                     "requiresReview":true,"sourceSpellingVerified":false});
                 let size=row.to_string().len();
                 if rows.len()<8192&&bytes+size<=2*1024*1024{bytes+=size;rows.push(row);}

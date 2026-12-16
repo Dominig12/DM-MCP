@@ -553,6 +553,11 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         for name in ("external_link","internal_link","consume_move","parent_type"):
             candidate=typed_by_name[name]
             assert any(all(edit[k]==candidate[k] for k in ("file","line","startColumn","endColumnExclusive","expectedText","newText","symbolId")) for edit in staged_move["edits"]),staged_move
+        direct_constant_edits=[e for e in staged_move["edits"] if "var/move_constant_path =" in (root/e["file"]).read_text(encoding="utf-8").splitlines()[e["line"]-1]]
+        assert len(direct_constant_edits)==1,staged_move
+        assert direct_constant_edits[0]["expectedText"]=="/datum/type_move_source/child",direct_constant_edits
+        assert direct_constant_edits[0]["newText"]=="/datum/type_move_destination_parent/moved/child",direct_constant_edits
+        assert not any("var/move_path_string =" in (root/e["file"]).read_text(encoding="utf-8").splitlines()[e["line"]-1] for e in staged_move["edits"]),staged_move
         for file in staged_move["files"]:
             before=(root/file["file"]).read_bytes()
             lines=before.splitlines(keepends=True)
@@ -669,6 +674,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         direct_const=[r for r in const_rows if r["name"]=="move_constant_path"]
         assert len(direct_const)==1 and direct_const[0]["kind"]=="constant_typepath",constants
         assert direct_const[0]["projectedPath"]=="/datum/type_move_destination_parent/moved/child" and direct_const[0]["targetResolved"],constants
+        assert direct_const[0]["directFoldedPrefab"] and direct_const[0]["declarationSymbolId"],direct_const
         list_const=[r for r in const_rows if r["name"]=="move_constant_paths"]
         assert {r["referencedPath"] for r in list_const}=={"/datum/type_move_source","/datum/type_move_source/child"},constants
         assert len(list_const)==2 and not any(r["name"]=="move_path_string" for r in const_rows),constants

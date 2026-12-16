@@ -176,7 +176,28 @@ internal static class TypeMoveSourceRanges
         while(start<line.Length&&char.IsWhiteSpace(line[start]))start++;
         return new(start+1,start+oldPath.Length+1);
     }
-    internal static async Task<string> Enrich(Workspace workspace,string preview,bool declarations,CancellationToken token,bool typedDeclarations=false)
+    // A folded path is not a source token. Require the complete simple
+    // declaration and literal RHS, then independently resolve both roles.
+    private static TypedRange? LocateConstant(string line,string oldPath,string newPath,JsonElement row)
+    {
+        if(line.Length>MaxLine||!line.All(char.IsAscii)||line.IndexOfAny(['"','\'','\\','#','{','}',';'])>=0||
+            line.Contains("//")||line.Contains("/*")||line.Contains("*/"))return null;
+        int equals=line.IndexOf('=');
+        if(equals<0||line.IndexOf('=',equals+1)>=0||line[(equals+1)..].Trim()!=oldPath)return null;
+        int start=line.Length-line.TrimStart().Length;
+        var lhs=line[start..equals].TrimEnd();
+        var name=row.GetProperty("name").GetString()!;
+        bool global=row.GetProperty("owner").GetString()=="/";
+        var plain=lhs.StartsWith('/')?lhs[1..]:lhs;
+        if(!global&&lhs.StartsWith('/'))return null;
+        var parts=plain.Split('/');
+        if(parts.Length<2||parts[0]!="var"||parts[^1]!=name||
+            parts.Any(s=>s.Length==0||!(char.IsAsciiLetter(s[0])||s[0]=='_')||!s.All(Identifier)))return null;
+        int a=equals+1;
+        while(a<line.Length&&char.IsWhiteSpace(line[a]))a++;
+        return new(new(a+1,a+oldPath.Length+1),start+lhs.LastIndexOf('/')+2,oldPath,newPath);
+    }
+    internal static async Task<string> Enrich(Workspace workspace,string preview,bool declarations,CancellationToken token,bool typedDeclarations=false,bool constants=false)
     {
         using var doc=JsonDocument.Parse(preview);
         var root=doc.RootElement;
@@ -196,8 +217,10 @@ internal static class TypeMoveSourceRanges
             bool parentAssignment=typedDeclarations&&kind=="explicit_parent_type";
             bool returnDeclaration=typedDeclarations&&kind=="procedure_return_type";
             bool memberDeclaration=typedDeclarations&&!parentAssignment&&!returnDeclaration;
-            bool localDeclaration=!typedDeclarations&&!declarations&&kind=="local_type";
-            if(typedDeclarations?kind is not ("field_type" or "parameter_type" or "explicit_parent_type" or "procedure_return_type"):
+            bool localDeclaration=!typedDeclarations&&!declarations&&!constants&&kind=="local_type";
+            if(constants?(kind!="constant_typepath"||!row.GetProperty("directFoldedPrefab").GetBoolean()||
+                    row.GetProperty("declarationSymbolId").ValueKind!=JsonValueKind.String):
+                typedDeclarations?kind is not ("field_type" or "parameter_type" or "explicit_parent_type" or "procedure_return_type"):
                 declarations?kind!="moved_type":kind is not ("type_expression" or "constructor_type" or "local_type"))
                 return Reject("unsupported_source_role");
             if(probes>=MaxProbes)return Reject("probe_budget_exceeded");
@@ -216,9 +239,10 @@ internal static class TypeMoveSourceRanges
                 if(line<1||line>source.lines.Length)return Reject("invalid_point");
                 var text=source.lines[line-1];
                 var typed=memberDeclaration?LocateTyped(text,oldPath,newPath,row):
-                    localDeclaration?LocateLocal(text,oldPath,newPath,row):returnDeclaration?LocateReturn(text,oldPath,newPath,row):null;
+                    localDeclaration?LocateLocal(text,oldPath,newPath,row):returnDeclaration?LocateReturn(text,oldPath,newPath,row):
+                    constants?LocateConstant(text,oldPath,newPath,row):null;
                 var range=parentAssignment?LocateParent(text,oldPath):
-                    memberDeclaration||localDeclaration||returnDeclaration?typed?.range:Locate(text,oldPath,column,declarations);
+                    memberDeclaration||localDeclaration||returnDeclaration||constants?typed?.range:Locate(text,oldPath,column,declarations);
                 if(range is null)
                 {
                     reviewOnly++;
@@ -228,14 +252,30 @@ internal static class TypeMoveSourceRanges
                         asciiLine=text.All(char.IsAscii)};
                 }
                 var identity=JsonSerializer.Serialize(new object[]{1,"type",oldPath});
-                var declarationId=memberDeclaration?row.GetProperty("declarationSymbolId").GetString():null;
+                var declarationId=memberDeclaration||constants?row.GetProperty("declarationSymbolId").GetString():null;
+                if(constants)
+                {
+                    if(!row.GetProperty("targetResolved").GetBoolean())return Reject("unresolved_constant_target");
+                    using var fieldAnswer=JsonDocument.Parse(await workspace.Graph("native_definition",full,
+                        JsonSerializer.Serialize(new {line,column=typed!.nameColumn}),false,0,1,ct,expectedRevision:revision));
+                    if(!fieldAnswer.RootElement.TryGetProperty("items",out var fieldItems)||fieldItems.GetArrayLength()!=1)
+                        return Reject("constant_field_declaration_not_verified");
+                    var field=fieldItems[0];
+                    if(field.GetProperty("kind").GetString()!="var"||field.GetProperty("resolution").GetString()!="field_declaration"||
+                        field.GetProperty("symbolId").GetString()!=declarationId||
+                        field.GetProperty("owner").GetString()!=row.GetProperty("owner").GetString()||
+                        field.GetProperty("name").GetString()!=row.GetProperty("name").GetString()||
+                        field.GetProperty("location").GetProperty("file").GetString()!=point.GetProperty("file").GetString()||
+                        field.GetProperty("location").GetProperty("line").GetInt32()!=line)
+                        return Reject("constant_field_identity_or_role_mismatch");
+                }
                 if((memberDeclaration&&declarationId is null)||((typedDeclarations||localDeclaration)&&!row.GetProperty("targetResolved").GetBoolean()))
                     return Reject("unresolved_declaration_or_type");
                 var expectedIdentity=memberDeclaration?declarationId:localDeclaration||returnDeclaration?null:identity;
                 var expectedKind=memberDeclaration?(kind=="field_type"?"var":"parameter"):localDeclaration?"local":returnDeclaration?"proc":"type";
                 var expectedRole=memberDeclaration?(kind=="field_type"?"field_declaration":"parameter_declaration"):
                     localDeclaration?"local_declaration":returnDeclaration?"procedure_declaration":declarations?"type_declaration":"absolute_type";
-                int lastSegment=typed?.nameColumn??range.startColumn+oldPath.LastIndexOf('/')+1;
+                int lastSegment=(constants?null:typed?.nameColumn)??range.startColumn+oldPath.LastIndexOf('/')+1;
                 // Resolve the complete path on the final identifier, not
                 // merely a common ancestor prefix.
                 using var answer=JsonDocument.Parse(await workspace.Graph("native_definition",full,
@@ -301,7 +341,9 @@ internal static class TypeMoveSourceRanges
         var output=JsonSerializer.Deserialize<Dictionary<string,JsonElement>>(preview)!;
         output["sourceRanges"]=JsonSerializer.SerializeToElement(new {items=results,verified,reviewOnly,probes,
             complete=false,writesPerformed=false,safeToApply=false,
-            coverage=typedDeclarations?
+            coverage=constants?
+                "Direct folded prefab values with exact literal RHS, same-line field declaration identity and absolute type identity. Computed values, lists, overrides, typed nulls, macros and complex syntax remain review-only. Current page only; no automatic edits.":
+                typedDeclarations?
                 "Bounded simple same-line field and bare parameter type ranges confirmed against native declaration identity/role, and explicit literal parent_type assignments confirmed against native type identity/role. Simple explicit return type suffixes are confirmed against native procedure declaration identity and declared return type. Implicit parent changes, complex syntax, macro origin and multiline declarations remain review-only. Current page only; no write authorization.":
                 "Bounded same-line ASCII absolute-path candidates with native type identity, declaration/expression role and original file SHA-256. Simple standalone typed locals are confirmed against native local declaration role, name, same source line and declared type. Loop/catch locals, macro origin, multiline context, all reopenings and inheritance rewrite proof remain outside coverage. Current page only; no automatic edits."});
         return JsonSerializer.Serialize(output);

@@ -275,3 +275,7 @@ IMPLEMENTED (pending CI): fixed CS0136 build failure (8dd18ca), then added a bou
 ## Type Move: detailed body-binding mismatch evidence
 
 IMPLEMENTED (pending CI): separates call/field ordinal mismatches, retaining bounded expected/actual candidate rows and explicit added/removed entries. Tightens event caps at collection time and retains unresolved static-field candidates. Regression checks exact old/new inherited call target and field declaration owners, and zero differences after parent preservation. No runtime or exact physical-site equivalence claim.
+
+## Type Move: direct constant initializer ranges
+
+IMPLEMENTED (pending CI): folded value inventory supplies direct prefab shape and same-line declaration identity; host checks exact simple literal RHS plus native field declaration and type roles before staging. Adds constant inventory source-range probing to the existing bounded dry run. Regression checks direct path migration and string exclusion. No apply permission; lists/computed/implicit values remain review-only.
