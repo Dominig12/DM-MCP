@@ -24,6 +24,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         fixture.write("/datum/type_move_source\n    var/move_value = 1\n/datum/type_move_source/child\n    var/child_value = 2\n/datum/type_move_external\n    parent_type = /datum/type_move_source/child\n/datum/type_move_external/leaf\n    var/leaf_value = 3\n/datum/type_move_destination_parent\n    var/target_parent_value = 4\n/datum/type_move_conflict\n/datum/type_move_conflict/child\n    var/existing_value = 5\n")
         fixture.write("/datum/type_move_source\n    var/datum/type_move_source/child/internal_link\n/datum/type_move_destination_parent\n    var/datum/type_move_source/external_link\n    proc/consume_move(datum/type_move_source/child/input)\n        return input\n/var/datum/type_move_source/global_move_link\n/proc/consume_global_move(datum/type_move_source/input)\n    return input\n")
         fixture.write("/proc/type_move_expression_probe()\n    var/datum/type_move_source/local_link = new /datum/type_move_source\n    var/path = /datum/type_move_source/child\n    return path\n")
+        fixture.write("/datum/type_move_destination_parent\n    var/move_constant_path = /datum/type_move_source/child\n    var/list/move_constant_paths = list(/datum/type_move_source, /datum/type_move_source/child, /datum/type_move_source)\n    var/move_path_string = \"/datum/type_move_source\"\n")
         fixture.write("/datum/access_probe\n    var/access_value = 0\n    proc/test_access()\n        access_value = 1\n        access_value += 2\n        ++access_value\n        if(access_value > 0)\n            src.access_value = access_value + 1\n        return access_value * 2\n")
     # Dedicated fixtures for semantically consistent write/recovery paths.
     with (root/"probe.dm").open("a",encoding="utf-8") as fixture:
@@ -433,6 +434,18 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert next(r for r in expr_rows if r["kind"]=="local_type")["name"]=="local_link",expressions
         expr_page=call("dm_get_type_move_expressions",path="/datum/type_move_source",destinationPath="/datum/type_move_destination_parent/moved",offset=1,limit=1,expectedRevision=expressions["revision"])
         assert expr_page["references"]["items"]==expressions["references"]["items"][1:2],expr_page
+        constants=call("dm_get_type_move_constants",path="/datum/type_move_source",destinationPath="/datum/type_move_destination_parent/moved",limit=100,expectedRevision=move["revision"])
+        assert not constants["complete"] and not constants["writesPerformed"],constants
+        const_rows=constants["references"]["items"]
+        direct_const=[r for r in const_rows if r["name"]=="move_constant_path"]
+        assert len(direct_const)==1 and direct_const[0]["kind"]=="constant_typepath",constants
+        assert direct_const[0]["projectedPath"]=="/datum/type_move_destination_parent/moved/child" and direct_const[0]["targetResolved"],constants
+        list_const=[r for r in const_rows if r["name"]=="move_constant_paths"]
+        assert {r["referencedPath"] for r in list_const}=={"/datum/type_move_source","/datum/type_move_source/child"},constants
+        assert len(list_const)==2 and not any(r["name"]=="move_path_string" for r in const_rows),constants
+        assert all(not r["sourceSpellingVerified"] for r in const_rows),constants
+        const_page=call("dm_get_type_move_constants",path="/datum/type_move_source",destinationPath="/datum/type_move_destination_parent/moved",offset=1,limit=1,expectedRevision=constants["revision"])
+        assert const_page["references"]["items"]==const_rows[1:2],const_page
         map_move=call("dm_get_type_move_map_references",file="type_move.dmm",path="/datum/type_move_source",destinationPath="/datum/type_move_destination_parent/moved",limit=100,expectedRevision=move["revision"])
         assert not map_move["complete"] and not map_move["writesPerformed"] and not map_move["scanLimited"],map_move
         assert map_move["matchingPrefabs"]==3 and map_move["matchingDictionaryEntries"]==2,map_move

@@ -683,6 +683,11 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse
     let mut result = match method {
         "type_move" => type_move(ctx,tree,ty,q["name"].as_str().ok_or("Missing destination type path")?,offset,limit)?,
         "type_move_dependencies" => type_move_dependencies(ctx,tree,ty,q["name"].as_str().ok_or("Missing destination type path")?,offset,limit)?,
+        "type_move_constants" => {
+            let destination=q["name"].as_str().ok_or("Missing destination type path")?;
+            validate_type_move(ty,destination)?;
+            resource_index::type_move_constants(ctx,tree,&ty.path,destination,offset,limit)
+        },
         "type_move_expressions" => {
             let destination=q["name"].as_str().ok_or("Missing destination type path")?;
             validate_type_move(ty,destination)?;

@@ -452,7 +452,8 @@ impl TypePathCollector {
         let resolved=tree.find(&path).is_some();
         if !resolved{self.unresolved+=1;}
         let projected=format!("{}{}",self.destination,&path[self.source.len()..]);
-        let owner=proc.ty().path.as_str();
+        let declaring=proc.ty();
+        let owner=declaring.path.as_str();
         let physical=!at.is_builtins()&&at.file!=dm::FileId::UNKNOWN;
         let row=json!({"kind":kind,"procedure":Key::of(proc).value(),"name":name,
             "location":if physical{Some(loc(ctx,at))}else{None},

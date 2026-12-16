@@ -171,3 +171,7 @@ IMPLEMENTED (pending CI): optional type-path collector in shared AST visitor, in
 ## Type Move: map dictionary dependencies
 
 IMPLEMENTED (pending CI): added per-map DMM/TGM dictionary inventory of used and unused matching prefabs, weighted placement counts, projected paths, override review indicators, current type resolution and hash/revision paging guards. Regression covers shared dictionary keys, unused prefab, overrides, pagination and stale hash. Reuses resource worker and semantic graph; no map rewrite or full project map discovery. b227161 passed both CI workflows; 417b70a build cancelled, be1a930 running at observation. Next: folded type references inside field initializers and map overrides, then physical edit planning.
+
+## CI repair and folded type initializer dependencies
+
+be1a930 Linux failed native compilation with E0716 (temporary ProcRef owner dropped while borrowed, 49746864497 / 153248708184). Bound the declaring TypeRef to a local before borrowing its path. Added read-only dm_get_type_move_constants: bounded folded field/global constant traversal, nested path/constructor/typed-null evidence, deduplication, unresolved/unavailable/truncation counters and paging. Regression covers direct/list typepath values, deduplication and ignoring string lookalikes. e74038b workflows were pending at observation; combined repair/feature pending CI. Map override values and physical range planning remain outstanding.

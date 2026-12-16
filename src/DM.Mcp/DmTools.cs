@@ -176,6 +176,10 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> TypeMoveExpressions(string path,string destinationPath,int offset=0,int limit=30,long? expectedRevision=null,CancellationToken cancellationToken=default)
         =>workspace.Graph("type_move_expressions",path,destinationPath,false,offset,limit,cancellationToken,expectedRevision:expectedRevision);
 
+    [McpServerTool(Name = "dm_get_type_move_constants"), Description("Read-only bounded type dependencies in folded field/global initializer values, including nested lists, prefab overrides, symbolic constructors and typed nulls. Deduplicated by field, kind and path; not source-spelling evidence. Does not inspect dynamic strings, unfolded expressions or maps. Pass expectedRevision for pages.")]
+    public Task<string> TypeMoveConstants(string path,string destinationPath,int offset=0,int limit=30,long? expectedRevision=null,CancellationToken cancellationToken=default)
+        =>workspace.Graph("type_move_constants",path,destinationPath,false,offset,limit,cancellationToken,expectedRevision:expectedRevision);
+
     [McpServerTool(Name = "dm_get_type_move_map_references"), Description("Read-only DMM/TGM dictionary prefab type dependencies for a projected type move in one selected map. Includes unused entries and placement counts, validates current prefab paths against active DME. Override values require separate review. Pass expectedRevision and expectedSha256 for pages. No edits.")]
     public Task<string> TypeMoveMapReferences(string file,string path,string destinationPath,int offset=0,int limit=30,long? expectedRevision=null,string? expectedSha256=null,CancellationToken cancellationToken=default)
         =>ResourceQueries.TypeMoveMap(workspace,file,path,destinationPath,offset,limit,expectedRevision,expectedSha256,cancellationToken);
