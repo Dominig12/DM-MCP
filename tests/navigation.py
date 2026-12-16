@@ -21,6 +21,8 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         fixture.write("/proc/summary_loop_chain(flag,x)\n    var/a = 0\n    var/b = 0\n    var/c = 0\n    while(flag)\n        a = b\n        b = c\n        c = x\n    return a\n/proc/summary_loop_guard(flag,x,y)\n    var/result = 0\n    while(flag)\n        result = y\n        flag = x\n    return result\n/proc/summary_loop_return(flag,choice,x,y)\n    while(flag)\n        if(choice)\n            return x\n        flag = 0\n    return y\n/proc/summary_loop_overwrite(flag,x,y)\n    var/result = 0\n    while(flag)\n        result = x\n    result = y\n    return result\n/proc/summary_loop_call(x,flag)\n    return summary_loop_chain(flag,x)\n/proc/summary_loop_jump(flag,x)\n    while(flag)\n        if(x)\n            break\n        continue\n    return x\n")
         fixture.write("/proc/summary_break_value(flag,x,y)\n    var/result = x\n    while(flag)\n        result = y\n        break\n    return result\n/proc/summary_continue_value(flag,x,y)\n    var/result = x\n    while(flag)\n        result = y\n        continue\n        result = unknown_summary_global\n    return result\n/proc/summary_jump_overwrite(flag,x,y)\n    var/result = 0\n    while(flag)\n        result = x\n        break\n    result = y\n    return result\n/proc/summary_do_once(x,y)\n    var/result = x\n    do\n        result = y\n    while(0)\n    return result\n/proc/summary_do_return(x)\n    do\n        return x\n    while(0)\n/proc/summary_do_break(x,y)\n    var/result = x\n    do\n        result = y\n        break\n    while(0)\n    return result\n/proc/summary_nested_jump(outer,inner,x,y)\n    var/result = x\n    while(outer)\n        while(inner)\n            result = y\n            break\n        break\n    return result\n")
         fixture.write("/proc/summary_rec_swap(flag,x,y)\n    if(flag)\n        return x\n    return summary_rec_swap(flag,y,x)\n/proc/summary_mutual_a(flag,x,y)\n    if(flag)\n        return x\n    return summary_mutual_b(flag,x,y)\n/proc/summary_mutual_b(flag,x,y)\n    if(flag)\n        return y\n    return summary_mutual_a(flag,x,y)\n/proc/summary_rec_caller(a,b,c,unused)\n    return summary_mutual_a(c,a,b)\n/proc/summary_rec_bad_a(flag,x)\n    if(flag)\n        return summary_rec_bad_b(flag,x)\n    return x\n/proc/summary_rec_bad_b(flag,x)\n    var/result = summary_rec_bad_a(flag,x)\n    return result + unknown_summary_global\n/proc/summary_rec_bad_caller(flag,x)\n    return summary_rec_bad_a(flag,x)\n/var/global/unknown_summary_global = 1\n")
+        fixture.write("/proc/cfg_switch(flag,value)\n    switch(flag)\n        if(0)\n            value = 1\n        if(1, 2)\n            value = 2\n        if(3 to 5)\n            value = 3\n        else\n            value = 4\n    return value\n/proc/cfg_switch_loop(flag)\n    while(flag)\n        switch(flag)\n            if(1)\n                break\n            if(2)\n                continue\n        flag = 0\n    return 0\n/proc/rd_switch(flag)\n    var/result = 0\n    switch(flag)\n        if(0)\n            result = 1\n        if(1)\n            result = 2\n        else\n            result = 3\n    return result\n")
+        fixture.write("/proc/summary_switch_select(flag,x,y)\n    switch(flag)\n        if(0)\n            return x\n        if(1, 2)\n            return y\n        if(3 to 5)\n            return x + y\n        else\n            return x - y\n/proc/summary_switch_missing(flag,x)\n    var/result = 0\n    switch(flag)\n        if(1)\n            result = x\n    return result\n/proc/summary_switch_early(flag,x,y)\n    switch(flag)\n        if(0)\n            return x\n        if(1)\n            return y\n    return y\n/proc/summary_switch_loop(flag,x,y)\n    var/result = x\n    while(flag)\n        switch(flag)\n            if(1)\n                result = y\n                break\n        result = 0\n    return result\n/proc/summary_switch_continue(flag,x,y)\n    var/result = x\n    while(flag)\n        switch(flag)\n            if(1)\n                result = y\n                continue\n        result = 0\n        break\n    return result\n/proc/summary_switch_contains_loop(flag,x)\n    var/result = 0\n    switch(flag)\n        if(0)\n            while(flag)\n                result = x\n                flag = 0\n        else\n            result = x\n    return result\n/proc/summary_switch_unsupported(flag)\n    switch(flag)\n        if(0)\n            del flag\n    return flag\n")
         fixture.write("/proc/signature_text_target(a,b)\n    return a-b\n/proc/signature_text_caller()\n    return signature_text_target(10,20)\n")
         fixture.write("/proc/signature_effect_target(a,b)\n    return a+b\n/proc/signature_effect_mutation(i)\n    return signature_effect_target(i++,i)\n/proc/signature_effect_nested(i)\n    return signature_effect_target(boundary_add(i,1),i)\n/proc/signature_effect_literal()\n    return signature_effect_target(1,2)\n/proc/signature_effect_named(i)\n    return signature_effect_target(a=i++,b=i)\n")
         fixture.write("/proc/signature_defaults(a,b=a,c=b)\n    return a+b+c\n/datum/signature_base\n    proc/signature_family(a,b=2)\n        return a+b\n/datum/signature_child\n    parent_type = /datum/signature_base\n    proc/signature_family(a,b=2)\n        return ..()\n/datum/signature_mismatch\n    parent_type = /datum/signature_base\n    proc/signature_family(a,c=2)\n        return a+c\n/datum/signature_unrelated\n    proc/signature_family(a,b=2)\n        return a+b\n")
@@ -389,6 +391,39 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         opaque=call("dm_get_control_flow",path="/",name="cfg_opaque")
         assert not opaque["allStatementKindsModeled"] and "spawn" in opaque["unsupportedConstructs"],opaque
         assert any(e["target"]==opaque["unknown"] for n in opaque["nodes"]["items"] for e in n["successors"]),opaque
+        switch_cfg=call("dm_get_control_flow",path="/",name="cfg_switch",limit=100)
+        assert switch_cfg["hasBody"] and switch_cfg["allStatementKindsModeled"] and not switch_cfg["unsupportedConstructs"],switch_cfg
+        switch_nodes={v["id"]:v for v in switch_cfg["nodes"]["items"]}
+        switch_inputs=[v for v in switch_nodes.values() if v["kind"]=="switch_input"]
+        switch_cases=[v for v in switch_nodes.values() if v["kind"]=="switch_case"]
+        assert len(switch_inputs)==1 and len(switch_cases)==3,switch_cfg
+        assert not any(e["target"]==switch_cfg["unknown"] for n in switch_nodes.values() for e in n["successors"]),switch_cfg
+        assert all({e["kind"] for e in c["successors"]}=={"match","no_match"} for c in switch_cases),switch_cfg
+        dispatch=switch_inputs[0]["successors"]
+        assert len(dispatch)==1 and dispatch[0]["kind"]=="dispatch" and switch_nodes[dispatch[0]["target"]]["kind"]=="switch_case",switch_cfg
+        chain=[dispatch[0]["target"]]
+        for _ in range(3):
+            assert switch_nodes[chain[-1]]["kind"]=="switch_case",switch_cfg
+            chain.append(next(e["target"] for e in switch_nodes[chain[-1]]["successors"] if e["kind"]=="no_match"))
+        assert {c["id"] for c in switch_cases}==set(chain[:3]),switch_cfg
+        case_lines=[switch_nodes[c]["location"]["line"] for c in chain[:3]]
+        assert case_lines==sorted(case_lines),switch_cfg
+        switch_return=next(v for v in switch_nodes.values() if v["kind"]=="return")
+        default_entry=switch_nodes[chain[-1]]
+        assert default_entry["kind"]=="expression" and default_entry["id"] not in {c["id"] for c in switch_cases},switch_cfg
+        assert any(e["target"]==switch_return["id"] for e in default_entry["successors"]),switch_cfg
+        for c in switch_cases:
+            matched=next(e["target"] for e in c["successors"] if e["kind"]=="match")
+            assert switch_nodes[matched]["kind"]=="expression" and any(e["target"]==switch_return["id"] for e in switch_nodes[matched]["successors"]),switch_cfg
+        switch_loop_cfg=call("dm_get_control_flow",path="/",name="cfg_switch_loop",limit=100)
+        assert switch_loop_cfg["allStatementKindsModeled"] and not switch_loop_cfg["unsupportedConstructs"],switch_loop_cfg
+        switch_loop_nodes={v["id"]:v for v in switch_loop_cfg["nodes"]["items"]}
+        switch_loop=next(v for v in switch_loop_nodes.values() if v["kind"]=="loop_condition")
+        switch_exit=next(e["target"] for e in switch_loop["successors"] if e["kind"]=="false")
+        switch_break=next(v for v in switch_loop_nodes.values() if v["kind"]=="break")
+        switch_continue=next(v for v in switch_loop_nodes.values() if v["kind"]=="continue")
+        assert switch_break["successors"]==[{"target":switch_exit,"kind":"break"}],switch_loop_cfg
+        assert switch_continue["successors"]==[{"target":switch_loop["id"],"kind":"continue"}],switch_loop_cfg
         rd=call("dm_get_reaching_definitions",path="/",name="rd_probe",variable="value",limit=100)
         assert rd["status"]=="analyzed" and rd["bindingKind"]=="local" and len(rd["definitions"])==4,rd
         rd_nodes={v["id"]:v for v in rd["nodes"]["items"]}
@@ -425,9 +460,19 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert next(n for n in late["nodes"]["items"] if n["kind"]=="return")["useDef"]==late["definitions"],late
         opaque_rd=call("dm_get_reaching_definitions",path="/",name="cfg_opaque",variable="value")
         assert opaque_rd["status"]=="unsupported",opaque_rd
+        rd_switch=call("dm_get_reaching_definitions",path="/",name="rd_switch",variable="result",limit=100)
+        assert rd_switch["status"]=="analyzed" and len(rd_switch["definitions"])==4,rd_switch
+        switch_rd_nodes={v["id"]:v for v in rd_switch["nodes"]["items"]}
+        switch_decl=next(v for v in switch_rd_nodes.values() if v["kind"]=="declaration")
+        switch_assignments=[v for v in switch_rd_nodes.values() if v["kind"]=="expression" and v["defines"]]
+        switch_ret=next(v for v in switch_rd_nodes.values() if v["kind"]=="return")
+        assert len(switch_assignments)==3,rd_switch
+        assert all(v["reachingDefinitions"]==[switch_decl["id"]] for v in switch_assignments),rd_switch
+        assert set(switch_ret["reachingDefinitions"])=={v["id"] for v in switch_assignments},rd_switch
+        assert switch_decl["id"] not in switch_ret["reachingDefinitions"],rd_switch
         # Independent set-intersection oracle checks the immediate dominator
         # tree and frontier on both a branch/loop join and an unreachable tail.
-        for proc_name,graph in (("cfg_probe",cfg),("rd_probe",rd_cfg),("cfg_opaque",opaque)):
+        for proc_name,graph in (("cfg_probe",cfg),("rd_probe",rd_cfg),("cfg_opaque",opaque),("cfg_switch",switch_cfg)):
             dom=call("dm_get_dominators",path="/",name=proc_name,limit=100,expectedRevision=graph["revision"])
             actual={n["id"]:n for n in dom["nodes"]["items"]}
             original={n["id"]:n for n in graph["nodes"]["items"]}
@@ -457,7 +502,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         # SSA versions are unique, all phi operands refer to actual
         # reachable predecessors, and expanding phi origins reproduces
         # the independently computed may-reaching use-def sets.
-        for proc_name,variable,binding,reference in (("rd_probe","value",None,rd),("rd_probe","amount",None,parameter),("rd_late","value",None,late),("rd_shadow","value",inner["id"],scoped)):
+        for proc_name,variable,binding,reference in (("rd_probe","value",None,rd),("rd_probe","amount",None,parameter),("rd_late","value",None,late),("rd_shadow","value",inner["id"],scoped),("rd_switch","result",None,rd_switch)):
             args=dict(path="/",name=proc_name,variable=variable,limit=100,expectedRevision=reference["revision"])
             if binding is not None:args["bindingNodeId"]=binding
             ssa=call("dm_get_ssa",**args)
@@ -1080,6 +1125,14 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         for proc in ("summary_rec_bad_a","summary_rec_bad_b","summary_rec_bad_caller"):
             unsupported=call("dm_get_procedure_summary",path="/",name=proc)
             assert unsupported["summary"]["status"]=="unsupported" and unsupported["summary"]["returnParameterIndices"] is None,unsupported
+        for proc,indices in (("summary_switch_select",[0,1,2]),("summary_switch_missing",[0,1]),
+                             ("summary_switch_early",[0,1,2]),("summary_switch_loop",[0,1,2]),
+                             ("summary_switch_continue",[0,1,2]),("summary_switch_contains_loop",[0,1])):
+            switch_summary=call("dm_get_procedure_summary",path="/",name=proc)
+            assert switch_summary["summary"]["status"]=="analyzed" and switch_summary["summary"]["returnParameterIndices"]==indices,switch_summary
+            assert not switch_summary["complete"],switch_summary
+        switch_unsupported=call("dm_get_procedure_summary",path="/",name="summary_switch_unsupported")
+        assert switch_unsupported["summary"]["status"]=="unsupported" and switch_unsupported["summary"]["reason"]=="unsupported_statement",switch_unsupported
         for proc,reason in (("summary_omitted","nonexact_argument_arity"),("summary_named","unsupported_expression"),
                             ("summary_missing","no_explicit_final_return"),("summary_shadow","ambiguous_local")):
             rejected=call("dm_get_procedure_summary",path="/",name=proc)

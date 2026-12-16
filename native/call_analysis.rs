@@ -897,7 +897,13 @@ impl SummaryExit{
     fn join_bindings(&self,target:&mut BTreeMap<String,u32>,include_control:bool){
         for (name,mask) in target.iter_mut(){
             if let Some(value)=self.values.get(name){
-                *mask|=*value|if include_control{self.control}else{0};
+                // A jump's selection mask taints bindings that already
+                // depend on one of its predicates. Unrelated untouched
+                // bindings keep their exact value dependencies so a
+                // definite overwrite after the loop only retains its RHS.
+                let taint=include_control.then_some(self.control)
+                    .filter(|control| *control!=0&&(*value&*control)!=0).unwrap_or(0);
+                *mask|=*value|taint;
             }
         }
     }
@@ -1186,6 +1192,55 @@ impl<'a> SummaryAnalysis<'a>{
                     }
                     // No termination, trip-count or constant-condition proof.
                 }
+                Statement::Switch{input,cases,default}=>{
+                    // DM syntax is an ordered if/else-if chain without
+                    // fallthrough. A switch is not a break/continue target:
+                    // unlabeled jumps keep targeting the enclosing loop.
+                    let input_mask=self.expression(p,input,env,depth,0,calls)?;
+                    let mut joined=BTreeMap::<String,u32>::new();
+                    let mut fallthrough=false;let mut arm_returns=false;let mut arm_jumps=false;
+                    let mut predicates=control|input_mask;
+                    let mut continuing_control=control;
+                    for (case_list,block) in cases.iter(){
+                        let mut case_mask=0u32;
+                        for case in &case_list.elem{
+                            match case{
+                                Case::Exact(e)=>{case_mask|=self.expression(p,e,env,depth,0,calls)?;},
+                                Case::Range(a,b)=>{
+                                    case_mask|=self.expression(p,a,env,depth,0,calls)?;
+                                    case_mask|=self.expression(p,b,env,depth,0,calls)?;
+                                }
+                            }
+                        }
+                        predicates|=case_mask;
+                        let mut local=env.clone();
+                        let branch=self.block_summary(p,block,&mut local,depth,nesting+1,predicates,in_loop,statements,calls)?;
+                        returns|=branch.returns;arm_returns|=branch.may_return;
+                        arm_jumps|=branch.breaks.is_some()||branch.continues.is_some();
+                        if let Some(exit)=branch.breaks{SummaryExit::merge(&mut breaks,exit);}
+                        if let Some(exit)=branch.continues{SummaryExit::merge(&mut continues,exit);}
+                        if branch.falls_through{
+                            fallthrough=true;continuing_control|=branch.control;
+                            for name in env.keys(){*joined.entry(name.clone()).or_default()|=local[name];}
+                        }
+                    }
+                    let mut local=env.clone();
+                    let branch=if let Some(block)=default{
+                        self.block_summary(p,block,&mut local,depth,nesting+1,predicates,in_loop,statements,calls)?
+                    }else{SummaryBlock{returns:0,falls_through:true,may_return:false,control:predicates,breaks:None,continues:None}};
+                    returns|=branch.returns;arm_returns|=branch.may_return;
+                    arm_jumps|=branch.breaks.is_some()||branch.continues.is_some();
+                    if let Some(exit)=branch.breaks{SummaryExit::merge(&mut breaks,exit);}
+                    if let Some(exit)=branch.continues{SummaryExit::merge(&mut continues,exit);}
+                    if branch.falls_through{
+                        fallthrough=true;continuing_control|=branch.control;
+                        for name in env.keys(){*joined.entry(name.clone()).or_default()|=local[name];}
+                    }
+                    may_return|=arm_returns;
+                    if !fallthrough{return Ok(SummaryBlock{returns,falls_through:false,may_return,control,breaks,continues});}
+                    *env=joined;
+                    if arm_returns||arm_jumps{control|=predicates|continuing_control;}
+                }
                 _=>return Err("unsupported_statement"),
             }
         }
@@ -1272,7 +1327,7 @@ fn procedure_summary(ctx:&dm::Context,tree:&ObjectTree,p:ProcRef,offset:usize,li
         "terminationProven":false,"limitsReached":analysis.limits,
         "maxProcedures":MAX_SUMMARY_PROCS,"maxCallDepth":MAX_SUMMARY_DEPTH,"maxStatementsPerProcedure":MAX_SUMMARY_STMTS,
         "maxLocalSlots":MAX_SUMMARY_LOCALS,"maxExpressions":MAX_SUMMARY_EXPR,"maxBlockDepth":MAX_SUMMARY_BLOCK_DEPTH,"maxLoopIterations":MAX_SUMMARY_LOOP_ITERATIONS,"maxRecursionRounds":MAX_SUMMARY_RECURSION_ROUNDS,
-        "coverage":"Transitive syntactic may-dependencies on explicit parameters through locals, if/else joins, bounded while/do-while fixed points with unlabeled break/continue, early returns, scalar expressions and exactly resolved global calls with full positional arity. Includes predicate dependencies conservatively. Recursive exact-global-call SCCs use bounded synchronous monotone summary rounds. Masks describe possible normal returns only; an empty mask does not establish that a normal return exists. Rejects other loop forms, labeled jumps/goto, switch, exceptions, virtual/dynamic dispatch, defaults/omitted arguments, named arguments, implicit return and nonlocal writes/reads. Loop termination and exact iteration counts are not proven. Operator/runtime side effects and exceptions are not modeled. Per-query memo only; no purity or runtime guarantee."}))
+        "coverage":"Transitive syntactic may-dependencies on explicit parameters through locals, if/else joins, ordered non-fallthrough DM-syntax switch case/default joins, bounded while/do-while fixed points with unlabeled break/continue, early returns, scalar expressions and exactly resolved global calls with full positional arity. Includes predicate dependencies conservatively. Recursive exact-global-call SCCs use bounded synchronous monotone summary rounds. Masks describe possible normal returns only; an empty mask does not establish that a normal return exists. Rejects other loop forms, labeled jumps/goto, C-like switch syntax, exceptions, virtual/dynamic dispatch, defaults/omitted arguments, named arguments, implicit return and nonlocal writes/reads. Loop termination and exact iteration counts are not proven. Operator/runtime side effects and exceptions are not modeled. Per-query memo only; no purity or runtime guarantee."}))
 }
 fn find<'a>(tree:&'a ObjectTree,key:&Key)->Option<ProcRef<'a>>{
     tree.find(&key.owner)?.iter_self_procs().find(|p|p.name()==key.name && p.index()==key.index)

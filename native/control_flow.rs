@@ -2,7 +2,7 @@
 // Statement-level CFG. No claim of expression-level or exception completeness.
 use super::{loc,page};
 use dreammaker as dm;
-use dm::ast::{Block,Statement,Expression,Term,Follow,UnaryOp,AssignOp};
+use dm::ast::{Block,Statement,Expression,Term,Follow,UnaryOp,AssignOp,Case};
 use dm::objtree::ProcRef;
 use serde_json::{Value,json};
 use std::collections::{BTreeSet,VecDeque};
@@ -58,6 +58,24 @@ impl Builder{
             Ok(effect)=>self.nodes[id].effect=effect,
             Err(reason)=>{self.analysis_issues.insert(reason);}
         }
+    }
+    fn case_effect(&mut self,id:usize,cases:&[Case]){
+        let Some(name)=self.binding.as_deref()else{return;};
+        let mut effect=Effect::default();
+        for case in cases{
+            let (left,right)=match case{
+                Case::Exact(e)=>(e,None),
+                Case::Range(a,b)=>(a,Some(b)),
+            };
+            for expression in std::iter::once(left).chain(right){
+                let mut budget=512;
+                match expression_effect(expression,if self.visible{name}else{""},false,0,&mut budget){
+                    Ok(found)=>{effect.reads|=found.reads;effect.writes|=found.writes;}
+                    Err(reason)=>{self.analysis_issues.insert(reason);}
+                }
+            }
+        }
+        self.nodes[id].effect=effect;
     }
     fn declaration(&mut self,id:usize,v:&dm::ast::VarStatement){
         self.nodes[id].declared_name=Some(v.name.to_string());
@@ -176,7 +194,24 @@ impl Builder{
             Statement::Goto(_)=>self.opaque("goto",at,next,false),
             Statement::Label{..}=>self.opaque("label",at,next,true),
             Statement::Spawn{..}=>self.opaque("spawn",at,next,true),
-            Statement::Switch{..}=>self.opaque("switch",at,next,true),
+            Statement::Switch{input,cases,default}=>{
+                let input_id=self.node("switch_input",at)?;
+                self.effect(input_id,input,false);
+                let mut otherwise=if let Some(b)=default{self.block(b,next,loop_targets,depth)?}else{next};
+                // DM switch is an ordered if/else-if chain. Case arms do
+                // not fall through, and unlabeled break/continue still
+                // target the nearest enclosing loop rather than the switch.
+                for (conditions,body) in cases.iter().rev(){
+                    let id=self.node("switch_case",conditions.location)?;
+                    self.case_effect(id,&conditions.elem);
+                    let matched=self.block(body,next,loop_targets,depth)?;
+                    self.edge(id,matched,"match");
+                    self.edge(id,otherwise,"no_match");
+                    otherwise=id;
+                }
+                self.edge(input_id,otherwise,"dispatch");
+                Ok(input_id)
+            }
             Statement::TryCatch{..}=>self.opaque("try_catch",at,next,true),
         }
     }
@@ -217,7 +252,7 @@ pub(super) fn query(ctx:&dm::Context,p:ProcRef,offset:usize,limit:usize)->Result
         "nodes":page(rows,offset,limit),"unsupportedConstructs":b.unsupported,
         "allStatementKindsModeled":has_body&&b.unsupported.is_empty(),"complete":false,
         "maxNodes":MAX_NODES,"maxDepth":MAX_DEPTH,
-        "coverage":"Statement-level structural edges only. Conditions are not evaluated. Expression-level short circuiting, exceptions from calls, runtime scheduling and opaque subtrees are not modeled. Unreached nodes are not proof of dead code. Node IDs are deterministic within a procedure revision; for initializer/increment locations refer to their header."
+        "coverage":"Statement-level structural edges only. Conditions are not evaluated. DM-syntax switch statements model one selector input and ordered non-fallthrough case/default branches; C-like case/fallthrough syntax, expression-level short circuiting, exceptions from calls, runtime scheduling and opaque subtrees are not modeled. Unreached nodes are not proof of dead code. Node IDs are deterministic within a procedure revision; for initializer/increment locations refer to their header."
     }))
 }
 
