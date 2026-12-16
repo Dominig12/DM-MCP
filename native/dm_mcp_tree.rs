@@ -6,6 +6,7 @@ mod preprocessor_index;
 mod diagnostics;
 mod constant_values;
 mod resource_index;
+mod type_constant_paths;
 mod navigation;
 mod position_index;
 mod semantic_dependencies;

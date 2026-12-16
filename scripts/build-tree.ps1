@@ -51,6 +51,8 @@ dependencies = [
     $resourceExamples = Join-Path $checkout 'crates/dmm-tools-cli/examples'
     New-Item -ItemType Directory -Force $resourceExamples | Out-Null
     Copy-Item (Join-Path $PSScriptRoot '../native/dm_mcp_resources.rs') (Join-Path $resourceExamples 'dm_mcp_resources.rs')
+    Copy-Item (Join-Path $PSScriptRoot '../native/type_constant_paths.rs') (Join-Path $resourceExamples 'type_constant_paths.rs')
+    Copy-Item (Join-Path $PSScriptRoot '../native/type_constant_paths.rs') (Join-Path $examples 'type_constant_paths.rs')
     # Guard the pinned upstream DMM parser before dense-grid allocation.
     $readerPath = Join-Path $checkout 'crates/dmm-tools/src/dmm/read.rs'
     $reader = [IO.File]::ReadAllText($readerPath)

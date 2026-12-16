@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+mod type_constant_paths;
+use type_constant_paths::collect_type_constants;
 use dmm_tools::dmm::{Map,Coord3,Key,Prefab};
 use dmm_tools::dmi::{Metadata,State};
 use serde_json::{Value,json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap,BTreeSet};
 use std::path::{Path,PathBuf};
 use std::io::{self,BufRead,Write};
 
@@ -62,7 +64,7 @@ fn map_query(map:&Map,q:&Value,offset:usize,limit:usize)->Result<Value,String>{
     let mut counts=BTreeMap::<Key,usize>::new();
     for &key in map.grid.iter(){*counts.entry(key).or_default()+=1;}
     if counts.keys().any(|k|!map.dictionary.contains_key(k)){return Err("Grid references undefined dictionary key".into());}
-    if method=="map_type_move"{
+    if matches!(method,"map_type_move"|"map_type_move_overrides"){
         let source=q["query"].as_str().ok_or("Missing source type path")?;
         let destination=q["destination"].as_str().ok_or("Missing destination type path")?;
         let valid=|p:&str|p.starts_with('/')&&p.len()<=1024&&p[1..].split('/').count()<=64&&
@@ -70,6 +72,54 @@ fn map_query(map:&Map,q:&Value,offset:usize,limit:usize)->Result<Value,String>{
                 part.bytes().enumerate().all(|(i,b)|b==b'_'||b.is_ascii_alphabetic()||(i>0&&b.is_ascii_digit())));
         if !valid(source)||!valid(destination)||matches(source,destination,true)||matches(destination,source,true){
             return Err("Expected disjoint absolute type paths".into());
+        }
+        if method=="map_type_move_overrides"{
+            const MAX_WORK:usize=1_000_000;
+            let mut work=0usize;let mut rows=Vec::new();let mut bytes=0usize;let mut total=0usize;
+            let mut prefabs=0usize;let mut values=0usize;let mut affected=0usize;let mut truncated=0usize;
+            let mut limited=false;let mut output_limited=false;
+            'dictionary: for (&key,objects) in &map.dictionary{
+                let uses=counts.get(&key).copied().unwrap_or(0);
+                for (index,p) in objects.iter().enumerate(){
+                    if work>=MAX_WORK{limited=true;break 'dictionary;}
+                    work+=1;prefabs+=1;
+                    for (name,value) in p.vars.iter(){
+                        if work>=MAX_WORK{limited=true;break 'dictionary;}
+                        work+=1;values+=1;
+                        let initial=(MAX_WORK-work).min(10_000);
+                        let mut budget=initial;let mut cut=false;let mut paths=BTreeSet::new();
+                        collect_type_constants(value,source,&mut paths,0,&mut budget,&mut cut);
+                        work+=initial-budget;
+                        if cut{truncated+=1;limited=true;}
+                        if !paths.is_empty(){affected+=1;}
+                        for (kind,path) in paths{
+                            total+=1;
+                            let projected=format!("{}{}",destination,&path[source.len()..]);
+                            let row=json!({"kind":kind,"key":map.format_key(key).to_string(),"prefabIndex":index,
+                                "prefabPath":p.path,"overrideName":name,"path":path,"projectedPath":projected,
+                                "placementCount":uses,"unused":uses==0,"externalPrefab":!matches(&p.path,source,true),
+                                "requiresReview":true,"sourceSpellingVerified":false});
+                            let size=row.to_string().len();
+                            if rows.len()<8192&&bytes+size<=2*1024*1024{bytes+=size;rows.push(row);}
+                            else{output_limited=true;}
+                        }
+                    }
+                }
+            }
+            rows.sort_by(|a,b|a["key"].as_str().cmp(&b["key"].as_str())
+                .then_with(||a["prefabIndex"].as_u64().cmp(&b["prefabIndex"].as_u64()))
+                .then_with(||a["overrideName"].as_str().cmp(&b["overrideName"].as_str()))
+                .then_with(||a["kind"].as_str().cmp(&b["kind"].as_str()))
+                .then_with(||a["path"].as_str().cmp(&b["path"].as_str())));
+            let retained=rows.len();let mut references=page(rows,retained,offset,limit);
+            references["totalObserved"]=json!(total);
+            references["omittedByInventoryCap"]=json!(total-retained);
+            return Ok(json!({"sourcePath":source,"destinationPath":destination,"referenceKind":"override_values",
+                "dictionaryEntries":map.dictionary.len(),"prefabsInspected":prefabs,
+                "overrideValuesInspected":values,"affectedOverrideValues":affected,"truncatedOverrideValues":truncated,
+                "work":work,"scanLimited":limited||output_limited,"references":references,
+                "complete":false,"writesPerformed":false,"safeToApply":false,
+                "coverage":"Parsed constant dependencies in all dictionary override values, including external and unused prefabs. Deduplicated by dictionary key, prefab index, override name, kind and path. Placement count applies to the enclosing prefab. Strings, source tokens, dynamic values and edit ranges are not inferred."}));
         }
         let mut rows=Vec::new();let mut bytes=0usize;let mut total=0usize;let mut placements=0u64;
         let mut unused=0usize;let mut keys=0usize;let mut override_prefabs=0usize;let mut matching_overrides=0usize;
@@ -213,7 +263,7 @@ impl Cache{
         let limit=q["limit"].as_u64().unwrap_or(30).clamp(1,100) as usize;
         let hit;
         let mut result=match q["method"].as_str().unwrap_or(""){
-            "map_info"|"map_find"|"map_type_move"|"tile"=>{
+            "map_info"|"map_find"|"map_type_move"|"map_type_move_overrides"|"tile"=>{
                 hit=self.map.as_ref().is_some_and(|(p,h,_)|p==path&&h==hash);
                 if !hit{
                     self.map=None;

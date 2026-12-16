@@ -43,7 +43,7 @@ internal static class ResourceQueries
         return Convert.ToHexString(await SHA256.HashDataAsync(stream, token)).ToLowerInvariant();
     }
     internal static async Task<string> TypeMoveMap(Workspace workspace,string file,string path,string destinationPath,int offset,int limit,
-        long? expectedRevision,string? expectedSha256,CancellationToken token)
+        long? expectedRevision,string? expectedSha256,CancellationToken token,bool overrideValues=false)
     {
         // Resolve the source/destination against the same semantic revision
         // before observing map dictionary entries. A prospective target need
@@ -52,7 +52,7 @@ internal static class ResourceQueries
         var source=sourceDoc.RootElement;
         if(source.TryGetProperty("error",out _))return source.GetRawText();
         var revision=source.GetProperty("revision").GetInt64();
-        using var mapDoc=JsonDocument.Parse(await Run(workspace,file,".dmm",new {method="map_type_move",query=path,
+        using var mapDoc=JsonDocument.Parse(await Run(workspace,file,".dmm",new {method=overrideValues?"map_type_move_overrides":"map_type_move",query=path,
             destination=destinationPath,offset=Math.Max(0,offset),limit=Math.Clamp(limit,1,100)},token));
         var map=mapDoc.RootElement;
         if(map.TryGetProperty("error",out _))return map.GetRawText();

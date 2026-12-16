@@ -46,6 +46,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
     other_path.write_bytes(other_bytes)
     (root/"inactive.dm").write_text('// deliberately not included\n',encoding="utf-8")
     (root/"type_move.dmm").write_text('"a" = (/datum/type_move_source{move_value = 7},/datum/type_move_source/child,/turf,/area)\n"b" = (/turf,/area)\n"c" = (/datum/type_move_source/child,/turf,/area)\n\n(1,1,1) = {"\nab\nba\n"}\n',encoding="utf-8")
+    (root/"type_move_overrides.dmm").write_text('"a" = (/datum/type_move_destination_parent{direct_link = /datum/type_move_source; nested_links = list(/datum/type_move_source/child, /datum/type_move_source, /datum/type_move_source); string_link = "/datum/type_move_source"},/turf,/area)\n"b" = (/datum/type_move_source{direct_link = /datum/type_move_source/child},/turf,/area)\n\n(1,1,1) = {"\naa\n"}\n',encoding="utf-8")
     env=dict(os.environ,DM_MCP_ROOT=str(root),DM_MCP_TOOL_GROUPS="all")
     env["DM_MCP_ALLOW_REFACTOR_WRITE"]="1"
     env["DM_MCP_REFACTOR_JOURNAL_DIR"]=journal_dir
@@ -582,6 +583,18 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert map_rows[1]["projectedPath"]=="/datum/type_move_destination_parent/moved/child",map_move
         map_page=call("dm_get_type_move_map_references",file="type_move.dmm",path="/datum/type_move_source",destinationPath="/datum/type_move_destination_parent/moved",offset=1,limit=1,expectedRevision=map_move["revision"],expectedSha256=map_move["sha256"])
         assert map_page["references"]["items"]==map_rows[1:2],map_page
+        overrides=call("dm_get_type_move_map_references",file="type_move_overrides.dmm",path="/datum/type_move_source",destinationPath="/datum/type_move_destination_parent/moved",limit=100,expectedRevision=move["revision"],overrideValues=True)
+        assert overrides["referenceKind"]=="override_values" and not overrides["scanLimited"],overrides
+        assert overrides["affectedOverrideValues"]==3 and overrides["references"]["totalObserved"]==4,overrides
+        override_rows=overrides["references"]["items"]
+        assert all(r["targetResolved"] and not r["sourceSpellingVerified"] for r in override_rows),overrides
+        assert sum(r["externalPrefab"] for r in override_rows)==3 and sum(r["unused"] for r in override_rows)==1,overrides
+        assert all(r["placementCount"]==(0 if r["unused"] else 2) for r in override_rows),overrides
+        assert {r["path"] for r in override_rows if r["overrideName"]=="nested_links"}=={"/datum/type_move_source","/datum/type_move_source/child"},overrides
+        assert not any(r["overrideName"]=="string_link" for r in override_rows),overrides
+        assert not overrides["complete"] and not overrides["writesPerformed"] and not overrides["safeToApply"],overrides
+        override_page=call("dm_get_type_move_map_references",file="type_move_overrides.dmm",path="/datum/type_move_source",destinationPath="/datum/type_move_destination_parent/moved",offset=1,limit=1,expectedRevision=overrides["revision"],expectedSha256=overrides["sha256"],overrideValues=True)
+        assert override_page["references"]["items"]==override_rows[1:2],override_page
         stale_map=call("dm_get_type_move_map_references",file="type_move.dmm",path="/datum/type_move_source",destinationPath="/datum/type_move_destination_parent/moved",expectedSha256="0"*64)
         assert "error" in stale_map,stale_map
         signature=call("dm_prepare_signature_change",path="/",name="boundary_add",newOrder=[1,0],limit=100)

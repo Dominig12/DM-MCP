@@ -102,49 +102,7 @@ impl ResourceIndex{
 }
 // Folded constants can reveal dependencies that are not in the procedure
 // AST. They are semantic values, not proof of the original source spelling.
-fn collect_type_constants(c:&Constant,source:&str,paths:&mut BTreeSet<(&'static str,String)>,
-    depth:usize,budget:&mut usize,truncated:&mut bool){
-    if depth>64||*budget==0{*truncated=true;return;}
-    *budget-=1;
-    let mut add=|kind:&'static str,path:String|{
-        if super::within_move_path(&path,source){paths.insert((kind,path));}
-    };
-    match c{
-        Constant::Null(Some(p))=>add("typed_null",p.to_string()),
-        Constant::Prefab(p)=>{
-            add("constant_typepath",p.path.to_string());
-            for (_,v) in p.vars.iter(){
-                collect_type_constants(v,source,paths,depth+1,budget,truncated);
-                if *budget==0{*truncated=true;break;}
-            }
-        },
-        Constant::List(args)|Constant::Call(_,args)=>{
-            for (key,value) in args.iter(){
-                collect_type_constants(key,source,paths,depth+1,budget,truncated);
-                if let Some(v)=value{collect_type_constants(v,source,paths,depth+1,budget,truncated);}
-                if *budget==0{*truncated=true;break;}
-            }
-        },
-        Constant::New{type_,args}=>{
-            if let Some(p)=type_{
-                add("constant_constructor",p.path.to_string());
-                for (_,v) in p.vars.iter(){
-                    collect_type_constants(v,source,paths,depth+1,budget,truncated);
-                    if *budget==0{*truncated=true;break;}
-                }
-            }
-            if let Some(args)=args{
-                for (key,value) in args.iter(){
-                    collect_type_constants(key,source,paths,depth+1,budget,truncated);
-                    if let Some(v)=value{collect_type_constants(v,source,paths,depth+1,budget,truncated);}
-                    if *budget==0{*truncated=true;break;}
-                }
-            }
-        },
-        // Strings/resources are deliberately not interpreted as type paths.
-        _=>{}
-    }
-}
+use super::type_constant_paths::collect_type_constants;
 pub(super) fn type_move_constants(ctx:&dm::Context,tree:&ObjectTree,source:&str,destination:&str,offset:usize,limit:usize)->Value{
     const MAX_WORK:usize=1_000_000;
     let mut work=0usize;let mut rows=Vec::new();let mut bytes=0usize;
