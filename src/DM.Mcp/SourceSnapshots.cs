@@ -156,7 +156,7 @@ internal sealed class SourceSnapshots(Workspace workspace)
         }
         finally{control.Release();}
     }
-    private (Edge[] includes,Edge[] macros,int external) ReadEdges(JsonElement data,CancellationToken token)
+    private (Edge[] includes,Edge[] macros,int external) ReadEdges(SnapshotExport data,CancellationToken token)
     {
         string? Local(string? path)=>path is not null&&Path.IsPathFullyQualified(path)&&Inside(workspace.Root,path)?Relative(path):null;
         string?[]? paths=null;
@@ -289,7 +289,7 @@ internal sealed class SourceSnapshots(Workspace workspace)
             bool rebuildAfterEdit=false;
             // Finish is also used by verified warm-up, inside the workspace
             // gate and before the fresh worker can be installed as resident.
-            async Task<string> Finish(JsonElement graph,CancellationToken checkToken)
+            async Task<string> Finish(SnapshotExport graph,CancellationToken checkToken)
             {
             var afterScanStarted=Stopwatch.GetTimestamp();
             var after=await ScanFiles(checkToken);
@@ -439,7 +439,7 @@ internal sealed class SourceSnapshots(Workspace workspace)
                 coverage="Fresh parse between two bounded workspace source/config SHA-256 scans. Observed file inventory and include/macro edges participate in the fingerprint. External/untracked files are not hashed; parser observations may omit other inputs. This is not a transactional snapshot or permission to reuse resolved semantic shards. Each page performs a fresh observation."});
             }
             string? verifiedObservation=null;
-            async Task<(bool accepted,int[]? restoreIndices)> Accept(JsonElement graph,CancellationToken checkToken)
+            async Task<(bool accepted,int[]? restoreIndices)> Accept(SnapshotExport graph,CancellationToken checkToken)
             {
                 verifiedObservation=await Finish(graph,checkToken);
                 using var doc=JsonDocument.Parse(verifiedObservation);
