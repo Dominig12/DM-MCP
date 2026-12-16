@@ -240,7 +240,14 @@ internal static class TypeMoveSourceRanges
             int start=range.range.startColumn-1,end=range.range.endColumnExclusive-1,name=range.nameColumn-1;
             var edit=pieces.Where(s=>start>=s.offset&&end<=s.offset+s.length&&start<end).ToArray();
             var query=pieces.Where(s=>name>=s.offset&&name<s.offset+s.length).ToArray();
-            if(edit.Length!=1||query.Length!=1||query[0].line!=declarationLine)continue;
+            if(edit.Length!=1||query.Length!=1)continue;
+            // Last bare parameter's AST point can be on the next-line
+            // closing delimiter. Its identity is still checked at its
+            // actual name token using the native definition query.
+            bool followingDelimiter=!returnDeclaration&&query[0].line+1==declarationLine&&
+                lines[declarationLine-1].TrimStart().StartsWith(')')&&
+                lines[query[0].line-1][(name-query[0].offset)..].TrimEnd().EndsWith(row.GetProperty("declarationName").GetString()!,StringComparison.Ordinal);
+            if(query[0].line!=declarationLine&&!followingDelimiter)continue;
             var physicalRange=new SourceRange(start-edit[0].offset+1,end-edit[0].offset+1);
             matches.Add(new(new(physicalRange,name-query[0].offset+1,range.expectedText,range.newText),edit[0].line,query[0].line));
         }
