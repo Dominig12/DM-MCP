@@ -1197,7 +1197,7 @@ impl PositionIndex{
             let mut relatives=Vec::new();
             // The nearest enclosing physical statement must itself be
             // an exact header. Non-header statements break this chain.
-            let mut nesting:Vec<(usize,Option<(String,u32,u32)>)>=Vec::new();
+            let mut nesting:Vec<(&str,Option<(String,u32,u32)>)>=Vec::new();
             for (index,line) in data.split(|b|*b==b'\n').enumerate(){
                 if line.len()>2048||!line.is_ascii(){nesting.clear();continue;}
                 let text=std::str::from_utf8(line).expect("ASCII");
@@ -1205,11 +1205,22 @@ impl PositionIndex{
                 if header.is_empty(){continue;}
                 let indent=text.len()-text.trim_start().len();
                 let Some(line_number)=u32::try_from(index+1).ok()else{limited=true;break;};
-                while nesting.last().is_some_and(|(level,_)|*level>=indent){nesting.pop();}
+                let prefix=&text[..indent];
+                let uniform=prefix.bytes().all(|b|b==b' ')||prefix.bytes().all(|b|b==b'\t');
+                // Compare exact prefix bytes, never visual tab widths.
+                // Incompatible indentation breaks the covered chain.
+                let mut incompatible=false;
+                while let Some((parent,_))=nesting.last(){
+                    if parent.len()<indent{
+                        if prefix.starts_with(*parent){break;}
+                        incompatible=true;
+                    }else if !parent.starts_with(prefix){incompatible=true;}
+                    nesting.pop();
+                }
                 let mut scope=None;
                 if indent==0&&super::within_move_path(header,source)&&super::valid_move_path(header)&&tree.find(header).is_some(){
                     scope=Some((header.to_owned(),line_number,line_number));
-                }else if indent>0&&text[..indent].bytes().all(|b|b==b' ')&&
+                }else if indent>0&&uniform&&!incompatible&&
                     !header.starts_with('/')&&super::valid_move_path(&format!("/{header}"))&&
                     !header.split('/').any(|p|matches!(p,"var"|"proc"|"verb")){
                     if let Some((_,Some((parent,anchor,parent_line))))=nesting.last(){
@@ -1223,7 +1234,7 @@ impl PositionIndex{
                     }
                 }
                 if nesting.len()>=64{limited=true;break;}
-                nesting.push((indent,scope));
+                nesting.push((prefix,scope));
                 // Explicit absolute member syntax only, at column one.
                 // The owner prefix, not the member or its typed suffix,
                 // is the range to migrate.
@@ -1355,7 +1366,7 @@ impl PositionIndex{
             "activeAbsoluteHeaders":verified,"additionalActiveHeaders":reopened,
             "scanLimited":limited||scanned!=total_files||failed>0||excluded>0||diagnostics>0,
             "complete":false,"writesPerformed":false,"safeToApply":false,
-            "coverage":"Exact standalone absolute type headers in up to 64 observed DM files, 16 MiB source and 128 retained rows. Reconciles active same-line tree-path annotations or original type location plus type-path annotation. Inactive, macro, complex or ambiguous text is review-only. Also observes explicit absolute members and simple space-indented relative headers under confirmed absolute ancestor headers. Relative roots outside such anchors, repeated include contexts, macro provenance and all declaration reopenings are not covered. No edits."}))
+            "coverage":"Exact standalone absolute type headers in up to 64 observed DM files, 16 MiB source and 128 retained rows. Reconciles active same-line tree-path annotations or original type location plus type-path annotation. Inactive, macro, complex or ambiguous text is review-only. Also observes explicit absolute members and simple uniformly space- or tab-indented relative headers under confirmed absolute ancestor headers. Relative roots outside such anchors, repeated include contexts, macro provenance and all declaration reopenings are not covered. No edits."}))
     }
 
     pub(super) fn export_shard(&mut self,ctx:&dm::Context,tree:&ObjectTree,history:&DefineHistory,q:&Value,

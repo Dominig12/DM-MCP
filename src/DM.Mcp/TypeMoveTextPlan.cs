@@ -269,6 +269,7 @@ internal static class TypeMoveTextPlan
                 if(headerEvidence.GetProperty("memberOmittedRows").GetInt32()!=0)review.Add(new {inventory="type_move_headers",reason="absolute_member_inventory_truncated"});
                 if(relatives.GetArrayLength()+headerEvidence.GetProperty("relativeOmittedRows").GetInt32()!=headerEvidence.GetProperty("relativeTotalObserved").GetInt32())
                     return Reject("review_only","invalid_relative_header_inventory_count");
+                var verifiedRelativeParents=new Dictionary<(string file,int line),(string path,string prefix,int anchorLine,string anchorPath)>();
                 foreach(var relative in relatives.EnumerateArray())
                 {
                     if(relative.GetProperty("status").GetString()!="covered_by_absolute_ancestor")
@@ -291,6 +292,22 @@ internal static class TypeMoveTextPlan
                         !candidates.Any(e=>Paths.Equals(e.file,physical.file)&&e.sha256==physical.sha256&&e.line==anchorLine&&
                             e.startColumn==1&&e.expectedText==anchor&&e.newText==destinationPath+anchor[path.Length..]))
                         return Reject("review_only","relative_header_anchor_mismatch");
+                    var prefix=physical.lines[line-1][..(column-1)];
+                    if(!(prefix.All(c=>c==' ')||prefix.All(c=>c=='\t')))
+                        return Reject("review_only","relative_header_mixed_indent");
+                    string parentPath,parentPrefix;
+                    if(parentLine==anchorLine){parentPath=anchor;parentPrefix="";}
+                    else
+                    {
+                        if(!verifiedRelativeParents.TryGetValue((physical.file,parentLine),out var parent)||
+                            parent.anchorLine!=anchorLine||parent.anchorPath!=anchor)
+                            return Reject("review_only","relative_header_parent_unverified");
+                        parentPath=parent.path;parentPrefix=parent.prefix;
+                    }
+                    if(prefix.Length<=parentPrefix.Length||!prefix.StartsWith(parentPrefix,StringComparison.Ordinal)||
+                        old!=parentPath+"/"+spelling||
+                        !verifiedRelativeParents.TryAdd((physical.file,line),(old,prefix,anchorLine,anchor)))
+                        return Reject("review_only","relative_header_parent_mismatch");
                     relativeCoverage.Add(new {file=physical.file,line,path=old,projectedPath=target,anchorLine,anchorPath=anchor,
                         status="covered_by_absolute_ancestor",additionalEditRequired=false});
                     if(relative.GetProperty("primaryDeclaration").GetBoolean())

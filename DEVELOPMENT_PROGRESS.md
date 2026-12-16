@@ -373,3 +373,7 @@ IMPLEMENTED (pending CI): bounded multiline list initializer adapter preserves p
 ## Type Move: relative descendants under an absolute anchor
 
 IMPLEMENTED (pending CI): bounded source scanner observes simple space-indented relative child headers beneath an active absolute ancestor and validates each chain link against native TreePath annotations. The host checks exact physical spelling, original hash and staged ancestor range, accounts primary relative declaration inventory rows separately without redundant edits, and retains review-only evidence otherwise. Regression expects one physical edit moving a three-type subtree with unchanged isolated type shape. Build #128 passed the absolute field regression but failed final multiline parameter coordinates; c63df5c repairs delimiter-vs-token coordinates and preserves diagnostic evidence, integrated into both branches separately.
+
+## Type Move: exact relative nesting prefixes and tab support
+
+IMPLEMENTED (pending CI): relative-header scan compares exact whitespace prefixes and accepts uniform tab indentation as well as spaces. Host independently checks each retained parent link, strict prefix extension, projected full path and common staged anchor, rather than trusting an ancestor-only relationship. Added tab-indented three-type subtree regression. Mixed indentation and ambiguous lexical chains remain outside automatic coverage.
