@@ -494,6 +494,10 @@ internal sealed class SourceSnapshots(Workspace workspace)
                         macroUseSites=macroSites.GetValueOrDefault(file)};
                 }).ToArray();
             var candidateImpact=MacroCandidateSnapshot.Compare(previous.replacementCandidates,changed,token);
+            // Candidate impacts remain advisory. Combine both projections
+            // when a fresh comparison is requested; absence of evidence
+            // must never authorize selective semantic reuse.
+            var candidateFiles=candidateImpact.files.ToDictionary(file=>file.file,Paths);
             string? analyzerHash=null;
             object? freshComparison=null;
             if(expectedFreshProjectionFingerprint is not null&&!compareFresh)
@@ -515,6 +519,10 @@ internal sealed class SourceSnapshots(Workspace workspace)
                         throw new InvalidOperationException("Fresh macro projection changed; restart comparison.");
                     var delta=MacroCandidateSnapshot.Difference(previous.replacementCandidates,fresh,token);
                     var currentImpact=MacroCandidateSnapshot.Compare(fresh,changed,token);
+                    var freshFiles=currentImpact.files.ToDictionary(file=>file.file,Paths);
+                    var union=candidateFiles.Keys.Union(freshFiles.Keys,Paths).Order(StringComparer.Ordinal)
+                        .Select(file=>new {file,previousCandidate=candidateFiles.GetValueOrDefault(file),
+                            currentCandidate=freshFiles.GetValueOrDefault(file)}).ToArray();
                     freshComparison=new {status="compared",baselineProjectionFingerprint=previous.replacementCandidateFingerprint,
                         freshProjectionFingerprint=projectionFingerprint,delta.scanLimited,
                         analyzerMatches=analyzerHash==previous.analyzerSha256,
@@ -523,6 +531,7 @@ internal sealed class SourceSnapshots(Workspace workspace)
                         currentCandidateImpact=new {currentImpact.rootMacroNames,currentImpact.candidateDependentNames,
                             currentImpact.examinedEdges,currentImpact.walkLimited,currentImpact.depthBoundary,currentImpact.scanLimited,
                             files=Page(currentImpact.files,offset,limit)},
+                        combinedCandidateImpact=Page(union,offset,limit),
                         complete=false,expansionVerified=false,semanticReuseAllowed=false};
                 }
             }
