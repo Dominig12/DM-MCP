@@ -101,3 +101,14 @@ python tests/benchmark_observations.py dist/app/dm-mcp.exe --runs 3 --output dis
 ```
 
 Compare three RPCs in isolated hosts on the same checkout: initial fingerprint, second observed-file page, and type navigation. Baseline uses independent fresh observations; retained mode uses retainWorker=true and expectedFingerprint. Compare fingerprints, observed pages and full type results except session revision. The isolated fixture requires three versus one native worker starts; the pinned BlueMoon run records actual coverage fallback and does not require the optimization to succeed. Timings are not pass/fail thresholds. Reports include phase medians, individual samples, hash concurrency and process telemetry. The CI artifacts are `observation-benchmark-win-x64`, `observation-benchmark-linux-x64` and `bluemoon-observation-benchmark`. Actual measurements are pending the new CI run.
+
+### First verified observation benchmark results (159b54e)
+
+| Scenario | Fresh | Retained/pinned | Native parse starts |
+| --- | ---: | ---: | ---: |
+| Linux fixture, median of three pairs | 172.495 ms | 105.466 ms | 3 / 1 |
+| Pinned BlueMoon, one pair | 22,822.785 ms | 8,879.011 ms | 3 / 1 |
+| BlueMoon second page | 8,072.218 ms | 726.212 ms | |
+| BlueMoon following type query | 6,597.409 ms | 37.430 ms | |
+
+Both comparisons passed exact semantic equivalence checks. Linux fixture time fell by 38.9%; BlueMoon combined scenario time fell by 61.1%. These are scenario-specific observations, not a general throughput or incremental parser speedup. See [core CI](https://github.com/Dominig12/DM-MCP/actions/runs/49790927132) and [BlueMoon CI](https://github.com/Dominig12/DM-MCP/actions/runs/49790927103). Windows results pending at observation.
