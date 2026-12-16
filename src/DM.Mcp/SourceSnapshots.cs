@@ -457,7 +457,8 @@ internal sealed class SourceSnapshots(Workspace workspace)
         return new {total=all.Length,offset=start,returned=page.Count,nextOffset=end<all.Length&&end>start?(int?)end:null,
             oversizedItem=end==start&&start<all.Length,items=page};
     }
-    internal async Task<string> Compare(string? expectedSnapshot,string? expectedFingerprint,int offset,int limit,CancellationToken token)
+    internal async Task<string> Compare(string? expectedSnapshot,string? expectedFingerprint,int offset,int limit,CancellationToken token,
+        bool compareFresh=false,string? expectedFreshProjectionFingerprint=null)
     {
         await control.WaitAsync(token);
         try
@@ -495,7 +496,50 @@ internal sealed class SourceSnapshots(Workspace workspace)
             var candidateImpact=previous.replacementCandidates is { } candidates?
                 MacroCandidateSnapshot.Compare(candidates,changed,token):null;
             string? analyzerHash=null;
-            try{analyzerHash=await HashFile(Analyzer(),token);}catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or InvalidOperationException){}
+            object? freshComparison=null;
+            if(expectedFreshProjectionFingerprint is not null&&!compareFresh)
+                throw new ArgumentException("Fresh projection fingerprint requires compareFresh.");
+            if(compareFresh&&previous.replacementCandidates is { } baselineCandidates)
+            {
+                var analyzer=Analyzer();
+                analyzerHash=await HashFile(analyzer,token);
+                var graph=await workspace.ExportSnapshotDependencies(analyzer,revision,token);
+                var verified=await ScanFiles(token);
+                if(Fingerprint(verified.files)!=fingerprint||verified.skippedLinks!=now.skippedLinks||
+                    verified.skippedVcs!=now.skippedVcs||workspace.CurrentRevision!=revision||
+                    analyzerHash!=await HashFile(analyzer,token))
+                    throw new InvalidOperationException("Sources or analyzer changed during fresh comparison; retry.");
+                var fresh=MacroCandidateSnapshot.Capture(graph,workspace.Root,verified.files,token);
+                if(fresh is null)
+                    freshComparison=new {status="worker_unsupported",semanticReuseAllowed=false};
+                else
+                {
+                    var projectionFingerprint=SemanticDependencyIndex.Fingerprint(fresh);
+                    if(expectedFreshProjectionFingerprint is not null&&expectedFreshProjectionFingerprint!=projectionFingerprint)
+                        throw new InvalidOperationException("Fresh macro projection changed; restart comparison.");
+                    var delta=MacroCandidateSnapshot.Difference(baselineCandidates,fresh,token);
+                    var currentImpact=MacroCandidateSnapshot.Compare(fresh,changed,token);
+                    freshComparison=new {status="compared",baselineProjectionFingerprint=previous.replacementCandidateFingerprint,
+                        freshProjectionFingerprint=projectionFingerprint,delta.scanLimited,
+                        analyzerMatches=analyzerHash==previous.analyzerSha256,
+                        observedProjectionEqual=delta.definitions.Length==0&&delta.edges.Length==0&&delta.uses.Length==0,
+                        definitions=Page(delta.definitions,offset,limit),edges=Page(delta.edges,offset,limit),uses=Page(delta.uses,offset,limit),
+                        currentCandidateImpact=new {currentImpact.rootMacroNames,currentImpact.candidateDependentNames,
+                            currentImpact.examinedEdges,currentImpact.walkLimited,currentImpact.depthBoundary,currentImpact.scanLimited,
+                            files=Page(currentImpact.files,offset,limit)},
+                        complete=false,expansionVerified=false,semanticReuseAllowed=false};
+                }
+            }
+            else
+            {
+                if(compareFresh)freshComparison=new {status="baseline_projection_unavailable",semanticReuseAllowed=false};
+                try{analyzerHash=await HashFile(Analyzer(),token);}catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or InvalidOperationException){}
+            }
+            if(expectedFreshProjectionFingerprint is not null&&
+                (freshComparison is null||!compareFresh||previous.replacementCandidates is null))
+                throw new InvalidOperationException("No fresh macro projection is available.");
+            if(workspace.CurrentRevision!=revision)
+                throw new InvalidOperationException("Workspace changed during comparison; retry.");
             return JsonSerializer.Serialize(new {snapshot=Identity(loaded),currentFingerprint=fingerprint,revision,
                 analyzerMatches=analyzerHash is null?(bool?)null:analyzerHash==previous.analyzerSha256,
                 summary=new {added=rows.Count(r=>r.status=="added"),removed=rows.Count(r=>r.status=="removed"),modified=rows.Count(r=>r.status=="modified"),
@@ -505,8 +549,8 @@ internal sealed class SourceSnapshots(Workspace workspace)
                     candidateImpact.rootMacroNames,candidateImpact.candidateDependentNames,candidateImpact.examinedEdges,
                     candidateImpact.walkLimited,candidateImpact.depthBoundary,candidateImpact.scanLimited,
                     files=Page(candidateImpact.files,offset,limit),complete=false,expansionVerified=false,semanticReuseAllowed=false},
-                semanticReuseAllowed=false,currentSkippedLinks=now.skippedLinks,
-                coverage="Content diff and historical dependency candidates only. Separate macro replacement candidate impact is diagnostic and may be absent from older snapshots. Selected source extensions are hashed; new directives, external files, skipped links, inactive branches, unrecognized macro locations and runtime dependencies are not resolved. Matching fingerprints do not prove AST validity."});
+                freshReplacementComparison=freshComparison,semanticReuseAllowed=false,currentSkippedLinks=now.skippedLinks,
+                coverage="Content diff and historical dependency candidates only. Separate macro replacement candidate impact is diagnostic and may be absent from older snapshots. Optional fresh comparison parses current sources and compares observed projections only; equality is not proof of semantic equivalence. Selected source extensions are hashed; new directives, external files, skipped links, inactive branches, unrecognized macro locations and runtime dependencies are not resolved. Matching fingerprints do not prove AST validity."});
         }
         finally{control.Release();}
     }
