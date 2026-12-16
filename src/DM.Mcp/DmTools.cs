@@ -100,6 +100,14 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> FindMacroUses(string name, string file = "", int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
         => workspace.Graph("pp_uses", file, name, false, offset, limit, cancellationToken);
 
+    [McpServerTool(Name = "dm_get_macro_dependencies"), Description("Walk bounded candidate macro-name dependencies from historical replacement identifiers. Direction outgoing finds possible providers; incoming finds possible dependents. Includes shortest witnesses and root cycle evidence, not resolved expansion edges. Depth 1..16.")]
+    public Task<string> MacroDependencies(string name,string direction="outgoing",int maxDepth=3,int offset=0,int limit=30,long? expectedRevision=null,CancellationToken cancellationToken=default)
+    {
+        if(string.IsNullOrWhiteSpace(name)||direction is not ("outgoing" or "incoming")||maxDepth is <1 or >16)
+            throw new ArgumentException("Expected a macro name, incoming/outgoing direction and depth 1..16.");
+        return workspace.Graph("pp_macro_dependencies",direction,name,false,offset,limit,cancellationToken,depth:maxDepth,expectedRevision:expectedRevision);
+    }
+
     [McpServerTool(Name = "dm_get_includes"), Description("List resolved active include directives (DM, DMM, DMF, DMS) with source and target paths. Filter by file and direction outgoing, incoming or both; empty file lists all.")]
     public Task<string> GetIncludes(string file = "", string direction = "both", int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
         => workspace.Graph("pp_includes", file, direction, false, offset, limit, cancellationToken);
