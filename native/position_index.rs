@@ -1602,7 +1602,7 @@ impl PositionIndex{
     }
     // Evidence only: the branch preprocessor annotates observed macro
     // use/definition spans but does not expose a complete expansion trace.
-    fn source_origin(f:&FileAnnotations,point:&Value)->Result<Value,String>{
+    fn source_origin(f:&FileAnnotations,point:&Value,sha256:&str)->Result<Value,String>{
         let line=point["line"].as_u64().filter(|n|*n>0&&*n<=u32::MAX as u64).ok_or("Invalid line")? as u32;
         let start=point["startColumn"].as_u64().filter(|n|*n>0&&*n<=u16::MAX as u64).ok_or("Invalid startColumn")? as u16;
         let end=point["endColumnExclusive"].as_u64().filter(|n|*n>start as u64&&*n<=u16::MAX as u64).ok_or("Invalid endColumnExclusive")? as u16;
@@ -1639,7 +1639,7 @@ impl PositionIndex{
         }
         let status=if limited||f.errors>0{"incomplete"}else if overlaps.is_empty(){"no_macro_overlap_observed"}else{"macro_overlap_observed"};
         Ok(json!({"status":status,"line":line,"startColumn":start,"endColumnExclusive":end,
-            "sourceText":&physical[start as usize-1..end as usize-1],"sha256":format!("{:x}",Sha256::digest(&f.source)),
+            "sourceText":&physical[start as usize-1..end as usize-1],"sha256":sha256,
             "macroOverlaps":overlaps,"annotationsInspected":inspected,"scanLimited":limited,
             "annotationDiagnostics":f.errors,"branchIncludes":f.branch_includes,
             "complete":false,"preprocessorOriginVerified":false,"safeToApply":false,
@@ -1679,7 +1679,22 @@ impl PositionIndex{
         }
         let point:Value=serde_json::from_str(q["name"].as_str().unwrap_or("{}")).map_err(|e|e.to_string())?;
         if q["method"]=="native_source_origin"{
-            let mut result=Self::source_origin(f,&point)?;
+            let sha256=format!("{:x}",Sha256::digest(&f.source));
+            if let Some(ranges)=point.get("ranges"){
+                let ranges=ranges.as_array().filter(|v|!v.is_empty()&&v.len()<=8)
+                    .ok_or("Expected 1..8 source ranges")?;
+                let mut items=Vec::with_capacity(ranges.len());
+                let mut bytes=0usize;
+                for range in ranges{
+                    let row=Self::source_origin(f,range,&sha256)?;
+                    bytes+=row.to_string().len();
+                    if bytes>256*1024{return Err("Source origin batch exceeds response budget".into());}
+                    items.push(row);
+                }
+                return Ok(json!({"file":path,"sha256":sha256,"items":items,
+                    "returned":items.len(),"complete":false,"preprocessorOriginVerified":false,"safeToApply":false}));
+            }
+            let mut result=Self::source_origin(f,&point,&sha256)?;
             result["file"]=json!(path);
             return Ok(result);
         }
