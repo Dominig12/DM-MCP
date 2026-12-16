@@ -171,9 +171,12 @@ public sealed class DmTools(Workspace workspace)
         return includeSourceRanges?await TypeMoveSourceRanges.Enrich(workspace,preview,true,cancellationToken):preview;
     }
 
-    [McpServerTool(Name = "dm_prepare_type_move_text_plan"), Description("Stage a bounded partial type-move dry run from internally verified absolute declaration/expression ranges. Aggregates first pages of typed, expression and constant evidence, deduplicates edits and calculates output hashes with the shared text engine. No plan ID, semantic authorization, maps or source writes.")]
-    public Task<string> PrepareTypeMoveTextPlan(string path,string destinationPath,long? expectedRevision=null,CancellationToken cancellationToken=default)
-        =>TypeMoveTextPlan.Build(workspace,path,destinationPath,expectedRevision,cancellationToken);
+    [McpServerTool(Name = "dm_prepare_type_move_text_plan"), Description("Stage a bounded partial type-move dry run from internally verified absolute declaration/expression ranges. Aggregates first pages of typed, expression and constant evidence, deduplicates edits and calculates output hashes with the shared text engine. Optional semanticCheck trials the partial candidate set in an isolated copy and compares type paths, parent edges and member inventories. No plan ID, semantic authorization, maps or source writes.")]
+    public async Task<string> PrepareTypeMoveTextPlan(string path,string destinationPath,long? expectedRevision=null,bool semanticCheck=false,CancellationToken cancellationToken=default)
+    {
+        var preview=await TypeMoveTextPlan.Build(workspace,path,destinationPath,expectedRevision,cancellationToken);
+        return semanticCheck?await TypeMoveSemanticProbe.Enrich(workspace,preview,cancellationToken):preview;
+    }
 
     [McpServerTool(Name = "dm_get_type_move_dependencies"), Description("Read-only bounded typed-declaration dependencies for a projected type subtree move: fields, procedure parameters and declared return types, including global scope and internal owners. Independent pagination. Not expression/local/map references or verified edit ranges. Pass expectedRevision for pages.")]
     public Task<string> TypeMoveDependencies(string path,string destinationPath,int offset=0,int limit=30,long? expectedRevision=null,CancellationToken cancellationToken=default)

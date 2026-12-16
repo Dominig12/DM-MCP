@@ -183,3 +183,7 @@ IMPLEMENTED (pending CI): TypeMoveSourceRanges optional enrichment for declarati
 ## Type Move: partial text staging
 
 IMPLEMENTED (pending CI): TypeMoveTextPlan aggregates bounded first pages of four inventories under one revision, stages internally verified physical ranges via RefactoringText, coalesces duplicates, rejects collisions/overlaps/stale hashes and reports before/after hashes plus explicit unsupported evidence. Regression independently reconstructs candidate bytes, checks hashes, unchanged source and destination collision refusal. No write permission or semantic receipt. a68fb98 builds still running and 680c0f0 queued at observation. Next: broaden range coverage and map/override inventory, then isolated semantic validation.
+
+## Type Move: isolated structural trial
+
+IMPLEMENTED (pending CI): TypeMoveSemanticProbe optional semanticCheck for partial text plans, shared bounded source snapshot, isolated original/modified native parses, internal fail-closed whole-type shape inventory, projected type paths/actual parent edges/own member declaration and definition counts, bounded mismatch reports and input recheck. Tests exercise an isolated same-parent move and a deliberately incomplete migration. a68fb98 Linux passed at observation; Windows/BlueMoon running. No write permission or receipt. Effective bindings, typed signatures, map overrides and declaration reopenings still require coverage.

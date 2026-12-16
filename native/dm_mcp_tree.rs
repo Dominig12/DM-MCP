@@ -48,6 +48,35 @@ fn page(mut items: Vec<Value>, offset: usize, limit: usize) -> Value {
     json!({"total":total,"offset":offset,"nextOffset":if next<total && next>offset {Some(next)}else{None},
            "oversizedItem":next==offset && offset<total,"items":items})
 }
+// Internal isolated-probe inventory. Fail closed on capacity rather than
+// comparing two silently truncated type trees. This is structural evidence,
+// not an inventory of resolved body references or effective member bindings.
+fn type_move_shape(tree:&ObjectTree)->Result<Value,String>{
+    const MAX_TYPES:usize=8192;
+    const MAX_MEMBERS:usize=100_000;
+    const MAX_BYTES:usize=4*1024*1024;
+    let mut rows=BTreeMap::new();let mut members=0usize;let mut bytes=0usize;
+    for ty in tree.iter_types(){
+        if rows.len()>=MAX_TYPES{return Err("Type move shape type capacity exceeded".into());}
+        members=members.saturating_add(ty.vars.len()).saturating_add(ty.procs.len());
+        if members>MAX_MEMBERS{return Err("Type move shape member capacity exceeded".into());}
+        let mut fields:BTreeMap<String,bool>=BTreeMap::new();
+        for (name,field) in &ty.vars{fields.insert(name.to_string(),field.declaration.is_some());}
+        let mut procedures:BTreeMap<String,Value>=BTreeMap::new();
+        for (name,group) in &ty.procs{
+            members=members.saturating_add(group.value.len());
+            if members>MAX_MEMBERS{return Err("Type move shape definition capacity exceeded".into());}
+            procedures.insert(name.to_string(),json!({"declared":group.declaration.is_some(),"definitions":group.value.len()}));
+        }
+        let path=if ty.is_root(){"/".to_owned()}else{ty.path.clone()};
+        let parent=ty.parent_type().map(|p|if p.is_root(){"/".to_owned()}else{p.path.clone()});
+        let row=json!({"path":path,"parent":parent,"fields":fields,"procedures":procedures});
+        bytes=bytes.saturating_add(row.to_string().len());
+        if bytes>MAX_BYTES{return Err("Type move shape export capacity exceeded".into());}
+        rows.insert(path,row);
+    }
+    Ok(json!({"types":rows.into_values().collect::<Vec<_>>(),"membersInspected":members}))
+}
 fn valid_move_path(path:&str)->bool{
     path.len()<=1024&&path.starts_with('/')&&path[1..].split('/').count()<=64&&
         path[1..].split('/').all(|part|!part.is_empty()&&part.len()<=128&&
@@ -664,6 +693,11 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse
         result["parseErrors"]=json!(errors);
         result["partial"]=json!(errors>0);
         if result.to_string().len()>12*1024*1024{return Err("Semantic environment export capacity exceeded".into());}
+        return Ok(result);
+    }
+    if method=="type_move_shape"{
+        let mut result=type_move_shape(tree)?;
+        result["parseErrors"]=json!(errors);
         return Ok(result);
     }
     if method.starts_with("pp_") {
