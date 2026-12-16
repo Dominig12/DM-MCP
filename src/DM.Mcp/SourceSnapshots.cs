@@ -49,7 +49,7 @@ internal sealed class SourceSnapshots(Workspace workspace)
     private async Task<Scan> ScanFiles(CancellationToken token)
     {
         var pending=new Stack<string>();pending.Push(workspace.Root);
-        var entries=new List<Entry>();
+        var candidates=new List<(string path,string relative,long length,DateTime modified)>();
         long total=0;int examined=0,links=0,vcs=0;
         while(pending.TryPop(out var folder))
         {
@@ -67,17 +67,32 @@ internal sealed class SourceSnapshots(Workspace workspace)
                 if(!Extensions.Contains(Path.GetExtension(path)))continue;
                 var before=new FileInfo(path);
                 var length=before.Length;var modified=before.LastWriteTimeUtc;
-                if(entries.Count>=MaxFiles||length>64L*1024*1024||total+length>2L*1024*1024*1024)
+                if(candidates.Count>=MaxFiles||length>64L*1024*1024||total+length>2L*1024*1024*1024)
                     throw new InvalidOperationException("Snapshot source file/count/total byte limit exceeded.");
-                var hash=await HashFile(path,token);
-                var after=new FileInfo(path);
-                if(length!=after.Length||modified!=after.LastWriteTimeUtc)
-                    throw new InvalidOperationException("Source changed during fingerprint scan: "+Relative(path));
-                entries.Add(new(Relative(path),length,hash));total+=length;
+                candidates.Add((path,Relative(path),length,modified));total+=length;
             }
         }
-        entries.Sort((a,b)=>StringComparer.Ordinal.Compare(a.file,b.file));
-        return new(entries.ToArray(),total,links,vcs);
+        // Establish deterministic ordering and enforce all inventory limits
+        // before opening any parallel streams. Both independent hash scans
+        // remain mandatory; timestamps are not used as cached fingerprints.
+        candidates.Sort((a,b)=>StringComparer.Ordinal.Compare(a.relative,b.relative));
+        var entries=new Entry[candidates.Count];
+        await Parallel.ForEachAsync(Enumerable.Range(0,candidates.Count),new ParallelOptions {
+            CancellationToken=token,MaxDegreeOfParallelism=workspace.Options.SnapshotHashConcurrency
+        },async (i,ct)=>{
+            var item=candidates[i];
+            void Check()
+            {
+                var info=new FileInfo(item.path);
+                if((info.Attributes&FileAttributes.ReparsePoint)!=0||info.Length!=item.length||info.LastWriteTimeUtc!=item.modified)
+                    throw new InvalidOperationException("Source changed during fingerprint scan: "+item.relative);
+            }
+            Check();
+            var hash=await HashFile(item.path,ct);
+            Check();
+            entries[i]=new(item.relative,item.length,hash);
+        });
+        return new(entries,total,links,vcs);
     }
     internal async Task<(string fingerprint,int skippedLinks,long revision)> ObserveBuildSources(CancellationToken token)
     {
