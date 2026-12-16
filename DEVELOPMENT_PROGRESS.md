@@ -231,3 +231,7 @@ IMPLEMENTED (pending CI): typed dependency inventory includes an own source-back
 ## Batched dev integration
 
 The persistent dev branch contains three implementation commits (69d54b6, d9e9c5d, 7856ddc) and this contract/documentation reconciliation. Main is integrated only at batch boundaries via a non-forced fast-forward lease; both existing CI workflows trigger on main. At review, f9dfc7e workflows had failed at native resource compilation; serialization repair included in the batch. No local execution or CI success is claimed for the new batch. Both branches retain the same history after successful integration.
+
+## CI repair and type move inventory accounting
+
+229a43e Linux integration (49756946636 / 153282010132) passed native compilation and reached the late navigation test, but failed at line 915: the typed-field regression reused the original field-reference result variable for a definition response. The actual edited reference result contained one expected read. Renamed the declaration result and strengthened the retained field identity assertion. The text plan now rejects inconsistent page totals, premature termination and missing/duplicate range rows, and exposes observed-row inspection/verification counts separately from full migration completeness. Regression checks partial and multi-page inventories. No write permission or semantic equivalence claim. Pending CI.

@@ -9,7 +9,12 @@ internal static class TypeMoveTextPlan
         string expectedText,string newText,string symbolId);
     private const int PageSize=16,MaxPagesPerInventory=4;
     private sealed record Inventory(string kind,int totalObserved,int pageItems,int? nextOffset,bool scanLimited,int verified,int reviewOnly,
-        int pagesInspected,bool pageBudgetReached,bool oversizedItem,int omittedByInventoryCap);
+        int pagesInspected,bool pageBudgetReached,bool oversizedItem,int omittedByInventoryCap)
+    {
+        public int unvisitedObserved=>totalObserved-pageItems;
+        public bool allObservedRowsInspected=>unvisitedObserved==0&&nextOffset is null&&!scanLimited&&!oversizedItem&&omittedByInventoryCap==0;
+        public bool allObservedRowsVerified=>allObservedRowsInspected&&verified==pageItems&&reviewOnly==0;
+    }
     internal static async Task<string> Build(Workspace workspace,string path,string destinationPath,long? expectedRevision,CancellationToken token)
     {
         using var timeout=CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -52,22 +57,36 @@ internal static class TypeMoveTextPlan
                     int observed=page.GetProperty("totalObserved").GetInt32();
                     int omittedHere=page.GetProperty("omittedByInventoryCap").GetInt32();
                     if((total>=0&&total!=observed)||(omitted>=0&&omitted!=omittedHere)||
-                        page.GetProperty("offset").GetInt32()!=offset||count>PageSize)
+                        page.GetProperty("offset").GetInt32()!=offset||count>PageSize||
+                        observed<0||omittedHere<0||omittedHere>observed||offset<0||
+                        offset>observed-omittedHere||count>observed-omittedHere-offset)
                         return Reject("stale","inventory_pagination_changed");
                     total=observed;omitted=omittedHere;
                     pages++;items+=count;
                     scanLimited|=root.GetProperty("scanLimited").GetBoolean();
                     oversized|=page.GetProperty("oversizedItem").GetBoolean();
                     next=page.GetProperty("nextOffset").ValueKind==JsonValueKind.Number?page.GetProperty("nextOffset").GetInt32():null;
-                    if(next is not null&&(count==0||next.Value!=offset+count||next.Value>total))
+                    if(next is not null&&(count==0||next.Value!=offset+count||next.Value>=total-omitted))
                         return Reject("review_only","invalid_inventory_pagination");
+                    if(next is null&&!oversized&&offset+count!=total-omitted)
+                        return Reject("review_only","inventory_ended_before_retained_rows");
                     if(probe)
                     {
                         var ranges=root.GetProperty("sourceRanges");
-                        verified+=ranges.GetProperty("verified").GetInt32();
-                        reviewOnly+=ranges.GetProperty("reviewOnly").GetInt32();
-                        foreach(var item in ranges.GetProperty("items").EnumerateArray())
+                        int pageVerified=ranges.GetProperty("verified").GetInt32();
+                        int pageReview=ranges.GetProperty("reviewOnly").GetInt32();
+                        if(pageVerified<0||pageReview<0||pageVerified>count||pageReview!=count-pageVerified)
+                            return Reject("review_only","invalid_source_range_counts");
+                        var rangeItems=ranges.GetProperty("items");
+                        if(rangeItems.GetArrayLength()!=count)
+                            return Reject("review_only","missing_source_range_rows");
+                        var seen=new HashSet<int>();
+                        int verifiedRows=0;
+                        foreach(var item in rangeItems.EnumerateArray())
                         {
+                            int index=item.GetProperty("pageIndex").GetInt32();
+                            if(index<0||index>=count||!seen.Add(index))
+                                return Reject("review_only","invalid_source_range_index");
                             var range=item.GetProperty("range");
                             if(range.GetProperty("status").GetString()!="verified_source_candidate")
                             {
@@ -76,7 +95,12 @@ internal static class TypeMoveTextPlan
                                 continue;
                             }
                             candidates.Add(range.Deserialize<Edit>()!);
+                            verifiedRows++;
                         }
+                        if(verifiedRows!=pageVerified)
+                            return Reject("review_only","source_range_status_count_mismatch");
+                        verified+=pageVerified;
+                        reviewOnly+=pageReview;
                     }
                     else reviewOnly+=count;
                     if(candidates.Count>RefactoringText.MaxEdits*2)
@@ -119,6 +143,8 @@ internal static class TypeMoveTextPlan
             return JsonSerializer.Serialize(new {status="partial_text_candidates",revision,sourcePath=path,destinationPath,
                 edits=edits.Select((e,i)=>new {id=i+1,e.file,e.sha256,e.line,e.startColumn,e.endColumnExclusive,e.expectedText,e.newText,e.symbolId}),
                 files,inventories,reviewSites=review,duplicateObservations=candidates.Count-edits.Count,
+                allObservedRowsInspected=inventories.All(i=>i.allObservedRowsInspected),
+                allObservedRowsVerified=inventories.All(i=>i.allObservedRowsVerified),
                 mapsInspected=false,preprocessorOriginsVerified=false,allDeclarationReopeningsVerified=false,
                 complete=false,writesPerformed=false,safeToApply=false,
                 coverage="Up to four pages of sixteen rows per declaration, procedure expression, typed declaration and folded initializer inventory. Stages verified physical DM ranges, including simple typed fields, bare parameters and literal parent_type references. Reports unvisited pages and oversized or omitted evidence. No implicit parent-preserving insertion, map edits, macro origin proof, complete declaration coverage or semantic validation. No plan ID or apply endpoint."});

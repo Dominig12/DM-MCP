@@ -449,11 +449,11 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         typed_lines=(root/"other.dm").read_text(encoding="utf-8").splitlines()
         for field_name in ("external_link","internal_link","global_move_link"):
             field_line=next(i for i,s in enumerate(typed_lines) if s.strip().endswith("/"+field_name))
-            field=call("dm_get_definition",file="other.dm",line=field_line+1,column=typed_lines[field_line].index(field_name)+1)
-            assert len(field["items"])==1,field
-            symbol=field["items"][0]
-            assert symbol["kind"]=="var" and symbol["resolution"]=="field_declaration",field
-            assert symbol["owner"]==by_name[field_name]["owner"] and symbol["symbolId"]==by_name[field_name]["declarationSymbolId"],field
+            field_declaration=call("dm_get_definition",file="other.dm",line=field_line+1,column=typed_lines[field_line].index(field_name)+1)
+            assert len(field_declaration["items"])==1,field_declaration
+            symbol=field_declaration["items"][0]
+            assert symbol["kind"]=="var" and symbol["resolution"]=="field_declaration",field_declaration
+            assert symbol["owner"]==by_name[field_name]["owner"] and symbol["symbolId"]==by_name[field_name]["declarationSymbolId"],field_declaration
         ranged_dependencies=call("dm_get_type_move_dependencies",path="/datum/type_move_source",destinationPath="/datum/type_move_destination_parent/moved",limit=100,expectedRevision=move["revision"],includeSourceRanges=True)
         typed_ranges=ranged_dependencies["sourceRanges"]
         assert not typed_ranges["safeToApply"] and not typed_ranges["writesPerformed"],typed_ranges
@@ -527,6 +527,11 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert staged_move["status"]=="partial_text_candidates" and not staged_move["safeToApply"] and not staged_move["writesPerformed"],staged_move
         assert not staged_move["complete"] and not staged_move["mapsInspected"] and not staged_move["allDeclarationReopeningsVerified"],staged_move
         assert len(staged_move["inventories"])==4 and staged_move["edits"],staged_move
+        for inventory in staged_move["inventories"]:
+            assert inventory["verified"]+inventory["reviewOnly"]==inventory["pageItems"],inventory
+            assert inventory["unvisitedObserved"]==inventory["totalObserved"]-inventory["pageItems"],inventory
+            assert inventory["unvisitedObserved"]>=inventory["omittedByInventoryCap"],inventory
+        assert not staged_move["allObservedRowsVerified"],staged_move
         staged_dependencies=next(i for i in staged_move["inventories"] if i["kind"]=="type_move_dependencies")
         assert staged_dependencies["verified"]>=3 and staged_dependencies["pagesInspected"]==1,staged_dependencies
         for name in ("external_link","internal_link","consume_move","parent_type"):
@@ -551,6 +556,8 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         isolated_dependencies=next(i for i in isolated_move["inventories"] if i["kind"]=="type_move_dependencies")
         assert isolated_dependencies["totalObserved"]==19 and isolated_dependencies["verified"]==19,isolated_dependencies
         assert isolated_dependencies["pagesInspected"]==2 and isolated_dependencies["nextOffset"] is None,isolated_dependencies
+        assert isolated_dependencies["unvisitedObserved"]==0 and isolated_dependencies["allObservedRowsInspected"],isolated_dependencies
+        assert isolated_dependencies["allObservedRowsVerified"],isolated_dependencies
         assert len(isolated_move["edits"])==20,isolated_move
         assert isolated_report["inputsCovered"] and isolated_report["movedBaselineTypes"]==1,isolated_report
         assert isolated_report["parentMismatches"]==0 and isolated_report["memberInventoryMismatches"]==0,isolated_report
@@ -912,7 +919,8 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         after_edit=call("dm_find_references",file="probe.dm",line=5,column=17,referenceFiles=["other.dm"])
         assert after_edit["revision"]!=cross["revision"] and after_edit["semanticReferenceIndex"]["builds"]==2,after_edit
         assert after_edit["annotationFreeFiles"]==0 and after_edit["semanticReferenceIndex"]["hits"]==0,after_edit
-        assert after_edit["total"]==1 and after_edit["items"]==field["items"],after_edit
+        assert after_edit["symbol"]["symbolId"]==field["symbol"]["symbolId"]==field_id,after_edit
+        assert after_edit["total"]==1 and after_edit["items"]==field["items"],(field,after_edit)
         assert call("dm_index_status")["graphStarts"]==2,after_edit
         stale_patch=call("dm_validate_rename_patch",planId=plan["id"],editIds=[chosen[0]["id"]])
         assert stale_patch["status"]=="stale" and not stale_patch["writesPerformed"],stale_patch
