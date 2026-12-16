@@ -63,6 +63,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         other_bytes=other_bytes[:start]+other_bytes[start:end].rstrip(b"\r\n")+eol+other_bytes[end:]
     other_path.write_bytes(other_bytes)
     (root/"inactive.dm").write_text('// deliberately not included\n',encoding="utf-8")
+    (root/"type_move_relative_transaction.dmm").write_text('"a" = (/datum/type_move_relative/child,/datum/type_move_relative/child/grandchild,/turf,/area)\n\n(1,1,1) = {"\na\n"}\n',encoding="utf-8")
     (root/"type_move_parent_transaction.dmm").write_text('"a" = (/datum/type_move_binding_base/leaf,/turf,/area)\n\n(1,1,1) = {"\na\n"}\n',encoding="utf-8")
     (root/"type_move_transaction.dmm").write_text('"a" = (/datum/type_move_transaction,/turf,/area)\n\n(1,1,1) = {"\na\n"}\n',encoding="utf-8")
     (root/"type_move_isolated.dmm").write_text('"a" = (/datum/type_move_isolated,/turf,/area)\n"b" = (/datum/type_move_isolated_consumer{isolated_literal = /datum/type_move_isolated},/turf,/area)\n\n(1,1,1) = {"\nab\n"}\n',encoding="utf-8")
@@ -1381,6 +1382,30 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         restored=call("dm_refactor_rollback",rollbackId=state["rollbackId"],expectedRevision=state["currentRevision"],acknowledgeRollback=True)
         assert restored["status"]=="rolled_back" and restored["restoredFiles"]==2,restored
         assert all((root/f).read_bytes()==v for f,v in parent_before.items())
+        assert call("dm_refactor_recovery_discard",rollbackId=state["rollbackId"],acknowledgeDiscard=True)["status"]=="discarded"
+        # A relative root and its implicit descendants can participate
+        # in the same journaled transaction as absolute DMM references.
+        refused_relative=call("dm_prepare_type_move_patch",path="/datum/type_move_relative/child",destinationPath="/datum/type_move_relative_tabs/renamed_child")
+        assert refused_relative["status"]=="review_only" and not refused_relative["writesPerformed"],refused_relative
+        relative_move=call("dm_prepare_type_move_patch",path="/datum/type_move_relative/child",destinationPath="/datum/type_move_relative/renamed_child")
+        assert relative_move["status"]=="review_required" and not relative_move["writesPerformed"],relative_move
+        relative_plan=relative_move["plan"]
+        assert relative_plan["variant"]=="path_only" and len(relative_plan["dmEdits"])==1 and len(relative_plan["mapEdits"])==2,relative_plan
+        relative_hashes={f["file"]:f["afterSha256"] for f in relative_plan["files"]}
+        relative_before={f:(root/f).read_bytes() for f in relative_hashes}
+        relative_args=dict(planId=relative_plan["id"],semanticValidationId=relative_plan["semanticValidationId"],expectedAfterHashes=relative_hashes,acknowledgeCoverage=True)
+        assert call("dm_refactor_recovery_status")["status"]=="empty"
+        applied=call("dm_apply_type_move_patch",**relative_args)
+        assert applied["status"]=="applied" and applied["replacedFiles"]==2,applied
+        assert all(hashlib.sha256((root/f).read_bytes()).hexdigest()==v for f,v in relative_hashes.items())
+        relative_dm=next(f for f in relative_hashes if f.endswith(".dm"))
+        relative_map=next(f for f in relative_hashes if f.endswith(".dmm"))
+        assert (root/relative_dm).read_bytes()==relative_before[relative_dm].replace(b"\n    child\n",b"\n    renamed_child\n",1)
+        assert b"/datum/type_move_relative/renamed_child/grandchild" in (root/relative_map).read_bytes()
+        state=call("dm_refactor_recovery_status")
+        restored=call("dm_refactor_rollback",rollbackId=state["rollbackId"],expectedRevision=state["currentRevision"],acknowledgeRollback=True)
+        assert restored["status"]=="rolled_back" and restored["restoredFiles"]==2,restored
+        assert all((root/f).read_bytes()==v for f,v in relative_before.items())
         assert call("dm_refactor_recovery_discard",rollbackId=state["rollbackId"],acknowledgeDiscard=True)["status"]=="discarded"
         print("Native navigation, reviewed rename, signature and type move application, multi-file recovery and single residency passed",flush=True)
     finally:

@@ -381,3 +381,7 @@ IMPLEMENTED (pending CI): relative-header scan compares exact whitespace prefixe
 ## Type Move: direct relative root within unchanged lexical parent
 
 IMPLEMENTED (pending CI): recognizes a direct relative root beneath an unchanged absolute parent when the destination has the same lexical parent. The host checks context header bytes, exact leaf projection and all descendant links; only the relative leaf spelling is edited. Transaction eligibility permits a verified relative-root candidate without an absolute edit but still requires all existing semantic and map checks. Regression covers direct relative root rename, covered grandchild and refusal of cross-parent relocation. Build #129 and BlueMoon #123 passed; the previous six-commit batch is now in main at c133771 for Build #130.
+
+## Type Move: relative root DM/DMM transaction regression
+
+IMPLEMENTED (pending CI): regression verifies cross-parent relative-root refusal and same-parent relative-root preparation, exact single DM leaf edit, two map references, journaled mixed-file application, expected output hashes and exact two-file rollback. No runtime or unbounded lexical coverage claim.
