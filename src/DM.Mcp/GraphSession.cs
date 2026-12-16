@@ -4,8 +4,8 @@ using System.Text.Json;
 internal sealed class GraphSession : IDisposable
 {
     private readonly Process process;
-    private long requestChars,responseChars,queryCount;
-    internal object Traffic()=>new {queryCount,requestChars,responseChars};
+    private readonly NativeJsonFrames frames;
+    internal object Traffic()=>frames.Traffic();
     public bool IsAlive => !process.HasExited;
     internal JsonElement Initialization { get; private set; }
     internal ProcessSample? Sample() => ProcessTelemetry.Sample(process);
@@ -14,14 +14,9 @@ internal sealed class GraphSession : IDisposable
         process = Process.Start(start) ?? throw new InvalidOperationException("Could not start dm-mcp-tree.");
         process.ErrorDataReceived += (_, e) => { if (e.Data is not null) Console.Error.WriteLine(e.Data); };
         process.BeginErrorReadLine();
+        frames=new NativeJsonFrames(process.StandardOutput.BaseStream,process.StandardInput.BaseStream);
     }
-    private async Task<JsonElement> Read(CancellationToken token)
-    {
-        var line = await process.StandardOutput.ReadLineAsync(token) ?? throw new EndOfStreamException("Semantic tree worker exited.");
-        responseChars+=line.Length;
-        using var doc = JsonDocument.Parse(line);
-        return doc.RootElement.Clone();
-    }
+    private Task<JsonElement> Read(CancellationToken token)=>frames.Read(token);
     public async Task Initialize(CancellationToken token)
     {
         var ready = await Read(token);
@@ -31,10 +26,7 @@ internal sealed class GraphSession : IDisposable
     }
     public async Task<JsonElement> Query(object args, CancellationToken token)
     {
-        var request=JsonSerializer.Serialize(args);
-        queryCount++;requestChars+=request.Length;
-        await process.StandardInput.WriteLineAsync(request.AsMemory(), token);
-        await process.StandardInput.FlushAsync(token);
+        await frames.Write(args,token);
         return await Read(token);
     }
     public void Dispose()
