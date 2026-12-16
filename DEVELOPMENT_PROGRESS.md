@@ -357,3 +357,7 @@ IMPLEMENTED (pending CI): independently verifies declared type suffixes on expli
 ## Type Move: absolute procedure signatures and initializer ranges
 
 IMPLEMENTED (pending CI): recognizes explicit absolute proc/verb owner headers in the existing narrow parameter and return range grammar; supports exact absolute field LHS for literal initializer range verification. Native declaration identity checks unchanged. Regression covers internal/external absolute signatures with three distinct edits on the same line and absolute literal field with separate owner and RHS ranges, requiring fully accounted observed dependencies and consistent semantic comparison.
+
+## Type Move: bounded multiline bare signatures
+
+IMPLEMENTED (pending CI): a logical header adapter reuses the strict existing parameter/return grammar and maps each candidate back to original line/column coordinates. Native declaration identity queries use the physical identifier location, not the edited suffix line. Limits 16 lines/2048 characters; rejects nested parentheses, comments/macros, ambiguous candidates and split path tokens. Regression expects three typed dependencies and four physical DM edits on distinct lines, with unchanged isolated type shape.

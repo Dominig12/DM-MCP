@@ -46,6 +46,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
     with (root/"probe.dm").open("a",encoding="utf-8") as fixture:
         fixture.write("/datum/type_move_reopen_probe\n    var/reopen_first = 1\n")
         fixture.write("/datum/type_move_absolute_members\n    var/absolute_member_marker = 1\n")
+        fixture.write("/datum/type_move_multiline\n    var/multiline_marker = 1\n/datum/type_move_multiline_consumer\n    proc/echo_multiline(\n        datum/type_move_multiline/input,\n        datum/type_move_multiline/second\n    ) as /datum/type_move_multiline\n        return input\n")
         fixture.write("/datum/type_move_explicit_same\n    parent_type = /datum\n    var/move_explicit_marker = 1\n")
     # Deliberately test both physical newline encodings on each OS, not
     # only Python's platform default. Preserve all other fixture bytes.
@@ -616,6 +617,15 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert absolute_member_trial["allObservedRowsAccountedFor"],absolute_member_trial
         assert {m["kind"] for m in absolute_member_trial["headerEvidence"]["memberItems"]}=={"procedure","field"},absolute_member_trial
         assert absolute_member_trial["semantic"]["status"]=="observed_type_shape_consistent",absolute_member_trial
+        multiline_trial=call("dm_prepare_type_move_text_plan",path="/datum/type_move_multiline",destinationPath="/datum/type_move_multiline_new",expectedRevision=move["revision"],semanticCheck=True)
+        multiline_dependencies=next(i for i in multiline_trial["inventories"] if i["kind"]=="type_move_dependencies")
+        assert multiline_dependencies["totalObserved"]==3 and multiline_dependencies["allObservedRowsVerified"],multiline_trial
+        assert multiline_trial["semantic"]["status"]=="observed_type_shape_consistent",multiline_trial
+        multiline_edits=[e for e in multiline_trial["edits"] if "multiline" in e["expectedText"]]
+        assert len(multiline_edits)==4 and len({(e["file"],e["line"]) for e in multiline_edits})==4,multiline_trial
+        for e in multiline_edits:
+            physical=(root/e["file"]).read_text(encoding="utf-8").splitlines()[e["line"]-1]
+            assert physical[e["startColumn"]-1:e["endColumnExclusive"]-1]==e["expectedText"],e
         reopened_trial=call("dm_prepare_type_move_text_plan",path="/datum/type_move_reopen_probe",destinationPath="/datum/type_move_reopen_new",expectedRevision=move["revision"],semanticCheck=True)
         assert reopened_trial["semantic"]["status"]=="observed_type_shape_consistent",reopened_trial
         assert not reopened_trial["writesPerformed"] and not reopened_trial["semantic"]["workspaceWritesPerformed"],reopened_trial

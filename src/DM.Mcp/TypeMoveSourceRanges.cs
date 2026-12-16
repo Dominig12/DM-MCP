@@ -174,6 +174,53 @@ internal static class TypeMoveSourceRanges
         if(line[a..].TrimEnd()!=oldPath)return null;
         return new(new(a+1,a+oldPath.Length+1),start+header.LastIndexOf('/')+2,oldPath,newPath);
     }
+    private sealed record MultilineRange(TypedRange typed,int editLine,int queryLine);
+    // Flatten only a bounded, simple parenthesized header. Each returned
+    // range must lie entirely within one original physical line. The
+    // native declaration query remains at the original identifier.
+    private static MultilineRange? LocateMultiline(string[] lines,int declarationLine,string oldPath,string newPath,
+        JsonElement row,bool returnDeclaration)
+    {
+        const int maxLines=16;
+        var matches=new List<MultilineRange>();
+        bool Safe(string line)=>line.Length<=MaxLine&&line.All(char.IsAscii)&&
+            line.IndexOfAny(['"','\'','\\','#','{','}',';'])<0&&
+            !line.Contains("//")&&!line.Contains("/*")&&!line.Contains("*/");
+        for(int first=Math.Max(0,declarationLine-maxLines);first<declarationLine;first++)
+        {
+            if(returnDeclaration&&first!=declarationLine-1)continue;
+            var headerLine=lines[first];
+            if(!Safe(headerLine))continue;
+            int indent=headerLine.Length-headerLine.TrimStart().Length;
+            int open=headerLine.IndexOf('(',indent);
+            if(open<=indent||headerLine.Contains(')')||
+                !ProcedureHeader(headerLine[indent..open].TrimEnd(),indent,row))continue;
+            var pieces=new List<(int line,int offset,int length)>();
+            var flat=new System.Text.StringBuilder();
+            bool closed=false;
+            for(int j=first;j<lines.Length&&j<first+maxLines;j++)
+            {
+                var physical=lines[j];
+                if(!Safe(physical)||flat.Length+physical.Length+1>MaxLine)break;
+                if(j>first&&physical.Contains('('))break;
+                if(j>first)flat.Append(' ');
+                pieces.Add((j+1,flat.Length,physical.Length));
+                flat.Append(physical);
+                if(physical.Contains(')')){closed=true;break;}
+            }
+            if(!closed||pieces.Count<2||declarationLine>pieces[^1].line)continue;
+            var joined=flat.ToString();
+            var range=returnDeclaration?LocateReturn(joined,oldPath,newPath,row):LocateTyped(joined,oldPath,newPath,row);
+            if(range is null)continue;
+            int start=range.range.startColumn-1,end=range.range.endColumnExclusive-1,name=range.nameColumn-1;
+            var edit=pieces.Where(s=>start>=s.offset&&end<=s.offset+s.length&&start<end).ToArray();
+            var query=pieces.Where(s=>name>=s.offset&&name<s.offset+s.length).ToArray();
+            if(edit.Length!=1||query.Length!=1||query[0].line!=declarationLine)continue;
+            var physicalRange=new SourceRange(start-edit[0].offset+1,end-edit[0].offset+1);
+            matches.Add(new(new(physicalRange,name-query[0].offset+1,range.expectedText,range.newText),edit[0].line,query[0].line));
+        }
+        return matches.Count==1?matches[0]:null;
+    }
     private static SourceRange? LocateParent(string line,string oldPath)
     {
         if(line.Length>MaxLine||!line.All(char.IsAscii)||line.IndexOfAny(['"','\'','\\','#','{','}'])>=0||
@@ -298,6 +345,15 @@ internal static class TypeMoveSourceRanges
                 var typed=memberDeclaration?LocateTyped(text,oldPath,newPath,row):
                     localDeclaration?LocateLocal(text,oldPath,newPath,row):returnDeclaration?LocateReturn(text,oldPath,newPath,row):
                     constants?constantRanges?.FirstOrDefault():null;
+                int queryLine=line,editLine=line;
+                if(typed is null&&(returnDeclaration||typedDeclarations&&kind=="parameter_type"))
+                {
+                    var multiline=LocateMultiline(source.lines,line,oldPath,newPath,row,returnDeclaration);
+                    if(multiline is not null)
+                    {
+                        typed=multiline.typed;editLine=multiline.editLine;queryLine=multiline.queryLine;
+                    }
+                }
                 var range=parentAssignment?LocateParent(text,oldPath):
                     memberDeclaration||localDeclaration||returnDeclaration||constants?typed?.range:Locate(text,oldPath,column,declarations);
                 if(range is null)
@@ -336,7 +392,7 @@ internal static class TypeMoveSourceRanges
                 // Resolve the complete path on the final identifier, not
                 // merely a common ancestor prefix.
                 using var answer=JsonDocument.Parse(await workspace.Graph("native_definition",full,
-                    JsonSerializer.Serialize(new {line,column=lastSegment}),false,0,1,ct,expectedRevision:revision));
+                    JsonSerializer.Serialize(new {line=queryLine,column=lastSegment}),false,0,1,ct,expectedRevision:revision));
                 if(!answer.RootElement.TryGetProperty("items",out var items)||items.GetArrayLength()!=1)
                 {
                     reviewOnly++;
@@ -350,7 +406,7 @@ internal static class TypeMoveSourceRanges
                 {
                     if(!symbol.TryGetProperty("location",out var location)||location.ValueKind!=JsonValueKind.Object)return false;
                     return location.GetProperty("file").GetString()==point.GetProperty("file").GetString()&&
-                        location.GetProperty("line").GetInt32()==line;
+                        location.GetProperty("line").GetInt32()==queryLine;
                 }
                 bool DeclaredPath(string property)=>symbol.TryGetProperty(property,out var type)&&type.ValueKind==JsonValueKind.Array&&
                     "/"+string.Join("/",type.EnumerateArray().Select(p=>p.GetString()))==oldPath;
@@ -395,7 +451,7 @@ internal static class TypeMoveSourceRanges
                 }
                 checkedFiles[source.file]=source.sha256;
                 verified++;
-                return new {status="verified_source_candidate",file=source.file,sha256=source.sha256,line,
+                return new {status="verified_source_candidate",file=source.file,sha256=source.sha256,line=editLine,
                     range.startColumn,range.endColumnExclusive,expectedText=typed?.expectedText??oldPath,newText=typed?.newText??newPath,
                     symbolId=identity,declarationSymbolId=declarationId,additionalRanges,automaticEdit=false,preprocessorOriginVerified=false};
             }
@@ -418,7 +474,7 @@ internal static class TypeMoveSourceRanges
             coverage=constants?
                 "Direct folded prefab or pure nested path list tree (positional and associative) with exact literal RHS, same-line field declaration identity and absolute type identity for each occurrence. Computed values, mixed lists, overrides, typed nulls, macros and complex syntax remain review-only. Current page only; no automatic edits.":
                 typedDeclarations?
-                "Bounded simple same-line field and bare parameter type ranges confirmed against native declaration identity/role, and explicit literal parent_type assignments confirmed against native type identity/role. Simple explicit return type suffixes are confirmed against native procedure declaration identity and declared return type. Implicit parent changes, complex syntax, macro origin and multiline declarations remain review-only. Current page only; no write authorization.":
+                "Bounded simple same-line field and bare parameter type ranges confirmed against native declaration identity/role, and explicit literal parent_type assignments confirmed against native type identity/role. Simple explicit return type suffixes and bounded multiline bare signatures are confirmed against native declaration identity and declared type. Each edited token stays on one physical line. Implicit parent changes, complex syntax and macro origin remain review-only. Current page only; no write authorization.":
                 "Bounded same-line ASCII absolute-path candidates with native type identity, declaration/expression role and original file SHA-256. Simple standalone typed locals are confirmed against native local declaration role, name, same source line and declared type. Loop/catch locals, macro origin, multiline context, all reopenings and inheritance rewrite proof remain outside coverage. Current page only; no automatic edits."});
         return JsonSerializer.Serialize(output);
     }
