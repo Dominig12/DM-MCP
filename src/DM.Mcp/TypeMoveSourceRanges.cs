@@ -165,7 +165,13 @@ internal static class TypeMoveSourceRanges
                 using var answer=JsonDocument.Parse(await workspace.Graph("native_definition",full,
                     JsonSerializer.Serialize(new {line,column=lastSegment}),false,0,1,ct,expectedRevision:revision));
                 if(!answer.RootElement.TryGetProperty("items",out var items)||items.GetArrayLength()!=1)
-                    return Reject("definition_not_verified");
+                {
+                    reviewOnly++;
+                    return new {status="review_only",reason="definition_not_verified",file=source.file,line,
+                        parserColumn=column,queryColumn=lastSegment,
+                        nativeStatus=answer.RootElement.TryGetProperty("status",out var nativeStatus)?nativeStatus.GetString():null,
+                        annotationDiagnostics=answer.RootElement.TryGetProperty("annotationDiagnostics",out var diagnostics)?diagnostics.GetInt32():(int?)null};
+                }
                 var symbol=items[0];
                 if(symbol.GetProperty("symbolId").GetString()!=expectedIdentity||
                     symbol.GetProperty("kind").GetString()!=expectedKind||

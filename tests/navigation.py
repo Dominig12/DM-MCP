@@ -438,6 +438,16 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert by_name["consume_move"]["parameterIndex"]==0 and by_name["consume_move"]["projectedPath"].endswith("/moved/child"),dependencies
         dependency_page=call("dm_get_type_move_dependencies",path="/datum/type_move_source",destinationPath="/datum/type_move_destination_parent/moved",offset=1,limit=1,expectedRevision=dependencies["revision"])
         assert dependency_page["dependencies"]["items"]==dependencies["dependencies"]["items"][1:2],dependency_page
+        # Resolve typed field declarations independently of the staging
+        # layer, including bare declarations with no initializer.
+        typed_lines=(root/"other.dm").read_text(encoding="utf-8").splitlines()
+        for field_name in ("external_link","internal_link","global_move_link"):
+            field_line=next(i for i,s in enumerate(typed_lines) if s.strip().endswith("/"+field_name))
+            field=call("dm_get_definition",file="other.dm",line=field_line+1,column=typed_lines[field_line].index(field_name)+1)
+            assert len(field["items"])==1,field
+            symbol=field["items"][0]
+            assert symbol["kind"]=="var" and symbol["resolution"]=="field_declaration",field
+            assert symbol["owner"]==by_name[field_name]["owner"] and symbol["symbolId"]==by_name[field_name]["declarationSymbolId"],field
         ranged_dependencies=call("dm_get_type_move_dependencies",path="/datum/type_move_source",destinationPath="/datum/type_move_destination_parent/moved",limit=100,expectedRevision=move["revision"],includeSourceRanges=True)
         typed_ranges=ranged_dependencies["sourceRanges"]
         assert not typed_ranges["safeToApply"] and not typed_ranges["writesPerformed"],typed_ranges

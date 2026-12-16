@@ -616,7 +616,52 @@ fn resolve_point(f:&FileAnnotations,tree:&ObjectTree,location:dm::Location,hover
                 _=>{}
             }
         }
-        // A TreeBlock scope can start after its physical header. Do not
+    // A bare typed field without an initializer can have a semantic
+    // declaration point on the delimiter after the Variable span.
+    // Reconcile the full physical prefix, annotation and own declaration
+    // on the same line. Never use an inherited declaration or a name-only
+    // match, and preserve lexical/macro resolution precedence.
+    if current.is_none()&&target.is_none()&&!at.iter().any(|(_,a)|matches!(a,Annotation::MacroUse{..}|Annotation::MacroDefinition(_)|Annotation::LocalVarScope(..))){
+        if let Some((token,before,after))=source_identifier(f,location){
+            let prefix=before.trim_start();
+            let global=prefix.starts_with("/var/");
+            let suffix=after.trim_start();
+            if (global||prefix.starts_with("var/"))&&(suffix.is_empty()||suffix.starts_with('=')){
+                let start=dm::Location{column:1,..location};
+                let end=dm::Location{column:u16::MAX,..location};
+                let mut found:Option<Value>=None;
+                let mut ambiguous=false;
+                let mut inspected=0usize;
+                'annotations: for (span,a) in f.annotations.get_range(start..end){
+                    inspected+=1;
+                    if inspected>256{ambiguous=true;break;}
+                    let Annotation::Variable(full)=a else{continue;};
+                    if span.start.file!=f.file||span.start.line!=location.line||
+                        !full.last().is_some_and(|n|n.as_str()==token){continue;}
+                    for count in 0..full.len(){
+                        let Some(t)=type_for(tree,&full[..count]) else{continue;};
+                        if global&&!t.is_root(){continue;}
+                        let Some(v)=t.get().vars.get(token) else{continue;};
+                        let Some(d)=v.declaration.as_ref() else{continue;};
+                        if d.location.file!=f.file||d.location.line!=location.line||d.location.is_builtins(){continue;}
+                        if d.var_type.type_path.is_empty(){continue;}
+                        let expected=format!("{}var/{}/",if global{"/"}else{""},
+                            d.var_type.type_path.iter().map(|n|n.as_str()).collect::<Vec<_>>().join("/"));
+                        if prefix!=expected{continue;}
+                        let mut candidate=var_value(ctx,t,token,v.value.location,"field_declaration");
+                        candidate["declaredType"]=json!(d.var_type.type_path.iter().map(|n|n.to_string()).collect::<Vec<_>>());
+                        if let Some(previous)=&found{
+                            if previous["owner"]!=candidate["owner"]||previous["declarationLocation"]!=candidate["declarationLocation"]{
+                                ambiguous=true;break 'annotations;
+                            }
+                        }else{found=Some(candidate);}
+                    }
+                }
+                if !ambiguous&&found.is_some(){target=found;recognized=true;}
+            }
+        }
+    }
+    // A TreeBlock scope can start after its physical header. Do not
     // require its span to start on the same line as the TreePath token:
     // an exact absolute header at the original ObjectTree declaration
     // point is additional role evidence, independent of the block extent.
