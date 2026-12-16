@@ -187,3 +187,7 @@ IMPLEMENTED (pending CI): TypeMoveTextPlan aggregates bounded first pages of fou
 ## Type Move: isolated structural trial
 
 IMPLEMENTED (pending CI): TypeMoveSemanticProbe optional semanticCheck for partial text plans, shared bounded source snapshot, isolated original/modified native parses, internal fail-closed whole-type shape inventory, projected type paths/actual parent edges/own member declaration and definition counts, bounded mismatch reports and input recheck. Tests exercise an isolated same-parent move and a deliberately incomplete migration. a68fb98 Linux passed at observation; Windows/BlueMoon running. No write permission or receipt. Effective bindings, typed signatures, map overrides and declaration reopenings still require coverage.
+
+## CI repair: absolute type header role resolution
+
+10b8769 Linux native navigation integration failed (49748250342 / 153253958574): both declaration candidates returned symbol_identity_or_role_mismatch; no verified ranges. Added a narrow native type-declaration role fallback for exact bare absolute source headers supported by matching active TreePath/TypePath annotations and the original ObjectTree type location in the same file and line. Preserves macro precedence; no relaxation of the host identity/role gate. Added direct definition regression and actual/expected role/identity diagnostics on rejected candidates. Pending CI. e235ab1 structural trial and subsequent metadata extension not yet confirmed; defer further validator expansion until this regression is resolved.

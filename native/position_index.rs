@@ -616,7 +616,37 @@ fn resolve_point(f:&FileAnnotations,tree:&ObjectTree,location:dm::Location,hover
                 _=>{}
             }
         }
-        if hover {if let Some(v)=target.as_mut(){enrich_hover(tree,v);}}
+        // A TreeBlock scope can start after its physical header. Do not
+    // require its span to start on the same line as the TreePath token:
+    // an exact absolute header at the original ObjectTree declaration
+    // point is additional role evidence, independent of the block extent.
+    // Preserve macro precedence and never classify an ordinary expression
+    // or a reopened type merely because its path exists in the tree.
+    if current.is_none()&&!at.iter().any(|(_,a)|matches!(a,Annotation::MacroUse{..}|Annotation::MacroDefinition(_))){
+        if let Some((token,before,after))=source_identifier(f,location){
+            let text=format!("{before}{token}{after}");
+            let path=text.trim();
+            if path.starts_with('/')&&path.rsplit('/').next()==Some(token){
+                let annotated=at.iter().any(|(_,a)|match a{
+                    Annotation::TreePath(true,parts)=>parts_path(parts)==path,
+                    Annotation::TypePath(parts)=>parts.iter().all(|(op,_)|*op==PathOp::Slash)
+                        &&format!("/{}",parts.iter().map(|(_,n)|n.as_str()).collect::<Vec<_>>().join("/"))==path,
+                    _=>false,
+                });
+                if annotated&&target.as_ref().is_none_or(|v|v["kind"]=="type"&&v["owner"]==path){
+                    if let Some(t)=tree.find(path){
+                        if !t.location.is_builtins()&&t.location.file==f.file&&t.location.line==location.line{
+                            let mut value=type_value(ctx,t);
+                            value["resolution"]=json!("type_declaration");
+                            target=Some(value);
+                            recognized=true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if hover {if let Some(v)=target.as_mut(){enrich_hover(tree,v);}}
     (target,recognized)
 }
 // Versioned, structural, revision-local identity. JSON arrays avoid

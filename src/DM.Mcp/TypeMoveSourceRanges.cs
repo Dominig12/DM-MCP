@@ -89,7 +89,13 @@ internal static class TypeMoveSourceRanges
                 if(symbol.GetProperty("symbolId").GetString()!=identity||
                     symbol.GetProperty("kind").GetString()!="type"||
                     symbol.GetProperty("resolution").GetString()!=(declarations?"type_declaration":"absolute_type"))
-                    return Reject("symbol_identity_or_role_mismatch");
+                {
+                    reviewOnly++;
+                    return new {status="review_only",reason="symbol_identity_or_role_mismatch",
+                        expectedSymbolId=identity,actualSymbolId=symbol.GetProperty("symbolId").GetString(),
+                        expectedResolution=declarations?"type_declaration":"absolute_type",
+                        actualResolution=symbol.GetProperty("resolution").GetString()};
+                }
                 checkedFiles[source.file]=source.sha256;
                 verified++;
                 return new {status="verified_source_candidate",file=source.file,sha256=source.sha256,line,

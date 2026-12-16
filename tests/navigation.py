@@ -435,6 +435,13 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert next(r for r in expr_rows if r["kind"]=="local_type")["name"]=="local_link",expressions
         expr_page=call("dm_get_type_move_expressions",path="/datum/type_move_source",destinationPath="/datum/type_move_destination_parent/moved",offset=1,limit=1,expectedRevision=expressions["revision"])
         assert expr_page["references"]["items"]==expressions["references"]["items"][1:2],expr_page
+        # Resolve the original source-backed absolute type header at its
+        # final segment, independently of TreeBlock scope-start coordinates.
+        header_lines=(root/"other.dm").read_text(encoding="utf-8").splitlines()
+        header_line=header_lines.index("/datum/type_move_source")+1
+        header=call("dm_get_definition",file="other.dm",line=header_line,column=len("/datum/")+1)
+        assert header["items"][0]["kind"]=="type" and header["items"][0]["owner"]=="/datum/type_move_source",header
+        assert header["items"][0]["resolution"]=="type_declaration",header
         ranged_move=call("dm_prepare_type_move",path="/datum/type_move_source",destinationPath="/datum/type_move_destination_parent/moved",limit=100,expectedRevision=move["revision"],includeSourceRanges=True)
         move_ranges=ranged_move["sourceRanges"]
         assert not move_ranges["safeToApply"] and not move_ranges["writesPerformed"],move_ranges
