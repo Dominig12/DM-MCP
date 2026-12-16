@@ -215,3 +215,7 @@ f819697 Linux and Windows integration failed (49753311463 / 153270855535 and 153
 ## Type Move: map override constant dependencies
 
 IMPLEMENTED (pending CI): extracted shared bounded constant path traversal for ObjectTree and resource workers. Added overrideValues mode to dm_get_type_move_map_references, scans all dictionary entries including external and unused prefabs, deduplicates nested parsed constant references by override and kind/path, reports key frequency, target resolution and truncation. Regression covers direct/list references, deduplication, string lookalikes, unused entries and paging. No map write or source-token proof. b57a2fb BlueMoon passed but Linux failed bare field resolution (49753858542 / 153273968160); 7952739 repair pending. Typed staging deliberately unchanged pending confirmation. Overall roadmap at 113 tools / eight groups, no new tool declaration in this patch.
+
+## CI repair: DMM override name serialization
+
+f9dfc7e Linux native resource worker failed compilation with E0277 (49755366557 / 153276991827): dreammaker::ast::Ident does not implement serde::Serialize. Serialize the identifier's string slice explicitly. Native semantic tree worker compiled before this error. 7952739 BlueMoon completed successfully; its full integration build was superseded. The persistent dev branch batches changes before fast-forward integration into main. Pending CI.

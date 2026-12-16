@@ -96,7 +96,7 @@ fn map_query(map:&Map,q:&Value,offset:usize,limit:usize)->Result<Value,String>{
                             total+=1;
                             let projected=format!("{}{}",destination,&path[source.len()..]);
                             let row=json!({"kind":kind,"key":map.format_key(key).to_string(),"prefabIndex":index,
-                                "prefabPath":p.path,"overrideName":name,"path":path,"projectedPath":projected,
+                                "prefabPath":p.path,"overrideName":name.as_str(),"path":path,"projectedPath":projected,
                                 "placementCount":uses,"unused":uses==0,"externalPrefab":!matches(&p.path,source,true),
                                 "requiresReview":true,"sourceSpellingVerified":false});
                             let size=row.to_string().len();
