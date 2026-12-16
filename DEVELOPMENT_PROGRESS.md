@@ -445,3 +445,7 @@ IMPLEMENTED (pending CI): enumerate and bound source inventory before concurrent
 ## Snapshot export host allocation reduction
 
 IMPLEMENTED (pending CI): retain parsed native export fields in SnapshotExport rather than round-tripping full environment/dependency/shard JSON through host serialization and parsing; verification callback uses the same owned view. Eliminate a string-to-document round trip during verified worker adoption. Add assembly timing and IPC request/response character counts and query count, with regression assertions on restored reference rows and metric presence. Current schema contracts and semantic reuse checks unchanged. Last fully verified revision at observation: 6a5bded (Windows/Linux/BlueMoon). Reference v4 and parallel hashing CI still outstanding. No measured speedup yet; tool count 118.
+
+## Bounded native UTF-8 framing
+
+IMPLEMENTED (pending CI): shared NativeJsonFrames for semantic and resource workers, direct UTF-8 serialization/parsing over process streams, buffered split/multiple-frame reads, 32 MiB request/response transport bound and byte-based IPC metrics. Reject incomplete, malformed or oversized frames; preserve returned JSON ownership and cancellation. Standalone .NET regression executable runs on both CI platforms in addition to the six MCP suites. No legacy character-count contract. At observation bdac540 Linux and BlueMoon passed, Windows pending; newer workflows not yet verified. No local .NET SDK or Rust compiler in this execution environment; actual throughput/memory gains unmeasured.
