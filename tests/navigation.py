@@ -25,7 +25,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         fixture.write("/datum/type_move_source\n    var/datum/type_move_source/child/internal_link\n/datum/type_move_destination_parent\n    var/datum/type_move_source/external_link\n    proc/consume_move(datum/type_move_source/child/input)\n        return input\n/var/datum/type_move_source/global_move_link\n/proc/consume_global_move(datum/type_move_source/input)\n    return input\n")
         fixture.write("/proc/type_move_expression_probe()\n    var/datum/type_move_source/local_link = new /datum/type_move_source\n    var/path = /datum/type_move_source/child\n    return path\n")
         fixture.write("/datum/type_move_destination_parent\n    var/move_constant_path = /datum/type_move_source/child\n    var/list/move_constant_paths = list(/datum/type_move_source, /datum/type_move_source/child, /datum/type_move_source)\n    var/move_path_string = \"/datum/type_move_source\"\n")
-        fixture.write("/datum/type_move_isolated\n    var/isolated_move_value = 1\n")
+        fixture.write("/datum/type_move_isolated\n    var/isolated_move_value = 1\n    var/datum/type_move_destination_parent/isolated_link\n    proc/isolated_proc(datum/type_move_destination_parent/input) as /datum/type_move_destination_parent\n        return input\n")
         fixture.write("/datum/access_probe\n    var/access_value = 0\n    proc/test_access()\n        access_value = 1\n        access_value += 2\n        ++access_value\n        if(access_value > 0)\n            src.access_value = access_value + 1\n        return access_value * 2\n")
     # Dedicated fixtures for semantically consistent write/recovery paths.
     with (root/"probe.dm").open("a",encoding="utf-8") as fixture:
@@ -487,10 +487,16 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert isolated_report["status"]=="observed_type_shape_consistent",isolated_report
         assert isolated_report["inputsCovered"] and isolated_report["movedBaselineTypes"]==1,isolated_report
         assert isolated_report["parentMismatches"]==0 and isolated_report["memberInventoryMismatches"]==0,isolated_report
+        assert isolated_report["fieldTypeMismatches"]==0 and isolated_report["procedureSignatureMismatches"]==0 and isolated_report["procedureParentTargetMismatches"]==0,isolated_report
         assert not isolated_report["safeToApply"] and not isolated_report["workspaceWritesPerformed"],isolated_report
         incomplete_move=call("dm_prepare_type_move_text_plan",path="/datum/type_move_source",destinationPath="/datum/type_move_destination_parent/moved",expectedRevision=move["revision"],semanticCheck=True)
         assert incomplete_move["semantic"]["status"] in ("type_shape_mismatch_observed","modified_parse_errors"),incomplete_move
         assert not incomplete_move["semantic"]["safeToApply"] and not incomplete_move["semantic"]["workspaceWritesPerformed"],incomplete_move
+        if incomplete_move["semantic"]["status"]=="type_shape_mismatch_observed":
+            report=incomplete_move["semantic"]
+            assert report["fieldTypeMismatches"]>=1 and report["procedureSignatureMismatches"]>=1,report
+            assert any(row["path"]=="/datum/type_move_destination_parent" and "external_link" in row["changedMembers"] for row in report["fieldTypeChanges"]),report
+            assert any(row["path"]=="/datum/type_move_destination_parent" and "consume_move" in row["changedMembers"] for row in report["signatureChanges"]),report
         assert (root/"other.dm").read_bytes()==original_move_bytes
         rejected_move=call("dm_prepare_type_move_text_plan",path="/datum/type_move_source",destinationPath="/datum/type_move_conflict",expectedRevision=move["revision"])
         assert rejected_move["status"]=="conflicts_detected" and not rejected_move["edits"] and not rejected_move["writesPerformed"],rejected_move

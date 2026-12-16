@@ -51,7 +51,38 @@ fn page(mut items: Vec<Value>, offset: usize, limit: usize) -> Value {
 // Internal isolated-probe inventory. Fail closed on capacity rather than
 // comparing two silently truncated type trees. This is structural evidence,
 // not an inventory of resolved body references or effective member bindings.
-fn type_move_shape(tree:&ObjectTree)->Result<Value,String>{
+fn type_move_shape(tree:&ObjectTree,q:&Value)->Result<Value,String>{
+    use dm::ast::{VarType,ProcReturnType};
+    // Project only structured type paths and owner identities, never
+    // names, arbitrary strings, or debug representations of expressions.
+    let projection=match (q["source"].as_str(),q["destination"].as_str()){
+        (None,None)=>None,
+        (Some(source),Some(destination))=>{
+            let ty=tree.find(source).ok_or("Unknown projection source")?;
+            validate_type_move(ty,destination)?;
+            Some((source,destination))
+        },
+        _=>return Err("Incomplete type shape projection".into())
+    };
+    let project=|path:&str|->String{
+        if let Some((source,destination))=projection{
+            if within_move_path(path,source){return format!("{}{}",destination,&path[source.len()..]);}
+        }
+        path.to_owned()
+    };
+    let var_shape=|v:&VarType|->Value{
+        let path=if v.type_path.is_empty(){None}else{
+            Some(project(&format!("/{}",v.type_path.iter().map(|p|p.as_str()).collect::<Vec<_>>().join("/"))))
+        };
+        json!({"typePath":path,"flags":format!("{:?}",v.flags)})
+    };
+    let return_shape=|r:&ProcReturnType|->Value{
+        match r{
+            ProcReturnType::TypePath(path)=>json!({"kind":"path","path":if path.is_empty(){None}else{
+                Some(project(&format!("/{}",path.iter().map(|p|p.as_str()).collect::<Vec<_>>().join("/"))))}}),
+            _=>json!({"kind":"other","value":format!("{:?}",r)})
+        }
+    };
     const MAX_TYPES:usize=8192;
     const MAX_MEMBERS:usize=100_000;
     const MAX_BYTES:usize=4*1024*1024;
@@ -61,16 +92,45 @@ fn type_move_shape(tree:&ObjectTree)->Result<Value,String>{
         members=members.saturating_add(ty.vars.len()).saturating_add(ty.procs.len());
         if members>MAX_MEMBERS{return Err("Type move shape member capacity exceeded".into());}
         let mut fields:BTreeMap<String,bool>=BTreeMap::new();
-        for (name,field) in &ty.vars{fields.insert(name.to_string(),field.declaration.is_some());}
+        let mut field_types:BTreeMap<String,Value>=BTreeMap::new();
+        for (name,field) in &ty.vars{
+            fields.insert(name.to_string(),field.declaration.is_some());
+            field_types.insert(name.to_string(),field.declaration.as_ref().map(|d|var_shape(&d.var_type)).unwrap_or(Value::Null));
+        }
         let mut procedures:BTreeMap<String,Value>=BTreeMap::new();
+        let mut signatures:BTreeMap<String,Value>=BTreeMap::new();
+        let mut parent_targets:BTreeMap<String,BTreeMap<usize,Value>>=BTreeMap::new();
         for (name,group) in &ty.procs{
             members=members.saturating_add(group.value.len());
             if members>MAX_MEMBERS{return Err("Type move shape definition capacity exceeded".into());}
             procedures.insert(name.to_string(),json!({"declared":group.declaration.is_some(),"definitions":group.value.len()}));
+            let declaration=group.declaration.as_ref().map(|d|json!({
+                "kind":d.kind.name(),"flags":format!("{:?}",d.flags),"returnType":return_shape(&d.return_type)
+            }));
+            let mut definitions=Vec::new();
+            for p in &group.value{
+                members=members.saturating_add(p.parameters.len());
+                if members>MAX_MEMBERS{return Err("Type move shape parameter capacity exceeded".into());}
+                definitions.push(json!({"hasBody":p.code.is_some(),"parameters":p.parameters.iter().map(|param|json!({
+                    "name":param.name.to_string(),"type":var_shape(&param.var_type),
+                    "hasDefault":param.default.is_some(),"hasConstraint":param.in_list.is_some()
+                })).collect::<Vec<_>>()}));
+            }
+            signatures.insert(name.to_string(),json!({"declaration":declaration,"definitions":definitions}));
+        }
+        for proc in ty.iter_self_procs(){
+            let parent=proc.parent_proc().map(|p|{
+                let owner=p.ty();
+                json!({"owner":project(if owner.is_root(){"/"}else{owner.path.as_str()}),
+                    "name":p.name(),"definitionIndex":p.index()})
+            });
+            parent_targets.entry(proc.name().to_owned()).or_default().insert(proc.index(),
+                json!({"parent":parent,"varargs":proc.is_varargs(),"externallyVisible":proc.is_externally_visible()}));
         }
         let path=if ty.is_root(){"/".to_owned()}else{ty.path.clone()};
         let parent=ty.parent_type().map(|p|if p.is_root(){"/".to_owned()}else{p.path.clone()});
-        let row=json!({"path":path,"parent":parent,"fields":fields,"procedures":procedures});
+        let row=json!({"path":path,"parent":parent,"fields":fields,"procedures":procedures,
+            "fieldTypes":field_types,"procedureSignatures":signatures,"procedureParentTargets":parent_targets});
         bytes=bytes.saturating_add(row.to_string().len());
         if bytes>MAX_BYTES{return Err("Type move shape export capacity exceeded".into());}
         rows.insert(path,row);
@@ -696,7 +756,7 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse
         return Ok(result);
     }
     if method=="type_move_shape"{
-        let mut result=type_move_shape(tree)?;
+        let mut result=type_move_shape(tree,q)?;
         result["parseErrors"]=json!(errors);
         return Ok(result);
     }

@@ -6,9 +6,9 @@ using static SemanticSourceSnapshot;
 internal static class TypeMoveSemanticProbe
 {
     private sealed record Edit(string file,string sha256,int line,int startColumn,int endColumnExclusive,string expectedText,string newText);
-    private sealed record Shape(string path,string? parent,string fields,string procedures);
+    private sealed record Shape(string path,string? parent,string fields,string procedures,string fieldTypes,string procedureSignatures,string procedureParentTargets);
     private sealed record Observation(string[] inputs,Shape[] types,int parseErrors);
-    private static async Task<Observation> Observe(Workspace workspace,string executable,string copy,string dme,CancellationToken ct)
+    private static async Task<Observation> Observe(Workspace workspace,string executable,string copy,string dme,CancellationToken ct,string? source=null,string? destination=null)
     {
         var psi=workspace.StartInfo(executable,[Path.Combine(copy,dme)]);
         psi.WorkingDirectory=copy;
@@ -34,10 +34,12 @@ internal static class TypeMoveSemanticProbe
             return Relative(copy,path);
         }).Distinct(Paths).OrderBy(p=>p,StringComparer.Ordinal).ToArray();
         if(inputs.Length==0)throw new InvalidOperationException("No observed parser inputs.");
-        var inventory=await Query(new {method="type_move_shape"});
+        var inventory=await Query(new {method="type_move_shape",source,destination});
         var types=inventory.GetProperty("types").EnumerateArray().Select(t=>new Shape(
             t.GetProperty("path").GetString()!,t.GetProperty("parent").GetString(),
-            t.GetProperty("fields").GetRawText(),t.GetProperty("procedures").GetRawText())).ToArray();
+            t.GetProperty("fields").GetRawText(),t.GetProperty("procedures").GetRawText(),
+            t.GetProperty("fieldTypes").GetRawText(),t.GetProperty("procedureSignatures").GetRawText(),
+            t.GetProperty("procedureParentTargets").GetRawText())).ToArray();
         if(types.Length==0||types.Length>8192||types.Select(t=>t.path).Distinct(StringComparer.Ordinal).Count()!=types.Length)
             throw new InvalidOperationException("Invalid bounded type shape inventory.");
         return new(inputs,types,inventory.GetProperty("parseErrors").GetInt32());
@@ -74,7 +76,7 @@ internal static class TypeMoveSemanticProbe
                 var manifest=sources.ToDictionary(s=>s.file,Paths);
                 if(edits.Any(e=>!manifest.TryGetValue(e.file,out var s)||s.sha256!=e.sha256))
                 {report=Report("stale","Candidate source hashes changed.");return true;}
-                var baseline=await Observe(workspace,executable,copy,dme,ct);
+                var baseline=await Observe(workspace,executable,copy,dme,ct,source,destination);
                 if(baseline.parseErrors!=0){report=Report("incomplete","Baseline parse diagnostics prevent comparison.");return true;}
                 if(!baseline.types.Any(t=>t.path==source)||baseline.types.Any(t=>t.path==destination))
                 {report=Report("stale","Baseline source or destination identity differs.");return true;}
@@ -105,6 +107,25 @@ internal static class TypeMoveSemanticProbe
                 var missing=expectedTypes.Keys.Except(actualTypes.Keys,StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
                 var unexpected=actualTypes.Keys.Except(expectedTypes.Keys,StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
                 var parents=new List<object>();var memberChanges=new List<object>();int parentCount=0,memberCount=0;
+                var fieldTypeChanges=new List<object>();var signatureChanges=new List<object>();var parentTargetChanges=new List<object>();
+                int fieldTypeCount=0,signatureCount=0,parentTargetCount=0;
+                // Compare exact per-member JSON from the deterministic
+                // native maps; retain bounded names, not the full metadata.
+                static string[] Changed(string before,string after)
+                {
+                    using var a=JsonDocument.Parse(before);using var b=JsonDocument.Parse(after);
+                    var left=a.RootElement.EnumerateObject().ToDictionary(p=>p.Name,p=>p.Value.GetRawText(),StringComparer.Ordinal);
+                    var right=b.RootElement.EnumerateObject().ToDictionary(p=>p.Name,p=>p.Value.GetRawText(),StringComparer.Ordinal);
+                    return left.Keys.Union(right.Keys,StringComparer.Ordinal).Where(k=>
+                        !left.TryGetValue(k,out var l)||!right.TryGetValue(k,out var r)||l!=r).Order(StringComparer.Ordinal).ToArray();
+                }
+                static void Compare(string path,string before,string after,List<object> rows,ref int count)
+                {
+                    if(before==after)return;
+                    var changed=Changed(before,after);
+                    count+=changed.Length;
+                    if(changed.Length>0&&rows.Count<50)rows.Add(new {path,changedMembers=changed.Take(32),total=changed.Length});
+                }
                 foreach(var pair in expectedTypes.OrderBy(p=>p.Key,StringComparer.Ordinal))
                 {
                     if(!actualTypes.TryGetValue(pair.Key,out var actual))continue;
@@ -113,17 +134,23 @@ internal static class TypeMoveSemanticProbe
                     {parentCount++;if(parents.Count<50)parents.Add(new {path=pair.Key,expectedParent=expected.parent,actualParent=actual.parent});}
                     if(expected.fields!=actual.fields||expected.procedures!=actual.procedures)
                     {memberCount++;if(memberChanges.Count<50)memberChanges.Add(new {path=pair.Key,fieldsChanged=expected.fields!=actual.fields,proceduresChanged=expected.procedures!=actual.procedures});}
+                    Compare(pair.Key,expected.fieldTypes,actual.fieldTypes,fieldTypeChanges,ref fieldTypeCount);
+                    Compare(pair.Key,expected.procedureSignatures,actual.procedureSignatures,signatureChanges,ref signatureCount);
+                    Compare(pair.Key,expected.procedureParentTargets,actual.procedureParentTargets,parentTargetChanges,ref parentTargetCount);
                 }
                 var remainingOld=actualTypes.Keys.Where(InSubtree).Order(StringComparer.Ordinal).ToArray();
-                bool consistent=covered&&missing.Length==0&&unexpected.Length==0&&parentCount==0&&memberCount==0&&remainingOld.Length==0;
+                bool consistent=covered&&missing.Length==0&&unexpected.Length==0&&parentCount==0&&memberCount==0&&remainingOld.Length==0&&
+                    fieldTypeCount==0&&signatureCount==0&&parentTargetCount==0;
                 report=new {status=consistent?"observed_type_shape_consistent":"type_shape_mismatch_observed",
                     inputsCovered=covered,baselineTypes=baseline.types.Length,modifiedTypes=modified.types.Length,
                     movedBaselineTypes=baseline.types.Count(t=>InSubtree(t.path)),
                     missingTypes=missing.Length,missingTypePaths=missing.Take(50),unexpectedTypes=unexpected.Length,unexpectedTypePaths=unexpected.Take(50),
                     remainingOldTypes=remainingOld.Length,remainingOldTypePaths=remainingOld.Take(50),
                     parentMismatches=parentCount,parentChanges=parents,memberInventoryMismatches=memberCount,memberChanges,
+                    fieldTypeMismatches=fieldTypeCount,fieldTypeChanges,procedureSignatureMismatches=signatureCount,signatureChanges,
+                    procedureParentTargetMismatches=parentTargetCount,parentTargetChanges,
                     complete=false,safeToApply=false,workspaceWritesPerformed=false,
-                    coverage="Bounded isolated whole-object-tree path projection, actual direct parent edges, own field declaration flags and procedure name/definition counts. Does not compare effective bindings, types of members, bodies, maps, macros or runtime semantics. Partial text candidates are never authorized by this report."};
+                    coverage="Bounded isolated whole-object-tree projection of paths, actual parent edges, own member inventories, declared field types/flags, procedure signatures (parameter names/types/flags, default/constraint presence, declared return type, body presence), varargs/visibility and parent procedure targets. Does not compare default values, body contents, effective field bindings, maps, macros or runtime semantics. No write authorization."};
                 return true;
             },timeout.Token);
             if(!accepted)report=Report("stale","Workspace revision changed.");
