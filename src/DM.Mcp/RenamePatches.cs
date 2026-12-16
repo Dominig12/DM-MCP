@@ -134,10 +134,12 @@ internal sealed class RenamePatches(Workspace workspace)
             var plan=latest;
             if(plan is null||plan.id!=planId)
                 return JsonSerializer.Serialize(new {status="plan_missing_or_replaced",safeToApply=false,writesPerformed=false});
+            var semanticWriteBlocked=plan.scopeConflicts.GetProperty("blockingConflicts").GetInt32()>0;
             string Report(string status,string? detail=null,object? files=null)=>JsonSerializer.Serialize(new {
                 status,detail,planId=plan.id,plan.revision,currentRevision=workspace.CurrentRevision,plan.symbolId,
                 selectedEdits=editIds.Length,files,safeToApply=false,writesPerformed=false,
-                coverage="Dry run only. Text preconditions and non-overlap checked against observed bytes; semantic completeness, scope conflicts and concurrent external writes are not proven."});
+                semanticWriteBlocked,plan.scopeConflicts,
+                coverage="Text validation is separate from semantic conflict evidence. Reported blockers prevent writes; absence of blockers does not prove semantic completeness or exclude concurrent external writes."});
             var selected=plan.edits.Where(e=>editIds.Contains(e.id)).ToArray();
             if(selected.Length!=editIds.Length)throw new ArgumentException("Unknown edit ID in current plan.");
             var selectedFiles=selected.Select(e=>e.file).ToHashSet(Paths);
@@ -146,7 +148,7 @@ internal sealed class RenamePatches(Workspace workspace)
             if(expectedAfterHashes is not null&&(selectedFiles.Count<2||!selectedFiles.SetEquals(expectedAfterHashes.Keys)))
                 throw new ArgumentException("Reviewed hash mapping must exactly match selected files.");
             if(workspace.CurrentRevision!=plan.revision)return Report("stale","workspace_revision_changed");
-            if(apply&&plan.scopeConflicts.GetProperty("blockingConflicts").GetInt32()>0)
+            if(apply&&semanticWriteBlocked)
                 return Report("precondition_failed",plan.scopeConflicts.TryGetProperty("kind",out var conflictKind)&&conflictKind.GetString()=="parameter"
                     ?"same_procedure_parameter_conflict":"same_owner_member_conflict");
             try

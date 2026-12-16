@@ -75,3 +75,7 @@ IMPLEMENTED (pending CI): native exact-name same-kind member conflict evidence a
 ## Parameter-scope rename conflicts
 
 IMPLEMENTED (pending CI): declaration-anchored same-procedure parameter-name conflict evidence, bounded scan and distinct write refusal. Tests cover a conflicting parameter, a name used only in another procedure, text-valid dry run and blocked application. Local variable scopes and named arguments remain unsupported; no complete lexical safety proof.
+
+## Rename validation contract and CI regression
+
+IMPLEMENTED (pending CI): fix the parameter-conflict regression fixture to query `other.dm`, which contains `boundary_add`. Both Windows and Linux integration runs for `7d2d462` stopped at fixture lookup (`StopIteration`); BlueMoon compatibility passed. Expose plan scope evidence and the hard-blocker flag directly in dry-run/precondition reports without changing text validation status or relaxing write guards. Assertions cover known parameter/member blockers and a nonblocking, incomplete scope report. No complete rename proof claimed.

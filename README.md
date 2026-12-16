@@ -361,3 +361,5 @@ Native rename previews and immutable plans now include scopeConflicts: exact sam
 ### Parameter rename conflict evidence
 
 Native rename previews verify the enclosing procedure definition by matching the original parameter declaration location, not by procedure spelling alone. An existing parameter with the proposed name in that same definition is a blocking conflict for both write APIs (`same_procedure_parameter_conflict`). Names in unrelated procedures are not blockers. The scan is bounded (4,096 matching procedure definitions and parameters per definition). Local variable scopes, named arguments and binding changes remain unverified; a clear parameter list does not imply a safe rename.
+
+Dry-run and precondition reports for an existing rename plan include `scopeConflicts` and `semanticWriteBlocked`. The `text_preconditions_verified` status still describes only text and hash checks; it does not override blocking semantic evidence. A false `semanticWriteBlocked` means no known hard blocker, not semantic safety or permission to write.
