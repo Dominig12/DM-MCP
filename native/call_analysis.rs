@@ -883,6 +883,8 @@ const MAX_SUMMARY_DEPTH:usize=8;
 const MAX_SUMMARY_STMTS:usize=64;
 const MAX_SUMMARY_LOCALS:usize=64;
 const MAX_SUMMARY_EXPR:usize=8192;
+const MAX_SUMMARY_BLOCK_DEPTH:usize=16;
+struct SummaryBlock{returns:u32,falls_through:bool,may_return:bool,control:u32}
 #[derive(Clone)]
 struct ProcedureSummary{
     params:Vec<String>,
@@ -938,8 +940,26 @@ impl<'a> SummaryAnalysis<'a>{
             }
         }
         let code=p.get().code.as_ref().ok_or("no_body")?;
-        if code.len()>MAX_SUMMARY_STMTS{return Err("statement_capacity");}
-        for (i,statement) in code.iter().enumerate(){
+        let mut statements=0;
+        let result=self.block_summary(p,code,&mut env,depth,0,0,&mut statements,calls)?;
+        if result.falls_through||!result.may_return{return Err("no_explicit_final_return");}
+        Ok(result.returns)
+    }
+    // Acyclic structured control flow. Each arm gets its own lexical
+    // environment; only pre-existing bindings survive the join.
+    // Include predicate masks in conditional writes and returns, even
+    // when both arms happen to compute equal values (may-dependency).
+    fn block_summary(&mut self,p:ProcRef<'a>,code:&Block,env:&mut BTreeMap<String,u32>,depth:usize,
+        nesting:usize,mut control:u32,statements:&mut usize,calls:&mut BTreeSet<Key>)->Result<SummaryBlock,&'static str>{
+        if nesting>=MAX_SUMMARY_BLOCK_DEPTH{
+            self.limits.insert("block_depth");return Err("block_depth");
+        }
+        let mut returns=0;let mut may_return=false;
+        for statement in code.iter(){
+            if *statements>=MAX_SUMMARY_STMTS{
+                self.limits.insert("statement_capacity");return Err("statement_capacity");
+            }
+            *statements+=1;
             match &statement.elem{
                 Statement::Var(v)=>{
                     if v.var_type.flags.is_static()||v.var_type.flags.is_const(){return Err("nonlocal_storage");}
@@ -948,21 +968,55 @@ impl<'a> SummaryAnalysis<'a>{
                         return Err("ambiguous_local");
                     }
                     if env.len()>=MAX_SUMMARY_LOCALS{return Err("local_capacity");}
-                    let mask=if let Some(e)=&v.value{self.expression(p,e,&env,depth,0,calls)?}else{0};
-                    env.insert(name,mask);
+                    let mask=if let Some(e)=&v.value{self.expression(p,e,env,depth,0,calls)?}else{0};
+                    env.insert(name,mask|control);
                 }
                 Statement::Expr(Expression::AssignOp{op:AssignOp::Assign,lhs,rhs})=>{
                     let Expression::Base{term,follow}=&**lhs else{return Err("indirect_write");};
                     let Term::Ident(name)=&term.elem else{return Err("indirect_write");};
                     if !follow.is_empty()||!env.contains_key(name.as_str()){return Err("nonlocal_or_indirect_write");}
-                    let mask=self.expression(p,rhs,&env,depth,0,calls)?;
-                    env.insert(name.to_string(),mask);
+                    let mask=self.expression(p,rhs,env,depth,0,calls)?;
+                    env.insert(name.to_string(),mask|control);
                 }
-                Statement::Return(Some(e)) if i+1==code.len()=>return self.expression(p,e,&env,depth,0,calls),
+                Statement::Return(Some(e))=>{
+                    returns|=control|self.expression(p,e,env,depth,0,calls)?;
+                    return Ok(SummaryBlock{returns,falls_through:false,may_return:true,control});
+                }
+                Statement::If{arms,else_arm}=>{
+                    let mut joined=BTreeMap::<String,u32>::new();
+                    let mut fallthrough=false;let mut arm_returns=false;
+                    let mut predicates=control;
+                    let mut continuing_control=control;
+                    for (condition,block) in arms{
+                        predicates|=self.expression(p,&condition.elem,env,depth,0,calls)?;
+                        let mut local=env.clone();
+                        let branch=self.block_summary(p,block,&mut local,depth,nesting+1,predicates,statements,calls)?;
+                        returns|=branch.returns;arm_returns|=branch.may_return;
+                        if branch.falls_through{
+                            fallthrough=true;continuing_control|=branch.control;
+                            for name in env.keys(){*joined.entry(name.clone()).or_default()|=local[name];}
+                        }
+                    }
+                    let mut local=env.clone();
+                    let branch=if let Some(block)=else_arm{
+                        self.block_summary(p,block,&mut local,depth,nesting+1,predicates,statements,calls)?
+                    }else{SummaryBlock{returns:0,falls_through:true,may_return:false,control:predicates}};
+                    returns|=branch.returns;arm_returns|=branch.may_return;
+                    if branch.falls_through{
+                        fallthrough=true;continuing_control|=branch.control;
+                        for name in env.keys(){*joined.entry(name.clone()).or_default()|=local[name];}
+                    }
+                    may_return|=arm_returns;
+                    if !fallthrough{return Ok(SummaryBlock{returns,falls_through:false,may_return,control});}
+                    *env=joined;
+                    // If only some paths return, later statements are
+                    // control-dependent on choosing a surviving path.
+                    if arm_returns{control|=predicates|continuing_control;}
+                }
                 _=>return Err("unsupported_statement"),
             }
         }
-        Err("no_explicit_final_return")
+        Ok(SummaryBlock{returns,falls_through:true,may_return,control})
     }
     fn expression(&mut self,p:ProcRef<'a>,e:&Expression,env:&BTreeMap<String,u32>,depth:usize,nesting:usize,calls:&mut BTreeSet<Key>)->Result<u32,&'static str>{
         if nesting>=64||self.work>=MAX_SUMMARY_EXPR{
@@ -1038,8 +1092,8 @@ fn procedure_summary(ctx:&dm::Context,tree:&ObjectTree,p:ProcRef,offset:usize,li
     Ok(json!({"procedure":key.value(),"summary":root_value,"summaries":page(rows,offset,limit),
         "complete":false,"memoHits":analysis.hits,"expressionWork":analysis.work,"limitsReached":analysis.limits,
         "maxProcedures":MAX_SUMMARY_PROCS,"maxCallDepth":MAX_SUMMARY_DEPTH,"maxStatementsPerProcedure":MAX_SUMMARY_STMTS,
-        "maxLocalSlots":MAX_SUMMARY_LOCALS,"maxExpressions":MAX_SUMMARY_EXPR,
-        "coverage":"Transitive syntactic may-dependencies on explicit parameters through straight-line locals, scalar expressions and exactly resolved global calls with full positional arity. Rejects recursion, virtual/dynamic dispatch, defaults/omitted arguments, named arguments, implicit return, complex statements and nonlocal writes/reads. Operator/runtime side effects and exceptions are not modeled. Per-query memo only; no purity or runtime guarantee."}))
+        "maxLocalSlots":MAX_SUMMARY_LOCALS,"maxExpressions":MAX_SUMMARY_EXPR,"maxBlockDepth":MAX_SUMMARY_BLOCK_DEPTH,
+        "coverage":"Transitive syntactic may-dependencies on explicit parameters through locals, acyclic if/else joins, early returns, scalar expressions and exactly resolved global calls with full positional arity. Includes predicate dependencies conservatively. Rejects recursion, loops, switch, exceptions, virtual/dynamic dispatch, defaults/omitted arguments, named arguments, implicit return and nonlocal writes/reads. Operator/runtime side effects and exceptions are not modeled. Per-query memo only; no purity or runtime guarantee."}))
 }
 fn find<'a>(tree:&'a ObjectTree,key:&Key)->Option<ProcRef<'a>>{
     tree.find(&key.owner)?.iter_self_procs().find(|p|p.name()==key.name && p.index()==key.index)
