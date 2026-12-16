@@ -199,3 +199,7 @@ IMPLEMENTED (pending CI): TypeMoveSemanticProbe optional semanticCheck for parti
 ## Type Move: effective member resolution
 
 IMPLEMENTED (pending CI): whole-tree shape comparison now includes effective field value owners vs declaration owners/types, and static get_proc owner/definition index. Root/global scope independent, bounded inheritance/member lookup work, fail-closed output cap. Added positive same-parent and negative same-named member resolution after reparenting tests (local field value override retained while declaration owner changes). 435d235 CI had not completed at observation. No body reference correspondence or write authorization; next verify CI and expand typed declaration physical ranges.
+
+## Type Move: typed declaration physical candidates
+
+IMPLEMENTED (pending CI): added declaration name/identity metadata to native typed dependency inventory, optional includeSourceRanges for simple field and bare parameter slots, exact syntax/name role/identity verification, parameter declared type validation and slash-preserving ranges. Existing text staging is intentionally unchanged until these new candidates pass CI; complex declarations and return types remain review-only. Added positive regression checks for internal/external fields and typed procedure parameter. 435d235 BlueMoon passed; 92faa9f builds pending/running at observation.

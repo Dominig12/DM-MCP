@@ -178,9 +178,12 @@ public sealed class DmTools(Workspace workspace)
         return semanticCheck?await TypeMoveSemanticProbe.Enrich(workspace,preview,cancellationToken):preview;
     }
 
-    [McpServerTool(Name = "dm_get_type_move_dependencies"), Description("Read-only bounded typed-declaration dependencies for a projected type subtree move: fields, procedure parameters and declared return types, including global scope and internal owners. Independent pagination. Not expression/local/map references or verified edit ranges. Pass expectedRevision for pages.")]
-    public Task<string> TypeMoveDependencies(string path,string destinationPath,int offset=0,int limit=30,long? expectedRevision=null,CancellationToken cancellationToken=default)
-        =>workspace.Graph("type_move_dependencies",path,destinationPath,false,offset,limit,cancellationToken,expectedRevision:expectedRevision);
+    [McpServerTool(Name = "dm_get_type_move_dependencies"), Description("Read-only bounded typed-declaration dependencies for a projected type subtree move: fields, procedure parameters and declared return types, including global scope and internal owners. Independent pagination. Optional includeSourceRanges checks simple field and bare parameter declaration ranges against native declaration identities. Complex declarations and return types remain review-only. No edits. Pass expectedRevision for pages.")]
+    public async Task<string> TypeMoveDependencies(string path,string destinationPath,int offset=0,int limit=30,long? expectedRevision=null,bool includeSourceRanges=false,CancellationToken cancellationToken=default)
+    {
+        var preview=await workspace.Graph("type_move_dependencies",path,destinationPath,false,offset,limit,cancellationToken,expectedRevision:expectedRevision);
+        return includeSourceRanges?await TypeMoveSourceRanges.Enrich(workspace,preview,false,cancellationToken,typedDeclarations:true):preview;
+    }
 
     [McpServerTool(Name = "dm_get_type_move_expressions"), Description("Read-only bounded procedure AST dependency inventory for type subtree moves: local declarations, explicit absolute prefab expressions and new constructors, including parameter defaults and constraints. Relative/dynamic forms and field initializers are not covered. Optional includeSourceRanges probes absolute expression path candidates. Pass expectedRevision for pages.")]
     public async Task<string> TypeMoveExpressions(string path,string destinationPath,int offset=0,int limit=30,long? expectedRevision=null,bool includeSourceRanges=false,CancellationToken cancellationToken=default)

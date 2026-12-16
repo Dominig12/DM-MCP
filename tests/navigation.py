@@ -427,6 +427,21 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert by_name["consume_move"]["parameterIndex"]==0 and by_name["consume_move"]["projectedPath"].endswith("/moved/child"),dependencies
         dependency_page=call("dm_get_type_move_dependencies",path="/datum/type_move_source",destinationPath="/datum/type_move_destination_parent/moved",offset=1,limit=1,expectedRevision=dependencies["revision"])
         assert dependency_page["dependencies"]["items"]==dependencies["dependencies"]["items"][1:2],dependency_page
+        ranged_dependencies=call("dm_get_type_move_dependencies",path="/datum/type_move_source",destinationPath="/datum/type_move_destination_parent/moved",limit=100,expectedRevision=move["revision"],includeSourceRanges=True)
+        typed_ranges=ranged_dependencies["sourceRanges"]
+        assert not typed_ranges["safeToApply"] and not typed_ranges["writesPerformed"],typed_ranges
+        assert typed_ranges["verified"]+typed_ranges["reviewOnly"]==len(ranged_dependencies["dependencies"]["items"]),typed_ranges
+        typed_by_name={ranged_dependencies["dependencies"]["items"][r["pageIndex"]]["name"]:r["range"] for r in typed_ranges["items"]}
+        for name in ("external_link","internal_link","consume_move"):
+            candidate=typed_by_name[name]
+            assert candidate["status"]=="verified_source_candidate",typed_by_name
+            row=by_name[name]
+            assert candidate["declarationSymbolId"]==row["declarationSymbolId"] and not candidate["automaticEdit"],candidate
+            expected=row["referencedPath"] if row["kind"]=="field_type" else row["referencedPath"][1:]
+            projected=row["projectedPath"] if row["kind"]=="field_type" else row["projectedPath"][1:]
+            assert candidate["expectedText"]==expected and candidate["newText"]==projected,candidate
+            line=(root/candidate["file"]).read_text(encoding="utf-8").splitlines()[candidate["line"]-1]
+            assert line[candidate["startColumn"]-1:candidate["endColumnExclusive"]-1]==expected,candidate
         expressions=call("dm_get_type_move_expressions",path="/datum/type_move_source",destinationPath="/datum/type_move_destination_parent/moved",limit=100,expectedRevision=move["revision"])
         assert not expressions["complete"] and not expressions["writesPerformed"] and not expressions["scanLimited"],expressions
         expr_rows=[r for r in expressions["references"]["items"] if r["procedure"]["name"]=="type_move_expression_probe"]

@@ -298,7 +298,7 @@ fn type_move_dependencies(ctx:&dm::Context,tree:&ObjectTree,ty:TypeRef<'_>,desti
     let mut outside=0usize;let mut unresolved=0usize;let mut unavailable=0usize;
     let mut work=0usize;let mut types=0usize;let mut limited=false;let mut output_limited=false;
     let mut add=|kind:&'static str,owner:&str,name:&str,definition:Option<usize>,parameter:Option<usize>,
-        location:dm::Location,target:String|{
+        location:dm::Location,target:String,declaration_name:&str,declaration_kind:&str|{
         if !within_move_path(&target,source){return;}
         total+=1;*counts.entry(kind).or_default()+=1;
         let external=!within_move_path(owner,source);
@@ -309,6 +309,8 @@ fn type_move_dependencies(ctx:&dm::Context,tree:&ObjectTree,ty:TypeRef<'_>,desti
         if !physical{unavailable+=1;}
         let row=json!({"kind":kind,"owner":owner,"projectedOwner":project(owner),"name":name,
             "definitionIndex":definition,"parameterIndex":parameter,"location":if physical{Some(loc(ctx,location))}else{None},
+            "declarationName":declaration_name,
+            "declarationSymbolId":if physical&&!declaration_kind.is_empty(){position_index::declaration_id(declaration_kind,declaration_name,&loc(ctx,location))}else{None},
             "referencedPath":target,"projectedPath":project(&target),
             "targetResolved":resolved,"externalOwner":external,"requiresReview":true});
         let size=row.to_string().len();
@@ -328,7 +330,7 @@ fn type_move_dependencies(ctx:&dm::Context,tree:&ObjectTree,ty:TypeRef<'_>,desti
                 let path=&decl.var_type.type_path;
                 if !path.is_empty(){
                     let target=format!("/{}",path.iter().map(|p|p.as_str()).collect::<Vec<_>>().join("/"));
-                    add("field_type",owner,name.as_str(),None,None,decl.location,target);
+                    add("field_type",owner,name.as_str(),None,None,decl.location,target,name.as_str(),"var");
                 }
             }
         }
@@ -338,7 +340,7 @@ fn type_move_dependencies(ctx:&dm::Context,tree:&ObjectTree,ty:TypeRef<'_>,desti
                 if let ProcReturnType::TypePath(path)=&decl.return_type{
                     if !path.is_empty(){
                         let target=format!("/{}",path.iter().map(|p|p.as_str()).collect::<Vec<_>>().join("/"));
-                        add("procedure_return_type",owner,name.as_str(),None,None,decl.location,target);
+                        add("procedure_return_type",owner,name.as_str(),None,None,decl.location,target,name.as_str(),"");
                     }
                 }
             }
@@ -349,7 +351,7 @@ fn type_move_dependencies(ctx:&dm::Context,tree:&ObjectTree,ty:TypeRef<'_>,desti
                     let path=&param.var_type.type_path;
                     if !path.is_empty(){
                         let target=format!("/{}",path.iter().map(|p|p.as_str()).collect::<Vec<_>>().join("/"));
-                        add("parameter_type",owner,name.as_str(),Some(index),Some(i),param.location,target);
+                        add("parameter_type",owner,name.as_str(),Some(index),Some(i),param.location,target,param.name.as_str(),"parameter");
                     }
                 }
             }
