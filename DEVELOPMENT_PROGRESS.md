@@ -119,3 +119,7 @@ IMPLEMENTED (pending CI): bounded semantic inheritance family scan with same-own
 ## Change Signature: argument evaluation-order evidence
 
 IMPLEMENTED (pending CI): bounded syntactic effect summaries on arguments, explicit assignments/increments and calls, unknown effects for operators/complex forms, hypothetical positional inversion pairs with read/write overlaps and aggregate risk counts. Named labels excluded from writes; named/mixed calls not projected. Regression covers increment/read conflicts, nested calls, literal reorder and named argument effects. No automatic edits or purity proof.
+
+## Change Signature: arity migration preview
+
+IMPLEMENTED (pending CI): retained-index/added-name request, removed parameter and potential added-name body access evidence, removed default dependencies, dropped argument effects and new slots in candidate direct-call projections. Existing permutation requests remain the same at the MCP level; no compatibility mode. Family candidate orders suppressed for arity changes. Tests cover dropping a mutating argument, named argument removal, explicit new slots, retained default dependency and invalid added names. No inferred defaults, source edit plan or semantic equivalence proof.

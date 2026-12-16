@@ -345,7 +345,7 @@ fn argument_order_evidence(args:&[Value],new_index:&[usize],changed:bool,eligibl
         return json!({"status":"not_projected","invertedPairs":0,"riskyPairs":0,"items":[]});}
     let mut rows=Vec::new();let mut pairs=0usize;let mut risky=0usize;
     for i in 0..args.len(){for j in i+1..args.len(){
-        if new_index[i]<=new_index[j]{continue;}
+        if new_index[i]==usize::MAX||new_index[j]==usize::MAX||new_index[i]<=new_index[j]{continue;}
         pairs+=1;
         let a=&args[i]["effects"];let b=&args[j]["effects"];
         let labels=|v:&Value,key:&str|->BTreeSet<String>{v[key].as_array().into_iter().flatten().filter_map(|s|s.as_str().map(str::to_owned)).collect()};
@@ -1001,7 +1001,7 @@ impl ReverseIndex {
     // Same-name definitions on the actual ancestor/descendant chain.
     // Sibling overrides reachable through a shared ancestor are not yet
     // expanded into a coordinated signature migration.
-    fn signature_family(&self,ctx:&dm::Context,tree:&ObjectTree,p:ProcRef<'_>,order:&[usize])->Value{
+    fn signature_family(&self,ctx:&dm::Context,tree:&ObjectTree,p:ProcRef<'_>,order:&[usize],arity_changed:bool)->Value{
         const MAX_TYPES:usize=100_000;
         const MAX_STEPS:usize=2_000_000;
         const MAX_DEFINITIONS:usize=4096;
@@ -1045,7 +1045,7 @@ impl ReverseIndex {
                 let other_key=Key::of(other);
                 if other_key==key{continue;}
                 let params=&other.get().parameters;
-                let same_arity=params.len()==order.len()&&!other.is_varargs()&&!p.is_varargs();
+                let same_arity=params.len()==p.get().parameters.len()&&!other.is_varargs()&&!p.is_varargs();
                 let same_names=same_arity&&params.iter().zip(p.get().parameters.iter()).all(|(a,b)|a.name==b.name);
                 let same_shape=same_names&&params.iter().zip(p.get().parameters.iter()).all(|(a,b)|
                     a.var_type.type_path==b.var_type.type_path&&a.default.is_some()==b.default.is_some()&&a.in_list.is_some()==b.in_list.is_some());
@@ -1054,7 +1054,7 @@ impl ReverseIndex {
                 let callers=self.resolved(&other_key).len();incoming+=callers;
                 let row=json!({"procedure":other_key.value(),"location":loc(ctx,other.get().location),"relation":relation,
                     "parameterCount":params.len(),"varargs":other.is_varargs(),"sameArity":same_arity,"sameParameterNames":same_names,
-                    "sameParameterShape":same_shape,"candidateOrder":if same_shape{Some(order)}else{None},
+                    "sameParameterShape":same_shape,"candidateOrder":if same_shape&&!arity_changed{Some(order)}else{None},
                     "parameters":params.iter().take(MAX_BOUNDARY_ARGS).map(|v|json!({"name":v.name.as_str(),"hasDefault":v.default.is_some(),
                         "hasInputConstraint":v.in_list.is_some(),"typePath":v.var_type.type_path.iter().map(|n|n.to_string()).collect::<Vec<_>>()})).collect::<Vec<_>>(),
                     "indexedIncomingSites":callers,"requiresReview":true});
@@ -1075,24 +1075,42 @@ impl ReverseIndex {
         let key=Key::of(p);
         let params=&p.get().parameters;
         if params.len()>MAX_BOUNDARY_ARGS{return Err("Signature parameter capacity exceeded".into());}
-        let input:Value=serde_json::from_str(q["code"].as_str().ok_or("Missing parameter permutation")?).map_err(|_|"Invalid parameter permutation")?;
-        let order:Vec<usize>=input.as_array().ok_or("Expected parameter index array")?.iter()
-            .map(|v|v.as_u64().and_then(|i|usize::try_from(i).ok()).ok_or("Invalid parameter index"))
-            .collect::<Result<_,_>>()?;
-        if order.len()!=params.len()||order.iter().copied().collect::<BTreeSet<_>>()!=(0..params.len()).collect(){
-            return Err("Supply every original parameter index exactly once".into());
+        let input:Value=serde_json::from_str(q["code"].as_str().ok_or("Missing signature request")?).map_err(|_|"Invalid signature request")?;
+        let slots=input["newOrder"].as_array().ok_or("Expected parameter index array")?;
+        let additions=input["addedParameters"].as_array().ok_or("Expected added parameter names")?;
+        if slots.len()>MAX_BOUNDARY_ARGS||additions.len()>MAX_BOUNDARY_ARGS{return Err("Signature capacity exceeded".into());}
+        let mut new_index=vec![usize::MAX;params.len()];
+        let mut order=Vec::<usize>::new();let mut added=Vec::new();let mut added_names=BTreeSet::new();
+        let mut names=additions.iter();
+        for (i,slot) in slots.iter().enumerate(){
+            let index=slot.as_i64().ok_or("Invalid parameter index")?;
+            if index==-1{
+                let name=names.next().and_then(Value::as_str).ok_or("Missing added parameter name")?;
+                if name.is_empty()||name.len()>128||!name.bytes().enumerate().all(|(j,b)|b==b'_'||b.is_ascii_alphabetic()||(j>0&&b.is_ascii_digit()))
+                    ||params.iter().any(|v|v.name.as_str()==name)||!added_names.insert(name){
+                    return Err("Added parameter names must be distinct ASCII identifiers not matching original parameters".into());
+                }
+                added.push(json!({"newIndex":i,"name":name,"requiresValuePolicy":true}));
+            }else{
+                let old=usize::try_from(index).map_err(|_|"Invalid parameter index")?;
+                if old>=params.len()||new_index[old]!=usize::MAX{return Err("Original parameter indices must be valid and unique".into());}
+                new_index[old]=i;order.push(old);
+            }
         }
-        let mut new_index=vec![0;params.len()];
-        for (i,&old) in order.iter().enumerate(){new_index[old]=i;}
-        let changed=order.iter().enumerate().any(|(i,&old)|i!=old);
+        if names.next().is_some(){return Err("Unused added parameter name".into());}
+        let removed:Vec<_>=new_index.iter().enumerate().filter_map(|(i,&n)|(n==usize::MAX).then_some(i)).collect();
+        let arity_changed=!added.is_empty()||!removed.is_empty();
+        let changed=arity_changed||order.iter().enumerate().any(|(i,&old)|i!=old);
+        let projected_index=|i:usize|(new_index[i]!=usize::MAX).then_some(new_index[i]);
         let signature:Vec<_>=params.iter().enumerate().map(|(i,v)|json!({
-            "oldIndex":i,"newIndex":new_index[i],"name":v.name.as_str(),"location":loc(ctx,v.location),
+            "oldIndex":i,"newIndex":projected_index(i),"name":v.name.as_str(),"location":loc(ctx,v.location),
             "typePath":v.var_type.type_path.iter().map(|s|s.to_string()).collect::<Vec<_>>(),
             "hasDefault":v.default.is_some(),"hasInputConstraint":v.in_list.is_some()
         })).collect();
         let unique_names=params.iter().map(|v|v.name.as_str()).collect::<BTreeSet<_>>().len()==params.len();
-        let mut dependency_rows=Vec::new();let mut forward_changes=0usize;let mut opaque_expressions=0usize;
+        let mut dependency_rows=Vec::new();let mut forward_changes=0usize;let mut opaque_expressions=0usize;let mut removed_dependencies=0usize;
         for (i,param) in params.iter().enumerate(){
+            if projected_index(i).is_none(){continue;}
             for (kind,expression) in [("default",param.default.as_ref()),("input_constraint",param.in_list.as_ref())]{
                 let Some(e)=expression else{continue;};
                 let (labels,opaque,truncated)=expression_inputs(e,param.location);
@@ -1105,24 +1123,53 @@ impl ReverseIndex {
                     if matches.len()!=1{other_inputs.push(label);continue;}
                     let j=matches[0];
                     let was_prior=j<i;
-                    let remains_prior=new_index[j]<new_index[i];
-                    let forward=was_prior&&!remains_prior;
+                    let deleted=projected_index(j).is_none();
+                    let remains_prior=!deleted&&new_index[j]<new_index[i];
+                    let forward=!deleted&&was_prior&&!remains_prior;
                     if forward{forward_changes+=1;}
-                    dependencies.push(json!({"parameterIndex":j,"name":label,"oldIndex":j,"newIndex":new_index[j],
-                        "wasPrior":was_prior,"remainsPrior":remains_prior,"newForwardDependency":forward}));
+                    if deleted{removed_dependencies+=1;}
+                    dependencies.push(json!({"parameterIndex":j,"name":label,"oldIndex":j,"newIndex":projected_index(j),
+                        "wasPrior":was_prior,"remainsPrior":remains_prior,"newForwardDependency":forward,"removedDependency":deleted}));
                 }
                 let needs_review=opaque||truncated||!other_inputs.is_empty();
                 if needs_review{opaque_expressions+=1;}
                 dependency_rows.push(json!({"parameterIndex":i,"parameterName":param.name.as_str(),"expressionKind":kind,
                     "dependencies":dependencies,"otherInputs":other_inputs,"opaque":opaque,"inputsTruncated":truncated,
-                    "requiresReview":needs_review||dependencies.iter().any(|d|d["newForwardDependency"]==true)}));
+                    "requiresReview":needs_review||dependencies.iter().any(|d|d["newForwardDependency"]==true||d["removedDependency"]==true)}));
             }
         }
         let dependency_evidence=json!({"expressionsInspected":dependency_rows.len(),"newForwardDependencies":forward_changes,
-            "opaqueOrUnknownExpressions":opaque_expressions,"items":dependency_rows,"complete":false,
+            "opaqueOrUnknownExpressions":opaque_expressions,"removedDependencies":removed_dependencies,"items":dependency_rows,"complete":false,
             "coverage":"Bounded syntactic parameter-name dependencies in defaults and input constraints. No evaluation, semantic binding, side effect or proof of parameter availability."});
+        // Body access evidence is syntax-only: shadowed locals and macro
+        // positions are not proven to refer to the removed declaration.
+        let mut removal_rows=Vec::new();let mut removal_total=0usize;let mut removal_truncated=false;
+        if !removed.is_empty()||!added.is_empty(){
+            let mut v=Visitor{tree,proc:p,sites:Vec::new(),resource_literals:None,flow:None,boundaries:None,
+                accesses:Some(AccessCollector{file:Some(p.get().location.file),..Default::default()}),scopes:vec![BTreeMap::new()]};
+            for param in params.iter(){v.bind(&param.name,Some(&param.var_type));}
+            if let Some(code)=&p.get().code{v.block(code);}
+            let access=v.accesses.take().expect("access collector");
+            removal_truncated=access.truncated;
+            let watched=removed.iter().map(|&i|(params[i].name.as_str(),"removed_parameter_use_candidate"))
+                .chain(added_names.iter().map(|&n|(n,"added_parameter_capture_candidate")))
+                .chain([("args","implicit_argument_list_candidate"),("arglist","implicit_argument_list_candidate")]);
+            let mut bytes=0usize;
+            for (name,reason) in watched{
+                let Some(sites)=access.sites.get(name)else{continue;};
+                for ((location,field),mode) in sites{
+                    if *field{continue;}
+                    removal_total+=1;
+                    let row=json!({"name":name,"reason":reason,"location":loc(ctx,*location),"access":mode});
+                    let size=row.to_string().len();
+                    if removal_rows.len()<100&&bytes+size<=40_000{bytes+=size;removal_rows.push(row);}
+                }
+            }
+        }
+        let body_evidence=json!({"total":removal_total,"omitted":removal_total-removal_rows.len(),"items":removal_rows,
+            "scanLimited":removal_truncated,"complete":false,"coverage":"Same-file AST unqualified name access evidence in the selected procedure body. No binding proof, shadow exclusion, macro expansion or implicit forwarding guarantee."});
         self.ensure(tree)?;
-        let family=self.signature_family(ctx,tree,p,&order);
+        let family=self.signature_family(ctx,tree,p,&order,arity_changed);
         let incoming=self.resolved(&key);
         let mut caller_ids=BTreeSet::new();
         let mut limited=incoming.len()>100_000;
@@ -1157,15 +1204,28 @@ impl ReverseIndex {
                 let mut projected=Vec::new();
                 let mut holes=false;
                 let mut moved=false;
+                let mut dropped=Vec::new();
+                let mut supplied=BTreeSet::new();
                 let status=if !changed{"unchanged_signature"}
                     else if p.is_varargs()||!unique_names||truncated||matches!(mapping,"capacity"|"unmodeled_arguments"|"implicit_arguments"|"extra_arguments"){"unsupported_arguments"}
-                    else if all_named&&site.resolution=="exact"{"named_labels_unchanged_review"}
-                    else if mapping=="positional_candidate"{
-                        projected=args.iter().enumerate().map(|(i,_)|(new_index[i],i)).collect::<Vec<_>>();
+                    else if all_named&&site.resolution=="exact"{
+                        for (i,arg) in args.iter().enumerate(){
+                            let old=arg["namedLabel"]["parameterIndices"][0].as_u64().unwrap() as usize;
+                            if let Some(slot)=projected_index(old){supplied.insert(slot);}
+                            else{dropped.push(json!({"oldArgumentIndex":i,"oldParameterIndex":old,"effects":arg["effects"]}));}
+                        }
+                        if arity_changed{"named_arity_change_review"}else{"named_labels_unchanged_review"}
+                    }
+                    else if mapping=="positional_candidate"||(arity_changed&&args.len()<=params.len()&&args.iter().all(|a|a["namedLabel"].is_null())){
+                        for (i,arg) in args.iter().enumerate(){
+                            if let Some(slot)=projected_index(i){projected.push((slot,i));supplied.insert(slot);}
+                            else{dropped.push(json!({"oldArgumentIndex":i,"oldParameterIndex":i,"effects":arg["effects"]}));}
+                        }
                         projected.sort_unstable();
                         holes=projected.iter().enumerate().any(|(i,(slot,_))|i!=*slot);
-                        moved=projected.iter().enumerate().any(|(i,(_,old))|i!=*old);
-                        if holes{"omitted_argument_gap_review"}
+                        moved=projected.windows(2).any(|w|w[0].1>w[1].1);
+                        if arity_changed{"positional_arity_change_review"}
+                        else if holes{"omitted_argument_gap_review"}
                         else if moved{"argument_order_review"}
                         else{"positional_slots_unchanged_review"}
                     }else{"opaque_or_mixed_arguments"};
@@ -1177,7 +1237,10 @@ impl ReverseIndex {
                 let at=total;total+=1;
                 if at<offset||rows.len()>=limit||output_limited{continue;}
                 let row=json!({"call":site.value(ctx,source),"status":status,"boundary":details,
-                    "positionalProjection":if mapping=="positional_candidate"&&changed{Some(projected.iter().map(|(slot,old)|json!({"newSlot":slot,"oldArgumentIndex":old})).collect::<Vec<_>>())}else{None},
+                    "positionalProjection":if changed&&(mapping=="positional_candidate"||status=="positional_arity_change_review"){Some(projected.iter().map(|(slot,old)|json!({"newSlot":slot,"oldArgumentIndex":old})).collect::<Vec<_>>())}else{None},
+                    "arityEvidence":if arity_changed{Some(json!({"droppedArguments":dropped,"newParameterSlots":added.iter().map(|a|a["newIndex"].clone()).collect::<Vec<_>>(),
+                        "providedRetainedSlots":supplied,"mappingCandidate":matches!(status,"positional_arity_change_review"|"named_arity_change_review"),
+                        "requiresExplicitValuePolicy":!added.is_empty()}))}else{None},
                     "argumentOrderChanges":moved,"omittedSlotGap":holes,"requiresDispatchReview":site.resolution!="exact",
                     "argumentOrderEvidence":effects,
                     "automaticEdit":false});
@@ -1189,7 +1252,8 @@ impl ReverseIndex {
         let virtual_calls=self.virtual_callers(ctx,tree,&key,0,1);
         let start=offset.min(total);let end=start+rows.len();
         Ok(json!({"status":"review_required","procedure":key.value(),"parameters":signature,
-            "newOrder":order,"orderChanged":changed,"varargs":p.is_varargs(),
+            "newOrder":slots,"orderChanged":changed,"arityChanged":arity_changed,"varargs":p.is_varargs(),
+            "addedParameters":added,"removedParameterIndices":removed,"bodyNameEvidence":body_evidence,
             "hasDefaultsOrConstraints":params.iter().any(|v|v.default.is_some()||v.in_list.is_some()),
             "uniqueParameterNames":unique_names,"signatureFamily":family,"parameterDependencies":dependency_evidence,
             "indexedIncomingSites":incoming.len(),

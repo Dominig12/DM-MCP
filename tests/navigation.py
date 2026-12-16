@@ -435,6 +435,20 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert projection["positionalProjection"]==[{"newSlot":0,"oldArgumentIndex":1},{"newSlot":1,"oldArgumentIndex":0}],projection
         signature_page=call("dm_prepare_signature_change",path="/",name="boundary_add",newOrder=[1,0],offset=1,limit=1,expectedRevision=signature["revision"])
         assert signature_page["calls"]["items"]==signature["calls"]["items"][1:2],signature_page
+        arity=call("dm_prepare_signature_change",path="/",name="signature_effect_target",newOrder=[1,-1],addedParameters=["new_input"],limit=100)
+        assert arity["arityChanged"] and arity["removedParameterIndices"]==[0],arity
+        assert arity["parameters"][0]["newIndex"] is None and arity["addedParameters"][0]["newIndex"]==1,arity
+        assert any(row["name"]=="a" and row["reason"]=="removed_parameter_use_candidate" for row in arity["bodyNameEvidence"]["items"]),arity
+        arity_rows={row["call"]["source"]["name"]:row for row in arity["calls"]["items"]}
+        dropped=arity_rows["signature_effect_mutation"]["arityEvidence"]["droppedArguments"]
+        assert dropped[0]["oldParameterIndex"]==0 and dropped[0]["effects"]["hasMutation"],dropped
+        assert arity_rows["signature_effect_named"]["arityEvidence"]["droppedArguments"][0]["oldParameterIndex"]==0,arity_rows
+        assert arity_rows["signature_effect_literal"]["positionalProjection"]==[{"newSlot":0,"oldArgumentIndex":1}],arity_rows
+        assert arity_rows["signature_effect_literal"]["arityEvidence"]["newParameterSlots"]==[1],arity_rows
+        remove_dep=call("dm_prepare_signature_change",path="/",name="signature_defaults",newOrder=[1,2])
+        assert remove_dep["parameterDependencies"]["removedDependencies"]==1,remove_dep
+        invalid_add=call("dm_prepare_signature_change",path="/",name="boundary_add",newOrder=[0,-1],addedParameters=["a"])
+        assert "error" in invalid_add,invalid_add
         invalid_signature=call("dm_prepare_signature_change",path="/",name="boundary_add",newOrder=[0,0])
         assert "error" in invalid_signature,invalid_signature
         named=call("dm_get_interprocedural_flow",path="/",name="boundary_named")
