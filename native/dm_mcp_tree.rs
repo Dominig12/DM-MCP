@@ -578,7 +578,7 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse
     if matches!(method,"native_document"|"native_definition"|"native_hover"|"native_implementations"|"native_references"|"native_rename_conflicts"|"native_source_origin"){
         let offset=q["offset"].as_u64().unwrap_or(0).min(u32::MAX as u64) as usize;
         let limit=q["limit"].as_u64().unwrap_or(30).clamp(1,100) as usize;
-        let mut result=positions.query(ctx,tree,history.ok_or("No preprocessor history")?,q,offset,limit)?;
+        let mut result=positions.query(ctx,tree,history.ok_or("No preprocessor history")?,q,offset,limit,pp)?;
         if method=="native_rename_conflicts"{
             let options:Value=serde_json::from_str(q["name"].as_str().unwrap_or("{}")).map_err(|e|e.to_string())?;
             let target=result["items"].as_array().and_then(|a|a.first()).cloned().unwrap_or(Value::Null);
