@@ -1,0 +1,159 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+
+// Only the host-generated latest plan can be validated. No caller-provided
+// ranges, paths, replacement text or hashes are accepted at validation time.
+internal sealed class RenamePatches(Workspace workspace)
+{
+    private const int MaxBytes=4*1024*1024, MaxEdits=100;
+    private static readonly UTF8Encoding Utf8=new(false,true);
+    private static StringComparer Paths=>OperatingSystem.IsWindows()?StringComparer.OrdinalIgnoreCase:StringComparer.Ordinal;
+    private readonly SemaphoreSlim control=new(1,1);
+    private sealed record Edit(int id,string file,string sha256,int line,int startColumn,int endColumnExclusive,
+        string expectedText,string newText,string[] roles,string confidence,string reason);
+    private sealed record Plan(string id,long revision,string symbolId,string oldName,string newName,string originFile,string originSha256,
+        Edit[] edits,JsonElement coverage,JsonElement collisionHints,int totalLocations,int omittedLocations);
+    private Plan? latest;
+
+    internal async Task<string> Prepare(string file,int line,int column,string newName,string[]? referenceFiles,long? expectedRevision,CancellationToken token)
+    {
+        if(workspace.Options.NavigationBackend!="native")throw new ArgumentException("Rename patch plans require native navigation.");
+        await control.WaitAsync(token);
+        try
+        {
+            using var doc=JsonDocument.Parse(await workspace.PrepareRename(file,line,column,newName,0,MaxEdits,expectedRevision,token,referenceFiles));
+            var preview=doc.RootElement;
+            if(preview.TryGetProperty("error",out _))return preview.GetRawText();
+            if(!preview.GetProperty("resolved").GetBoolean()||!preview.TryGetProperty("symbolId",out var symbol)||symbol.ValueKind!=JsonValueKind.String)
+                return JsonSerializer.Serialize(new {status="unresolved_symbol",safeToApply=false,writesPerformed=false});
+            var origin=preview.GetProperty("origin");
+            var locations=preview.GetProperty("locations");
+            var edits=new List<Edit>();
+            foreach(var row in locations.GetProperty("items").EnumerateArray())
+            {
+                if(row.GetProperty("status").GetString()!="exact_token_candidate")continue;
+                var replacement=row.GetProperty("replacement");
+                edits.Add(new(edits.Count+1,row.GetProperty("file").GetString()!,row.GetProperty("sha256").GetString()!,
+                    replacement.GetProperty("line").GetInt32(),replacement.GetProperty("startColumn").GetInt32(),
+                    replacement.GetProperty("endColumnExclusive").GetInt32(),replacement.GetProperty("expectedText").GetString()!,
+                    replacement.GetProperty("newText").GetString()!,row.GetProperty("roles").EnumerateArray().Select(v=>v.GetString()!).ToArray(),
+                    "exact_token_candidate","Native reference/declaration location matches the source identifier; semantic review required."));
+            }
+            if(edits.Count==0)return JsonSerializer.Serialize(new {status="no_exact_candidates",safeToApply=false,writesPerformed=false});
+            var revision=preview.GetProperty("revision").GetInt64();
+            if(workspace.CurrentRevision!=revision)return JsonSerializer.Serialize(new {status="stale",revision,currentRevision=workspace.CurrentRevision,safeToApply=false,writesPerformed=false});
+            var total=locations.GetProperty("total").GetInt32();
+            latest=new(Guid.NewGuid().ToString("N"),revision,symbol.GetString()!,preview.GetProperty("oldName").GetString()!,
+                newName,origin.GetProperty("file").GetString()!,origin.GetProperty("sha256").GetString()!,
+                edits.ToArray(),preview.GetProperty("nativeCoverage").Clone(),preview.GetProperty("collisionHints").Clone(),
+                total,Math.Max(0,total-edits.Count));
+            return JsonSerializer.Serialize(new {status="review_required",plan=latest,safeToApply=false,writesPerformed=false,
+                coverage="One bounded native rename preview; omitted locations and unsearched references may exist. Global name collision hints are not a scope proof. IDs are session-local and a new successful plan replaces the previous one."});
+        }
+        finally{control.Release();}
+    }
+
+    private async Task<byte[]> Read(string file,CancellationToken token)
+    {
+        var full=workspace.FileInRoot(file,".dm");
+        for(FileSystemInfo? item=new FileInfo(full);item is not null;item=item is FileInfo fi?fi.Directory:((DirectoryInfo)item).Parent)
+            if((item.Attributes&FileAttributes.ReparsePoint)!=0)throw new IOException("Linked source paths are unsupported.");
+        await using var stream=new FileStream(full,FileMode.Open,FileAccess.Read,FileShare.Read,65536,true);
+        if(stream.Length>MaxBytes)throw new IOException("Source exceeds 4 MiB limit.");
+        using var buffer=new MemoryStream();
+        var chunk=new byte[65536];int n;
+        while((n=await stream.ReadAsync(chunk.AsMemory(),token))>0)
+        {
+            if(buffer.Length+n>MaxBytes)throw new IOException("Source exceeds 4 MiB limit.");
+            buffer.Write(chunk,0,n);
+        }
+        return buffer.ToArray();
+    }
+    private static string Hash(byte[] bytes)=>Convert.ToHexStringLower(SHA256.HashData(bytes));
+    private static bool Identifier(char c)=>char.IsAsciiLetterOrDigit(c)||c=='_';
+
+    private static (int start,int end) Range(string text,int[] starts,Edit edit)
+    {
+        if(edit.line<1||edit.line>starts.Length)throw new InvalidOperationException("Planned line is outside the file.");
+        int start=starts[edit.line-1];
+        // Preview strips a UTF-8 BOM and normalizes CRLF only for coordinates.
+        // Keep the original text, BOM and all newline bytes in the dry run.
+        if(edit.line==1&&text.StartsWith('\uFEFF'))start++;
+        int end=edit.line<starts.Length?starts[edit.line]-1:text.Length;
+        if(end>start&&text[end-1]=='\r'&&edit.line<starts.Length)end--;
+        var line=text.AsSpan(start,end-start);
+        foreach(var ch in line)if(!char.IsAscii(ch))throw new InvalidOperationException("Non-ASCII planned line.");
+        int a=edit.startColumn-1,b=edit.endColumnExclusive-1;
+        if(a<0||b<a||b>line.Length||b-a!=edit.expectedText.Length||
+            !line[a..b].SequenceEqual(edit.expectedText.AsSpan())||
+            (a>0&&Identifier(line[a-1]))||(b<line.Length&&Identifier(line[b])))
+            throw new InvalidOperationException("Planned token range no longer matches.");
+        return(start+a,start+b);
+    }
+    internal async Task<string> Validate(string planId,int[] editIds,CancellationToken token)
+    {
+        if(editIds is null||editIds.Length is <1 or >MaxEdits||editIds.Distinct().Count()!=editIds.Length)
+            throw new ArgumentException("Select one to 100 distinct edit IDs.");
+        using var timeout=CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(60));
+        var ct=timeout.Token;
+        await control.WaitAsync(ct);
+        try
+        {
+            var plan=latest;
+            if(plan is null||plan.id!=planId)
+                return JsonSerializer.Serialize(new {status="plan_missing_or_replaced",safeToApply=false,writesPerformed=false});
+            string Report(string status,string? detail=null,object? files=null)=>JsonSerializer.Serialize(new {
+                status,detail,planId=plan.id,plan.revision,currentRevision=workspace.CurrentRevision,plan.symbolId,
+                selectedEdits=editIds.Length,files,safeToApply=false,writesPerformed=false,
+                coverage="Dry run only. Text preconditions and non-overlap checked against observed bytes; semantic completeness, scope conflicts and concurrent external writes are not proven."});
+            var selected=plan.edits.Where(e=>editIds.Contains(e.id)).ToArray();
+            if(selected.Length!=editIds.Length)throw new ArgumentException("Unknown edit ID in current plan.");
+            if(workspace.CurrentRevision!=plan.revision)return Report("stale","workspace_revision_changed");
+            try
+            {
+                var expected=new Dictionary<string,string>(Paths){{plan.originFile,plan.originSha256}};
+                foreach(var e in plan.edits)
+                {
+                    if(expected.TryGetValue(e.file,out var previous)&&previous!=e.sha256)
+                        return Report("stale","inconsistent_plan_hashes");
+                    expected[e.file]=e.sha256;
+                }
+                var files=new List<object>();long total=0;
+                foreach(var entry in expected.OrderBy(e=>e.Key,StringComparer.Ordinal))
+                {
+                    var bytes=await Read(entry.Key,ct);
+                    total+=bytes.Length;
+                    if(total>32L*1024*1024)throw new IOException("Plan verification exceeds 32 MiB.");
+                    if(Hash(bytes)!=entry.Value)return Report("stale","file_hash_changed: "+entry.Key);
+                    var chosen=selected.Where(e=>Paths.Equals(e.file,entry.Key)).ToArray();
+                    if(chosen.Length==0)continue;
+                    var text=Utf8.GetString(bytes);
+                    var starts=new List<int>{0};
+                    for(int i=0;i<text.Length;i++)if(text[i]=='\n')starts.Add(i+1);
+                    var lines=starts.ToArray();
+                    var ranges=chosen.Select(e=>(edit:e,range:Range(text,lines,e))).OrderByDescending(e=>e.range.start).ToArray();
+                    int boundary=text.Length;
+                    var edited=new StringBuilder(text);
+                    foreach(var item in ranges)
+                    {
+                        if(item.range.end>boundary)throw new InvalidOperationException("Overlapping planned edits.");
+                        boundary=item.range.start;
+                        edited.Remove(item.range.start,item.range.end-item.range.start).Insert(item.range.start,item.edit.newText);
+                    }
+                    var result=Utf8.GetBytes(edited.ToString());
+                    if(result.Length>MaxBytes+MaxEdits*128)throw new IOException("Dry-run output exceeds limit.");
+                    files.Add(new {file=entry.Key,beforeSha256=entry.Value,afterSha256=Hash(result),beforeBytes=bytes.Length,afterBytes=result.Length,
+                        editIds=chosen.Select(e=>e.id).OrderBy(id=>id).ToArray()});
+                }
+                ct.ThrowIfCancellationRequested();
+                if(workspace.CurrentRevision!=plan.revision)return Report("stale","workspace_revision_changed");
+                return Report("text_preconditions_verified",files:files);
+            }
+            catch(Exception e) when(e is IOException or ArgumentException or UnauthorizedAccessException or InvalidOperationException)
+            {return Report("precondition_failed",e.Message);}
+        }
+        finally{control.Release();}
+    }
+}

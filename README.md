@@ -97,6 +97,8 @@ If several .dme files exist, configure SpacemanDMM.toml's environment option for
 | dm_document_symbols | symbols in a DM file |
 | dm_get_definition | source position to definition |
 | dm_prepare_rename | read-only rename candidates, source token checks and collision hints |
+| dm_prepare_rename_patch | immutable native exact-token review plan with SymbolId |
+| dm_validate_rename_patch | verify selected candidate text preconditions and compute resulting hashes without writes |
 | dm_find_references | statically resolvable references |
 | dm_find_symbol_references | revision-checked native symbol handle reference lookup |
 | dm_export_reference_shard | versioned paginated native reference shard export |
@@ -328,3 +330,7 @@ Set `DM_MCP_TEST_CONFIG` to an explicit JSON file outside the workspace (64 KiB 
 ```
 
 Up to 16 profiles, each with a unique 1–64 character ASCII name, absolute existing executable, at most 64 literal arguments (4096 characters each), and timeout 1–1800 seconds (default 300). The working directory is the workspace. `dm_test_info` returns names and timeouts, not arguments. `dm_run_tests(profile, expectedRevision)` runs the configured executable with no caller-supplied arguments, using the existing bounded process capture and cleanup. `dm_validate_changes(testProfile=...)` runs it after successful requested static/build stages and skips it if those stages fail. Exit code zero is treated as passed, nonzero as failed, a profile timeout as timed_out; observed revision drift is stale. The overall validation timeout still applies. These are trusted operator-controlled commands, **not an OS sandbox**, and they can execute project code, modify files, or launch subprocesses. No automatic discovery, implicit game server, parsed test totals or complete coverage is claimed. Configure the runner to exit nonzero on failed tests and manage its own runtime resources. Keep secrets out of arguments and logs.
+
+### Reviewed rename patch dry run
+
+`dm_prepare_rename_patch` (native only) builds one session-local review plan from the bounded native rename preview, with SymbolId, revision, original file SHA-256 values, numbered exact-token candidate edits, omitted location count and collision/coverage hints. A new successful plan replaces the previous plan. Select the reviewed edit IDs explicitly in `dm_validate_rename_patch(planId, editIds)`. Validation rejects stale revisions, changed origin or planned file hashes, linked paths, invalid ranges, overlap and oversized inputs. It computes the resulting SHA-256 and length of selected files in memory while preserving UTF-8 BOM and original line endings, with a 4 MiB per-file/32 MiB total input cap. It never writes source files or accepts caller-supplied paths, ranges or replacement text at validation time. `text_preconditions_verified` is not semantic authorization: references may be incomplete, collision hints are not scope proofs, and external edits are not transactionally locked. Both tools always report safeToApply=false and writesPerformed=false. Applying edits remains a separate future operation.

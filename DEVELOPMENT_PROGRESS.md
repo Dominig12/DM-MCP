@@ -47,3 +47,7 @@ CI_VERIFIED (ca7212a; [build/test/release](https://github.com/Dominig12/DM-MCP/a
 ## Configured project test workflow
 
 IMPLEMENTED (pending CI): separate operator-selected external test-profile configuration, explicit permission, named fixed executable and arguments, bounded process execution, observed revision checks and integration after successful static/build stages. Tests cover success, nonzero exit, timeout, stale revision, unknown profile, permission denial and skipped execution after static errors. No project-specific command is auto-discovered and no test assertion coverage is inferred from exit code.
+
+## Reviewed rename patch planning
+
+IMPLEMENTED (pending CI): session-local immutable native SymbolId plan, exact-token candidates, explicit edit selection and dry-run validation of original file hashes, ranges and non-overlap with resulting SHA-256 values. No source writes, no automatic application and no complete semantic rename guarantee. Added integration assertions for independently calculated result hash, no writes, wrong plan ID and revision invalidation.

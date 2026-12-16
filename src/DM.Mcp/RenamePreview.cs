@@ -177,6 +177,8 @@ internal sealed class RenamePreview(Workspace workspace)
             JsonSerializer.SerializeToElement(uses),JsonSerializer.SerializeToElement(Array.Empty<object>()),
             collisions,offset,limit,revision,"native",resolved);
         var data=JsonSerializer.Deserialize<Dictionary<string,JsonElement>>(result)!;
+        data["symbolId"]=resolved&&symbol.TryGetProperty("symbolId",out var identity)&&identity.ValueKind==JsonValueKind.String
+            ?identity.Clone():JsonSerializer.SerializeToElement<string?>(null);
         data["nativeCoverage"]=JsonSerializer.SerializeToElement(new {
             referenceTotal=references.TryGetProperty("total",out var total)?total.GetInt32():0,
             referenceCandidates=uses.Count,

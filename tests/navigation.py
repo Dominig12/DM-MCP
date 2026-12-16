@@ -414,6 +414,26 @@ with tempfile.TemporaryDirectory() as temp:
         first_rename=call("dm_prepare_rename",file="probe.dm",line=5,column=17,newName="probe_value_new",referenceFiles=["other.dm"],limit=1,expectedRevision=rename["revision"])
         assert first_rename["locations"]["items"]==rename["locations"]["items"][:1],first_rename
         assert before_rename==((root/"probe.dm").read_bytes(),(root/"other.dm").read_bytes())
+        patch=call("dm_prepare_rename_patch",file="probe.dm",line=5,column=17,newName="probe_value_new",
+            referenceFiles=["other.dm"],expectedRevision=rename["revision"])
+        assert patch["status"]=="review_required" and not patch["safeToApply"] and not patch["writesPerformed"],patch
+        plan=patch["plan"]
+        assert plan["symbolId"]==field_id and plan["revision"]==rename["revision"],plan
+        assert len(plan["edits"])==len(exact),plan
+        chosen=[e for e in plan["edits"] if e["file"]=="other.dm" and e["line"]==2]
+        assert len(chosen)==1,chosen
+        dry=call("dm_validate_rename_patch",planId=plan["id"],editIds=[chosen[0]["id"]])
+        assert dry["status"]=="text_preconditions_verified" and not dry["writesPerformed"] and not dry["safeToApply"],dry
+        import hashlib
+        data=before_rename[1]
+        lines=data.splitlines(keepends=True)
+        edit=chosen[0];row=lines[edit["line"]-1];start=edit["startColumn"]-1;end=edit["endColumnExclusive"]-1
+        assert row[start:end]==b"probe_value"
+        lines[edit["line"]-1]=row[:start]+b"probe_value_new"+row[end:]
+        assert dry["files"][0]["afterSha256"]==hashlib.sha256(b"".join(lines)).hexdigest(),dry
+        assert before_rename==((root/"probe.dm").read_bytes(),(root/"other.dm").read_bytes())
+        assert call("dm_validate_rename_patch",planId="wrong",editIds=[chosen[0]["id"]])["status"]=="plan_missing_or_replaced"
+        
         resident=call("dm_get_performance")
         assert resident["processes"]["semanticWorker"] is not None and resident["processes"]["languageServer"] is None,resident
         context=call("dm_get_type_context",path="/datum/probe")
@@ -454,6 +474,8 @@ with tempfile.TemporaryDirectory() as temp:
         assert after_edit["annotationFreeFiles"]==0 and after_edit["semanticReferenceIndex"]["hits"]==0,after_edit
         assert after_edit["total"]==1 and after_edit["items"]==field["items"],after_edit
         assert call("dm_index_status")["graphStarts"]==2,after_edit
+        stale_patch=call("dm_validate_rename_patch",planId=plan["id"],editIds=[chosen[0]["id"]])
+        assert stale_patch["status"]=="stale" and not stale_patch["writesPerformed"],stale_patch
         changed_export=call("dm_export_reference_shard",file="other.dm",limit=100,expectedRevision=after_edit["revision"])
         assert changed_export["revision"]!=revision and changed_export["cacheHit"],changed_export
         # The changed inherited reference is no longer indexed under the old field ID.
