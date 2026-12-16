@@ -385,3 +385,7 @@ IMPLEMENTED (pending CI): recognizes a direct relative root beneath an unchanged
 ## Type Move: relative root DM/DMM transaction regression
 
 IMPLEMENTED (pending CI): regression verifies cross-parent relative-root refusal and same-parent relative-root preparation, exact single DM leaf edit, two map references, journaled mixed-file application, expected output hashes and exact two-file rollback. No runtime or unbounded lexical coverage claim.
+
+## Preprocessor: bounded source-range origin evidence
+
+IMPLEMENTED (pending CI): added dm_get_source_origin with physical same-line ASCII range, source SHA-256, active macro use and definition overlaps, historical definition locations, diagnostic/coverage flags and bounded scanning. Tests distinguish two historical definitions of the same macro and a no-overlap source range. No claim of complete token provenance or automatic macro rewriting; tool count 116. Prior Build #130 Linux passed; Windows and BlueMoon were not yet complete when this work started.

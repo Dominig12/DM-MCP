@@ -553,3 +553,5 @@ Relative nesting also accepts consistent tab-only indentation without assuming v
 Direct relative root moves within the same absolute lexical parent can replace the relative leaf spelling without relocating blocks. The unchanged parent is annotation-verified context, not an edit; descendants follow the verified relative root. Cross-parent relocation of relative blocks remains review-only.
 
 The relative-root transaction regression exercises a single relative DM header edit with two absolute DMM prefab references, reviewed final hashes, persistent recovery and exact rollback. Cross-parent relative relocation is explicitly refused.
+
+Use dm_get_source_origin to inspect bounded same-line physical ASCII byte ranges for overlapping active macro annotations, historical definition locations and exact file SHA-256. No-overlap observations are not complete expansion provenance or authorization to write. Nested expansions and inactive code remain outside coverage.

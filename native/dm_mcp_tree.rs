@@ -575,7 +575,7 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse
         result["partial"]=json!(errors>0||result["annotationDiagnostics"].as_u64().unwrap_or(0)>0);
         return Ok(result);
     }
-    if matches!(method,"native_document"|"native_definition"|"native_hover"|"native_implementations"|"native_references"|"native_rename_conflicts"){
+    if matches!(method,"native_document"|"native_definition"|"native_hover"|"native_implementations"|"native_references"|"native_rename_conflicts"|"native_source_origin"){
         let offset=q["offset"].as_u64().unwrap_or(0).min(u32::MAX as u64) as usize;
         let limit=q["limit"].as_u64().unwrap_or(30).clamp(1,100) as usize;
         let mut result=positions.query(ctx,tree,history.ok_or("No preprocessor history")?,q,offset,limit)?;

@@ -280,6 +280,16 @@ public sealed class DmTools(Workspace workspace)
         return workspace.Graph(method,workspace.FileInRoot(file,".dm"),JsonSerializer.Serialize(new {line,column}),false,offset,limit,token,expectedRevision:expectedRevision);
     }
 
+    [McpServerTool(Name = "dm_get_source_origin"), Description("Inspect a same-line ASCII source range for observed active macro use/definition annotation overlaps, with historical definition locations and source SHA-256. One-based byte columns, exclusive end, at most 2048 bytes. Absence of overlap is not complete token provenance or write authorization.")]
+    public Task<string> SourceOrigin(string file,int line,int startColumn,int endColumnExclusive,long? expectedRevision=null,CancellationToken cancellationToken=default)
+    {
+        if(workspace.Options.NavigationBackend!="native")throw new ArgumentException("Source origin inspection requires native navigation.");
+        if(line<1||startColumn<1||endColumnExclusive<=startColumn||endColumnExclusive>ushort.MaxValue||endColumnExclusive-startColumn>2048)
+            throw new ArgumentException("Expected a bounded one-based DM source range.");
+        return workspace.Graph("native_source_origin",workspace.FileInRoot(file,".dm"),
+            JsonSerializer.Serialize(new {line,startColumn,endColumnExclusive}),false,0,1,cancellationToken,expectedRevision:expectedRevision);
+    }
+
     [McpServerTool(Name = "dm_get_definition"), Description("Find static definition candidates at a source position. Native mode uses one-based DM lexer coordinates; LSP mode uses one-based UTF-16 coordinates. Dynamic and unsupported constructs may be unresolved.")]
     public Task<string> Definition(string file, int line, int column, CancellationToken cancellationToken = default)
     {

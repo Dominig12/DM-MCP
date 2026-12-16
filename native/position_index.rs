@@ -1600,6 +1600,52 @@ impl PositionIndex{
         if serialized_bytes<=4*1024*1024{self.reference_batch=Some(batch);}
         Ok(answer)
     }
+    // Evidence only: the branch preprocessor annotates observed macro
+    // use/definition spans but does not expose a complete expansion trace.
+    fn source_origin(f:&FileAnnotations,point:&Value)->Result<Value,String>{
+        let line=point["line"].as_u64().filter(|n|*n>0&&*n<=u32::MAX as u64).ok_or("Invalid line")? as u32;
+        let start=point["startColumn"].as_u64().filter(|n|*n>0&&*n<=u16::MAX as u64).ok_or("Invalid startColumn")? as u16;
+        let end=point["endColumnExclusive"].as_u64().filter(|n|*n>start as u64&&*n<=u16::MAX as u64).ok_or("Invalid endColumnExclusive")? as u16;
+        if end-start>2048{return Err("Origin range exceeds 2048 bytes".into());}
+        let index=(line-1) as usize;
+        let begin=*f.line_starts.get(index).ok_or("Invalid source line")?;
+        let limit=f.line_starts.get(index+1).copied().unwrap_or(f.source.len());
+        let physical=std::str::from_utf8(&f.source[begin..limit]).map_err(|_|"Invalid UTF-8 source line")?.trim_end_matches(['\r','\n']);
+        if !physical.is_ascii()||end as usize-1>physical.len(){return Err("Expected ASCII source range inside one physical line".into());}
+        let left=dm::Location{file:f.file,line,column:start};
+        let right=dm::Location{file:f.file,line,column:end-1};
+        let mut overlaps=Vec::new();let mut inspected=0usize;let mut limited=false;let mut bytes=0usize;
+        // Query each byte so containing annotations as well as annotations
+        // beginning inside the requested interval are considered. Bound
+        // work even for deeply nested generated annotations.
+        for column in start..end{
+            for (span,a) in f.annotations.get_location(dm::Location{column,..left}){
+                if inspected>=16384{limited=true;break;}
+                inspected+=1;
+                if span.start.file!=f.file||span.end.file!=f.file||span.end<left||span.start>right{continue;}
+                let (kind,name,definition)=match a{
+                    Annotation::MacroUse{name,definition_location,..}=>("macro_use",name.to_string(),source_location(&f.context,*definition_location)),
+                    Annotation::MacroDefinition(name)=>("macro_definition",name.to_string(),loc(&f.context,span.start)),
+                    _=>continue
+                };
+                let row=json!({"kind":kind,"name":name,"definition":definition,
+                    "range":{"start":loc(&f.context,span.start),"endInclusive":loc(&f.context,span.end)}});
+                if overlaps.contains(&row){continue;}
+                let size=row.to_string().len();
+                if overlaps.len()>=64||bytes+size>32768{limited=true;break;}
+                bytes+=size;overlaps.push(row);
+            }
+            if limited{break;}
+        }
+        let status=if limited||f.errors>0{"incomplete"}else if overlaps.is_empty(){"no_macro_overlap_observed"}else{"macro_overlap_observed"};
+        Ok(json!({"status":status,"line":line,"startColumn":start,"endColumnExclusive":end,
+            "sourceText":&physical[start as usize-1..end as usize-1],"sha256":format!("{:x}",Sha256::digest(&f.source)),
+            "macroOverlaps":overlaps,"annotationsInspected":inspected,"scanLimited":limited,
+            "annotationDiagnostics":f.errors,"branchIncludes":f.branch_includes,
+            "complete":false,"preprocessorOriginVerified":false,"safeToApply":false,
+            "coverage":"Bounded overlap with active branch macro annotations only. No expansion token mapping, inactive branch coverage, or proof of direct physical token origin."}))
+    }
+
     pub(super) fn query(&mut self,ctx:&dm::Context,tree:&ObjectTree,history:&DefineHistory,q:&Value,offset:usize,limit:usize)->Result<Value,String>{
         let path=q["path"].as_str().ok_or("Missing source file")?;
         let f=self.load(ctx,history,path)?;
@@ -1632,6 +1678,11 @@ impl PositionIndex{
                 "coverage":"Flat source annotations for active preprocessor branch; ranges are inclusive. Tree blocks and var paths reflect syntactic annotations."}));
         }
         let point:Value=serde_json::from_str(q["name"].as_str().unwrap_or("{}")).map_err(|e|e.to_string())?;
+        if q["method"]=="native_source_origin"{
+            let mut result=Self::source_origin(f,&point)?;
+            result["file"]=json!(path);
+            return Ok(result);
+        }
         let line=point["line"].as_u64().filter(|n|*n>0&&*n<=u32::MAX as u64).ok_or("Invalid line")? as u32;
         let column=point["column"].as_u64().filter(|n|*n>0&&*n<=u16::MAX as u64).ok_or("Invalid column")? as u16;
         let location=dm::Location{file:f.file,line,column};

@@ -228,6 +228,15 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         macro_decl=call("dm_find_references",file="probe.dm",line=1,column=10)
         assert macro_decl["symbol"]["resolution"]=="macro_declaration",macro_decl
         assert macro_decl["total"]==1 and macro_decl["symbol"]["location"]==macro_refs["symbol"]["location"],macro_decl
+        origin=call("dm_get_source_origin",file="probe.dm",line=3,startColumn=24,endColumnExclusive=25)
+        assert origin["status"]=="macro_overlap_observed" and not origin["preprocessorOriginVerified"],origin
+        assert any(m["kind"]=="macro_use" and m["name"]=="PROBE_MACRO" and m["definition"]["line"]==1 for m in origin["macroOverlaps"]),origin
+        assert origin["sha256"]==hashlib.sha256((root/"probe.dm").read_bytes()).hexdigest(),origin
+        second_origin=call("dm_get_source_origin",file="probe.dm",line=second_macro_line,startColumn=second_macro_col,endColumnExclusive=second_macro_col+1,expectedRevision=origin["revision"])
+        assert second_origin["status"]=="macro_overlap_observed",second_origin
+        assert second_origin["macroOverlaps"][0]["definition"]!=origin["macroOverlaps"][0]["definition"],second_origin
+        direct_origin=call("dm_get_source_origin",file="probe.dm",line=2,startColumn=1,endColumnExclusive=7,expectedRevision=origin["revision"])
+        assert direct_origin["status"]=="no_macro_overlap_observed" and not direct_origin["macroOverlaps"] and not direct_origin["complete"],direct_origin
         proc_decl=call("dm_find_references",file="probe.dm",line=4,column=12)
         assert proc_decl["symbol"]["kind"]=="proc" and proc_decl["symbol"]["resolution"]=="procedure_declaration",proc_decl
         assert proc_decl["total"]==references["total"],proc_decl
