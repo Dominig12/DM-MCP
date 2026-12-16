@@ -111,12 +111,41 @@ internal sealed class TypeMovePatches(Workspace workspace)
             var fingerprint=semantic.GetProperty("inputFingerprint").GetString();
             var worker=joint.GetProperty("workerSha256").GetString();
             if(string.IsNullOrWhiteSpace(fingerprint)||string.IsNullOrWhiteSpace(worker))return Reject("semantic_fingerprint_missing");
+            // The physical ranges and isolated shape are not a macro
+            // expansion trace. Inspect every retained DM edit against the
+            // same live revision before issuing a write-capable receipt.
+            var originRows=new List<object>();
+            int incompleteOrigin=0;
+            foreach(var edit in dm)
+            {
+                ct.ThrowIfCancellationRequested();
+                var rawOrigin=await workspace.Graph("native_source_origin",workspace.FileInRoot(edit.file,".dm"),
+                    JsonSerializer.Serialize(new {edit.line,edit.startColumn,edit.endColumnExclusive}),
+                    false,0,1,ct,expectedRevision:revision);
+                using var originDoc=JsonDocument.Parse(rawOrigin);
+                var origin=originDoc.RootElement;
+                if(origin.TryGetProperty("error",out _)||
+                    !origin.TryGetProperty("revision",out var originRevision)||originRevision.GetInt64()!=revision||
+                    origin.GetProperty("sha256").GetString()!=edit.sha256||
+                    origin.GetProperty("sourceText").GetString()!=edit.expectedText)
+                    return Reject("source_origin_range_unavailable_or_changed");
+                var status=origin.GetProperty("status").GetString();
+                var overlaps=origin.GetProperty("macroOverlaps");
+                if(overlaps.GetArrayLength()>0)
+                    return JsonSerializer.Serialize(new {status="review_only",detail="observed_macro_overlap",
+                        edit,sourceOrigin=origin,preview=root,writesPerformed=false,safeToApply=false});
+                if(status!="no_macro_overlap_observed")incompleteOrigin++;
+                originRows.Add(new {edit.file,edit.line,edit.startColumn,edit.endColumnExclusive,status});
+            }
+            if(workspace.CurrentRevision!=revision)return Reject("workspace_revision_changed");
+            var sourceOriginEvidence=new {checkedRanges=originRows.Count,incompleteRanges=incompleteOrigin,
+                observedOverlaps=0,items=originRows,complete=false,preprocessorOriginVerified=false};
             latest=new(Guid.NewGuid().ToString("N"),Guid.NewGuid().ToString("N"),revision,path,destinationPath,
                 fingerprint,worker,dm,maps,parents,files);
             return JsonSerializer.Serialize(new {status="review_required",plan=new {latest.id,latest.semanticValidationId,latest.revision,
                 latest.sourcePath,latest.destinationPath,latest.dmEdits,latest.mapEdits,latest.parentInsertions,latest.files,
                 variant=parents.Length==0?"path_only":"parent_preserved"},
-                coveredImplicitDependencies=root.GetProperty("coveredImplicitDependencies"),semantic,writesPerformed=false,safeToApply=false,
+                coveredImplicitDependencies=root.GetProperty("coveredImplicitDependencies"),semantic,sourceOriginEvidence,writesPerformed=false,safeToApply=false,
                 coverage="All bounded observed candidates and workspace maps verified. Relative headers, dynamic references, macro provenance and runtime equivalence are not proven. Requires explicit coverage acknowledgement and whole reviewed plan."});
         }
         finally{Control.Release();}
