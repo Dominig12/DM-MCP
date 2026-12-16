@@ -352,7 +352,7 @@ with tempfile.TemporaryDirectory() as temp:
         assert row["candidateUseAnnotations"]==1 and row["witness"]==["IMPACT_LEAF","IMPACT_MIDDLE","IMPACT_ROOT"],row
         assert h.call("dm_index_status")["graphStarts"]==0,diff
         snapshot_path=next(path for path in storage.glob("dm-mcp-*.json")
-            if json.loads(path.read_bytes())["root"]==str(root))
+            if Path(json.loads(path.read_bytes())["root"]).samefile(root))
         raw=snapshot_path.read_bytes()
         tampered=json.loads(raw)
         tampered["replacementCandidates"]["edges"][0]["to"]="ALTERED_MACRO"
