@@ -97,10 +97,11 @@ internal sealed class RenamePatches(Workspace workspace)
             if(plan is null||plan.id!=planId)
                 return JsonSerializer.Serialize(new {status="plan_missing_or_replaced",safeToApply=false,writesPerformed=false});
             var semanticWriteBlocked=plan.scopeConflicts.GetProperty("blockingConflicts").GetInt32()>0;
+            RefactoringSourceOrigin.Evidence? sourceOriginEvidence=null;
             string Report(string status,string? detail=null,object? files=null,object? semantic=null)=>JsonSerializer.Serialize(new {
                 status,detail,planId=plan.id,plan.revision,currentRevision=workspace.CurrentRevision,plan.symbolId,
                 selectedEdits=editIds.Length,files,safeToApply=false,writesPerformed=false,
-                semanticWriteBlocked,plan.scopeConflicts,semantic,semanticValidationRequired=true,
+                semanticWriteBlocked,plan.scopeConflicts,semantic,sourceOriginEvidence,semanticValidationRequired=true,
                 semanticValidation=semanticCheck&&semanticReceipt?.planId==plan.id?new {semanticReceipt.id,semanticReceipt.status,
                     eligible=semanticReceipt.status=="selected_bindings_consistent"&&semanticReceipt.inputFingerprint is not null}:null,
                 coverage="Text validation alone cannot authorize application. A current consistent semantic receipt and all write preconditions are mandatory. Bounded semantic evidence does not prove complete equivalence or exclude concurrent external writes."});
@@ -179,6 +180,19 @@ internal sealed class RenamePatches(Workspace workspace)
                     var evidence=JsonSerializer.SerializeToElement(semantic);
                     var semanticStatus=evidence.GetProperty("status").GetString()??"incomplete";
                     var fingerprint=evidence.TryGetProperty("inputFingerprint",out var fp)&&fp.ValueKind==JsonValueKind.String?fp.GetString():null;
+                    // Only a consistent semantic probe can authorize a write.
+                    // Check the exact selected physical ranges before issuing its receipt.
+                    if(semanticStatus=="selected_bindings_consistent")
+                    {
+                        sourceOriginEvidence=await RefactoringSourceOrigin.Check(workspace,selected.Select(e=>
+                            new RefactoringSourceOrigin.Range(e.file,e.sha256,e.line,e.startColumn,e.endColumnExclusive,e.expectedText)).ToArray(),plan.revision,ct);
+                        if(workspace.CurrentRevision!=plan.revision)return Report("stale","workspace_revision_changed",files,semantic);
+                        if(sourceOriginEvidence.failure is not null)
+                        {
+                            semanticStatus=sourceOriginEvidence.failure;
+                            fingerprint=null;
+                        }
+                    }
                     semanticReceipt=new(Guid.NewGuid().ToString("N"),plan.id,plan.revision,editIds.OrderBy(id=>id).ToArray(),
                         proposed.ToDictionary(e=>e.Key,e=>Hash(e.Value),Paths),semanticStatus,fingerprint);
                     return Report("text_preconditions_verified",files:files,semantic:semantic);
