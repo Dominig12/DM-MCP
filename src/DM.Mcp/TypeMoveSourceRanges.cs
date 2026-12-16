@@ -50,6 +50,15 @@ internal static class TypeMoveSourceRanges
     private sealed record TypedRange(SourceRange range,int nameColumn,string expectedText,string newText);
     // Deliberately narrow grammar. Match the complete field declaration
     // prefix or indexed bare parameter slot, never a path substring.
+    private static bool ProcedureHeader(string header,int start,JsonElement row)
+    {
+        var name=row.GetProperty("name").GetString()!;
+        var owner=row.GetProperty("owner").GetString()!;
+        if(header==name||header=="proc/"+name||header=="verb/"+name)return true;
+        if(start!=0)return false;
+        return owner=="/"?header=="/proc/"+name||header=="/verb/"+name:
+            header==owner+"/proc/"+name||header==owner+"/verb/"+name;
+    }
     private static TypedRange? LocateTyped(string line,string oldPath,string newPath,JsonElement row)
     {
         if(line.Length>MaxLine||!line.All(char.IsAscii)||line.IndexOfAny(['"','\'','\\','#','{','}'])>=0||
@@ -87,9 +96,7 @@ internal static class TypeMoveSourceRanges
         if(open<=start||close<=open||line.IndexOf('(',open+1)>=0||line.IndexOf(')',open+1)!=close||
             !SimpleReturnSuffix(line,close))return null;
         var header=line[start..open].TrimEnd();
-        var procName=row.GetProperty("name").GetString()!;
-        if(header!=procName&&header!="proc/"+procName&&header!="verb/"+procName&&
-            header!="/proc/"+procName&&header!="/verb/"+procName)return null;
+        if(!ProcedureHeader(header,start,row))return null;
         var wanted=row.GetProperty("parameterIndex").GetInt32();
         int slot=0,begin=open+1;
         TypedRange? result=null;
@@ -154,9 +161,7 @@ internal static class TypeMoveSourceRanges
         int open=line.IndexOf('(',start),close=line.LastIndexOf(')');
         if(open<=start||close<=open||line.IndexOf('(',open+1)>=0||line.IndexOf(')',open+1)!=close)return null;
         var header=line[start..open].TrimEnd();
-        var name=row.GetProperty("name").GetString()!;
-        if(header!=name&&header!="proc/"+name&&header!="verb/"+name&&
-            header!="/proc/"+name&&header!="/verb/"+name)return null;
+        if(!ProcedureHeader(header,start,row))return null;
         var parameters=line[(open+1)..close].Trim();
         if(parameters.Length!=0&&parameters.Split(',').Any(slot=>
             slot.Trim().Split('/').Any(part=>part.Length==0||!part.All(Identifier))))return null;
@@ -192,9 +197,15 @@ internal static class TypeMoveSourceRanges
         int start=line.Length-line.TrimStart().Length;
         var lhs=line[start..equals].TrimEnd();
         var name=row.GetProperty("name").GetString()!;
-        bool global=row.GetProperty("owner").GetString()=="/";
-        var plain=lhs.StartsWith('/')?lhs[1..]:lhs;
-        if(!global&&lhs.StartsWith('/'))return null;
+        var owner=row.GetProperty("owner").GetString()!;
+        bool global=owner=="/";
+        string plain;
+        if(!global&&lhs.StartsWith('/'))
+        {
+            if(start!=0||!lhs.StartsWith(owner+"/var/",StringComparison.Ordinal))return null;
+            plain=lhs[(owner.Length+1)..];
+        }
+        else plain=lhs.StartsWith('/')?lhs[1..]:lhs;
         var parts=plain.Split('/');
         if(parts.Length<2||parts[0]!="var"||parts[^1]!=name||
             parts.Any(s=>s.Length==0||!(char.IsAsciiLetter(s[0])||s[0]=='_')||!s.All(Identifier)))return null;

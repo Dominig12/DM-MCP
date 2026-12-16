@@ -353,3 +353,7 @@ IMPLEMENTED (pending CI): active header scanner inventories explicit absolute pr
 ## Type Move: absolute typed field suffixes
 
 IMPLEMENTED (pending CI): independently verifies declared type suffixes on explicit absolute field declarations, extends exact bare-declaration typed-null reconciliation, and requires native member source file equality as well as line. Regression expects three owner edits and two typed field references, including distinct owner/type ranges on the same line and external consumer references. No arbitrary macro or relative syntax support.
+
+## Type Move: absolute procedure signatures and initializer ranges
+
+IMPLEMENTED (pending CI): recognizes explicit absolute proc/verb owner headers in the existing narrow parameter and return range grammar; supports exact absolute field LHS for literal initializer range verification. Native declaration identity checks unchanged. Regression covers internal/external absolute signatures with three distinct edits on the same line and absolute literal field with separate owner and RHS ranges, requiring fully accounted observed dependencies and consistent semantic comparison.
