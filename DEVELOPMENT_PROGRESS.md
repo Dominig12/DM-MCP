@@ -1,5 +1,9 @@
 # Development progress
 
+## Review-only goto target inventory — 2026-12-16
+
+IMPLEMENTED (CI pending; local compiler unavailable in this environment): record revision-local lexical block IDs/statement ordinals for label and jump nodes, bounded same-name modeled label candidates (eight per goto), ancestor/descendant/other/same-block relationship, try/catch region-chain equality and same-block direct declaration counts. Opaque spawn bodies are not traversed; flag their presence. No inferred goto edge, no change to reaching definitions/SSA rejection or structured summary behavior. Regression fixtures cover forward/backward, duplicate candidate, declaration crossing, exception regions, descendant/sibling block and opaque spawn. This is diagnostic evidence, not compiler target resolution. No new MCP tools.
+
 ## Enclosing labels and repeated iterator exhaustion — 2026-12-16
 
 IMPLEMENTED (local verification in progress; CI pending): expand label bodies with lexical binding visibility and labelName evidence; labeled break exits the nearest enclosing same-name block, including non-loop blocks and nested loops/switch/try/catch. Labeled continue supports exactly one loop directly inside the label and targets its condition/increment/iterator-next header. Duplicate nested names choose the nearest enclosing label. Nonenclosing targets and other continue-label shapes stay unsupported with explicit unknown edges; goto retains its name without an inferred edge or fallthrough, and spawn remains opaque. Structured summaries reject labeled control flow and goto with distinct reasons and no dependency mask. No new MCP tools.

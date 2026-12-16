@@ -5,10 +5,11 @@ use dreammaker as dm;
 use dm::ast::{Block,Statement,Expression,Term,Follow,UnaryOp,AssignOp,Case};
 use dm::objtree::ProcRef;
 use serde_json::{Value,json};
-use std::collections::{BTreeSet,VecDeque};
+use std::collections::{BTreeMap,BTreeSet,VecDeque};
 
 const MAX_NODES:usize=4096;
 const MAX_DEPTH:usize=128;
+const MAX_LABEL_CANDIDATES:usize=8;
 const ENTRY:usize=0;
 const EXIT:usize=1;
 const UNKNOWN:usize=2;
@@ -17,28 +18,33 @@ struct LoopTargets{break_to:usize,continue_to:usize}
 #[derive(Clone,Copy)]
 struct ThrowScope{catch_entry:usize}
 struct LabelScope{name:String,break_to:usize,continue_to:Option<usize>}
+#[derive(Clone,Copy)]
+struct LabelSite{block:usize,ordinal:usize}
+struct LexicalBlock{parent:Option<usize>,region:Option<&'static str>,declarations:Vec<usize>}
 struct Edge{target:usize,kind:&'static str}
 #[derive(Clone,Copy,Default)]
 struct Effect{reads:bool,writes:bool}
-struct Node{kind:&'static str,location:Option<dm::Location>,edges:Vec<Edge>,effect:Effect,declared_name:Option<String>,label_name:Option<String>,visible:bool}
+struct Node{kind:&'static str,location:Option<dm::Location>,edges:Vec<Edge>,effect:Effect,declared_name:Option<String>,label_name:Option<String>,label_site:Option<LabelSite>,visible:bool}
 struct Builder{
     nodes:Vec<Node>,unsupported:BTreeSet<&'static str>,binding:Option<String>,
     selected_declaration:Option<dm::Location>,visible:bool,analysis_issues:BTreeSet<&'static str>,
-    throw_scopes:Vec<ThrowScope>,label_scopes:Vec<LabelScope>
+    throw_scopes:Vec<ThrowScope>,label_scopes:Vec<LabelScope>,
+    lexical_blocks:Vec<LexicalBlock>,current_site:Option<LabelSite>
 }
 impl Builder{
     fn new(binding:Option<&str>,selected_declaration:Option<dm::Location>,visible:bool)->Self{
         Self{nodes:vec![
-            Node{kind:"entry",location:None,edges:vec![],effect:Effect::default(),declared_name:None,label_name:None,visible},
-            Node{kind:"exit",location:None,edges:vec![],effect:Effect::default(),declared_name:None,label_name:None,visible},
-            Node{kind:"unknown",location:None,edges:vec![],effect:Effect::default(),declared_name:None,label_name:None,visible},
+            Node{kind:"entry",location:None,edges:vec![],effect:Effect::default(),declared_name:None,label_name:None,label_site:None,visible},
+            Node{kind:"exit",location:None,edges:vec![],effect:Effect::default(),declared_name:None,label_name:None,label_site:None,visible},
+            Node{kind:"unknown",location:None,edges:vec![],effect:Effect::default(),declared_name:None,label_name:None,label_site:None,visible},
         ],unsupported:BTreeSet::new(),binding:binding.map(str::to_owned),selected_declaration,visible,
-            analysis_issues:BTreeSet::new(),throw_scopes:Vec::new(),label_scopes:Vec::new()}
+            analysis_issues:BTreeSet::new(),throw_scopes:Vec::new(),label_scopes:Vec::new(),
+            lexical_blocks:Vec::new(),current_site:None}
     }
     fn node(&mut self,kind:&'static str,at:dm::Location)->Result<usize,String>{
         if self.nodes.len()>=MAX_NODES{return Err("Control-flow node capacity exceeded".into());}
         let id=self.nodes.len();
-        self.nodes.push(Node{kind,location:Some(at),edges:vec![],effect:Effect::default(),declared_name:None,label_name:None,visible:self.visible});
+        self.nodes.push(Node{kind,location:Some(at),edges:vec![],effect:Effect::default(),declared_name:None,label_name:None,label_site:None,visible:self.visible});
         Ok(id)
     }
     fn edge(&mut self,from:usize,to:usize,kind:&'static str){
@@ -116,10 +122,17 @@ impl Builder{
         if self.binding.is_some(){self.analysis_issues.insert(reason);}
     }
     fn block(&mut self,b:&Block,next:usize,loop_targets:Option<LoopTargets>,depth:usize)->Result<usize,String>{
-        self.block_with_label(b,next,loop_targets,depth,None)
+        self.block_with_label(b,next,loop_targets,depth,None,None)
     }
-    fn block_with_label(&mut self,b:&Block,mut next:usize,loop_targets:Option<LoopTargets>,depth:usize,loop_label:Option<usize>)->Result<usize,String>{
+    fn block_with_label(&mut self,b:&Block,mut next:usize,loop_targets:Option<LoopTargets>,depth:usize,loop_label:Option<usize>,region:Option<&'static str>)->Result<usize,String>{
         if depth>=MAX_DEPTH{return Err("Control-flow nesting limit exceeded".into());}
+        let previous_site=self.current_site;
+        let block_id=self.lexical_blocks.len();
+        // Empty blocks can have no CFG nodes, so bound the separate inventory.
+        if block_id>=MAX_NODES{return Err("Control-flow lexical block capacity exceeded".into());}
+        let declarations=b.iter().enumerate().filter_map(|(i,s)|
+            matches!(&s.elem,Statement::Var(_)|Statement::Vars(_)).then_some(i)).collect();
+        self.lexical_blocks.push(LexicalBlock{parent:previous_site.map(|s|s.block),region,declarations});
         let inherited=self.visible;
         // Build edges backwards, but use lexical visibility from the
         // forward statement order. At most one same-name declaration
@@ -133,11 +146,13 @@ impl Builder{
             }
         }
         if let Some(at)=declaration{self.visible=self.selected_declaration==Some(at);}
-        for s in b.iter().rev(){
+        for (ordinal,s) in b.iter().enumerate().rev(){
+            self.current_site=Some(LabelSite{block:block_id,ordinal});
             if declaration==Some(s.location){self.visible=inherited;}
             next=self.statement(&s.elem,s.location,next,loop_targets,depth+1,loop_label)?;
         }
         self.visible=inherited;
+        self.current_site=previous_site;
         Ok(next)
     }
     fn set_label_continue(&mut self,label:Option<usize>,target:usize){
@@ -160,6 +175,7 @@ impl Builder{
             self.opaque(kind,at,next,false)?
         };
         self.nodes[id].label_name=Some(name.to_owned());
+        self.nodes[id].label_site=self.current_site;
         Ok(id)
     }
     fn statement(&mut self,s:&Statement,at:dm::Location,next:usize,loop_targets:Option<LoopTargets>,depth:usize,loop_label:Option<usize>)->Result<usize,String>{
@@ -272,11 +288,13 @@ impl Builder{
             Statement::Goto(name)=>{
                 let id=self.opaque("goto",at,next,false)?;
                 self.nodes[id].label_name=Some(name.to_string());
+                self.nodes[id].label_site=self.current_site;
                 Ok(id)
             }
             Statement::Label{name,block}=>{
                 let id=self.node("label",at)?;
                 self.nodes[id].label_name=Some(name.to_string());
+                self.nodes[id].label_site=self.current_site;
                 let label=self.label_scopes.len();
                 self.label_scopes.push(LabelScope{name:name.to_string(),break_to:next,continue_to:None});
                 // Only a single directly contained loop has an unambiguous
@@ -286,7 +304,7 @@ impl Builder{
                     Statement::While{..}|Statement::DoWhile{..}|Statement::ForInfinite{..}|
                     Statement::ForLoop{..}|Statement::ForList(_)|Statement::ForKeyValue(_)|Statement::ForRange(_)))
                     .then_some(label);
-                let result=self.block_with_label(block,next,loop_targets,depth,direct_loop);
+                let result=self.block_with_label(block,next,loop_targets,depth,direct_loop,None);
                 self.label_scopes.pop();
                 let first=result?;
                 self.edge(id,first,"next");
@@ -340,7 +358,7 @@ impl Builder{
                 // Exceptions thrown in catch propagate to enclosing scopes,
                 // not to the catch clause they are already executing in.
                 self.visible=inner_visible;
-                let catch_result=self.block(catch_block,next,loop_targets,depth);
+                let catch_result=self.block_with_label(catch_block,next,loop_targets,depth,None,Some("catch"));
                 self.visible=outer_visible;
                 let catch_first=catch_result?;
                 let mut target=catch_first;
@@ -351,7 +369,7 @@ impl Builder{
                 self.edge(catch_entry,target,"catch");
                 self.visible=outer_visible;
                 self.throw_scopes.push(ThrowScope{catch_entry});
-                let try_result=self.block(try_block,next,loop_targets,depth);
+                let try_result=self.block_with_label(try_block,next,loop_targets,depth,None,Some("try"));
                 self.throw_scopes.pop();
                 self.visible=outer_visible;
                 let try_first=try_result?;
@@ -411,6 +429,50 @@ impl Builder{
         self.visible=outer_visible;
         Ok(input)
     }
+    fn ancestors(&self,mut block:usize)->Vec<usize>{
+        let mut result=vec![block];
+        while let Some(parent)=self.lexical_blocks[block].parent{
+            result.push(parent);block=parent;
+        }
+        result
+    }
+    fn label_inventory(&self)->BTreeMap<&str,Vec<usize>>{
+        let mut labels:BTreeMap<&str,Vec<usize>>=BTreeMap::new();
+        for (id,node) in self.nodes.iter().enumerate(){
+            if node.kind=="label"{
+                if let Some(name)=node.label_name.as_deref(){labels.entry(name).or_default().push(id);}
+            }
+        }
+        labels
+    }
+    fn goto_evidence(&self,source:LabelSite,name:&str,labels:&BTreeMap<&str,Vec<usize>>)->Value{
+        let ids=labels.get(name).map(Vec::as_slice).unwrap_or(&[]);
+        let source_ancestors=self.ancestors(source.block);
+        let source_regions:Vec<_>=source_ancestors.iter().copied()
+            .filter(|&id|self.lexical_blocks[id].region.is_some()).collect();
+        let candidates:Vec<_>=ids.iter().take(MAX_LABEL_CANDIDATES).filter_map(|&id|{
+            let target=self.nodes[id].label_site?;
+            let target_ancestors=self.ancestors(target.block);
+            let target_regions:Vec<_>=target_ancestors.iter().copied()
+                .filter(|&id|self.lexical_blocks[id].region.is_some()).collect();
+            let relation=if source.block==target.block{"same_block"}
+                else if source_ancestors.contains(&target.block){"ancestor_block"}
+                else if target_ancestors.contains(&source.block){"descendant_block"}
+                else{"other_block"};
+            let crossed=if source.block==target.block{
+                let lo=source.ordinal.min(target.ordinal);
+                let hi=source.ordinal.max(target.ordinal);
+                Some(self.lexical_blocks[source.block].declarations.iter()
+                    .filter(|&&i|i>lo&&i<hi).count())
+            }else{None};
+            Some(json!({"nodeId":id,"blockId":target.block,"statementOrdinal":target.ordinal,
+                "relation":relation,"sameExceptionRegion":source_regions==target_regions,
+                "directDeclarationsBetween":crossed}))
+        }).collect();
+        json!({"status":"review_only","sourceBlockId":source.block,"sourceStatementOrdinal":source.ordinal,
+            "candidateCount":ids.len(),"candidates":candidates,"candidatesTruncated":ids.len()>MAX_LABEL_CANDIDATES,
+            "opaqueSpawnPresent":self.unsupported.contains("spawn"),"complete":false})
+    }
     fn reachable(&self)->BTreeSet<usize>{
         let mut seen=BTreeSet::from([ENTRY]);
         let mut queue=VecDeque::from([ENTRY]);
@@ -430,9 +492,12 @@ pub(super) fn query(ctx:&dm::Context,p:ProcRef,offset:usize,limit:usize)->Result
     }
     let reachable=b.reachable();
     let edge_count:usize=b.nodes.iter().map(|n|n.edges.len()).sum();
+    let labels=b.label_inventory();
     let rows=b.nodes.iter().enumerate().map(|(id,n)|json!({
         "id":id,"kind":n.kind,"location":n.location.map(|l|loc(ctx,l)),
         "declaredName":n.declared_name,"labelName":n.label_name,
+        "labelSite":n.label_site.map(|s|json!({"blockId":s.block,"statementOrdinal":s.ordinal})),
+        "gotoEvidence":if n.kind=="goto"{n.label_site.zip(n.label_name.as_deref()).map(|(s,name)|b.goto_evidence(s,name,&labels))}else{None},
         "reachableInGraph":reachable.contains(&id),
         "successors":n.edges.iter().map(|e|json!({"target":e.target,"kind":e.kind})).collect::<Vec<_>>()
     })).collect();
@@ -442,7 +507,7 @@ pub(super) fn query(ctx:&dm::Context,p:ProcRef,offset:usize,limit:usize)->Result
         "nodes":page(rows,offset,limit),"unsupportedConstructs":b.unsupported,
         "allStatementKindsModeled":has_body&&b.unsupported.is_empty(),"complete":false,
         "maxNodes":MAX_NODES,"maxDepth":MAX_DEPTH,
-        "coverage":"Statement-level structural edges only. Conditions are not evaluated. DM-syntax switch statements model one selector input and ordered non-fallthrough case/default branches; C-like case/fallthrough syntax, expression-level short circuiting, implicit runtime exceptions from expressions and calls, runtime scheduling and opaque subtrees are not modeled. Structured for loops model init/test/increment, one-time iterator input, a per-iteration next/exhausted header, per-variable binding nodes, and break/continue targets; initializer/increment and iterator locations refer to their header. Label nodes expand lexical bodies; labelName records label and jump names. Labeled break exits the nearest enclosing same-name block. Labeled continue targets the next-iteration point only when that label contains exactly one direct loop (including its increment/test or iterator-next header). Nonenclosing labels and other labeled continue shapes remain unsupported with unmodeled edges. Goto retains its name and an unmodeled edge; no target edge is inferred. Try/catch models try and catch entry nodes, catch parameter binding nodes, and explicit throw edges to the nearest enclosing catch; catch clauses are entered only by explicit throws in the modeled CFG, throw edges in a catch block propagate to the next enclosing catch or EXIT, and CRASH always exits without being catchable. Catch parameter type paths are declarations, not exception filters; multiple catch parameters are unsupported. Unreached nodes are not proof of dead code. Node IDs are deterministic within a procedure revision."
+        "coverage":"Statement-level structural edges only. Conditions are not evaluated. DM-syntax switch statements model one selector input and ordered non-fallthrough case/default branches; C-like case/fallthrough syntax, expression-level short circuiting, implicit runtime exceptions from expressions and calls, runtime scheduling and opaque subtrees are not modeled. Structured for loops model init/test/increment, one-time iterator input, a per-iteration next/exhausted header, per-variable binding nodes, and break/continue targets; initializer/increment and iterator locations refer to their header. Label nodes expand lexical bodies; labelName records label and jump names. Labeled break exits the nearest enclosing same-name block. Labeled continue targets the next-iteration point only when that label contains exactly one direct loop (including its increment/test or iterator-next header). Nonenclosing labels and other labeled continue shapes remain unsupported with unmodeled edges. Goto retains its name and an unmodeled edge; review-only gotoEvidence lists up to eight same-name modeled label nodes, lexical block relationships, same exception region and direct same-block declaration counts. Opaque spawn bodies are excluded; candidate counts are not compiler resolution and no target edge is inferred. Try/catch models try and catch entry nodes, catch parameter binding nodes, and explicit throw edges to the nearest enclosing catch; catch clauses are entered only by explicit throws in the modeled CFG, throw edges in a catch block propagate to the next enclosing catch or EXIT, and CRASH always exits without being catchable. Catch parameter type paths are declarations, not exception filters; multiple catch parameters are unsupported. Unreached nodes are not proof of dead code. Node IDs are deterministic within a procedure revision."
     }))
 }
 

@@ -30,6 +30,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         fixture.write("/proc/cfg_label_block(flag)\n    var/value = 0\n    finish:\n        value = 1\n        if(flag)\n            break finish\n        value = 2\n    return value\n/proc/cfg_label_nested(flag)\n    outer:\n        while(flag)\n            while(flag)\n                switch(flag)\n                    if(1)\n                        break outer\n                    else\n                        continue outer\n            flag = 0\n    return flag\n")
         fixture.write("/proc/cfg_label_classic(flag)\n    outer:\n        for(var/i = 0; i < flag; i++)\n            while(flag)\n                continue outer\n    return flag\n/proc/cfg_label_do(flag)\n    outer:\n        do\n            while(flag)\n                continue outer\n        while(flag)\n    return flag\n/proc/cfg_label_iterator(items,flag)\n    outer:\n        for(var/item in items)\n            while(flag)\n                continue outer\n    return flag\n/proc/cfg_label_infinite(flag)\n    outer:\n        for()\n            while(flag)\n                continue outer\n            break outer\n    return flag\n/proc/cfg_label_range(flag)\n    outer:\n        for(var/i = 1 to 3)\n            while(flag)\n                continue outer\n    return flag\n/proc/cfg_label_key_value(items,flag)\n    outer:\n        for(var/key, value in items)\n            while(flag)\n                continue outer\n    return flag\n")
         fixture.write("/proc/cfg_label_missing(flag)\n    while(flag)\n        break missing_label\n    return flag\n/proc/cfg_label_expired(flag)\n    finished:\n        flag = 0\n    break finished\n    return flag\n/proc/cfg_label_continue_block(flag)\n    outer:\n        flag = 0\n        continue outer\n    return flag\n/proc/cfg_label_continue_multiple(flag)\n    outer:\n        while(flag)\n            continue outer\n        flag = 0\n    return flag\n/proc/cfg_label_duplicate(flag)\n    duplicate:\n        duplicate:\n            while(flag)\n                break duplicate\n        flag = 7\n    return flag\n/proc/cfg_label_spawn(flag)\n    outer:\n        while(flag)\n            spawn(0)\n                break outer\n            break\n    return flag\n/proc/cfg_goto_forward(flag)\n    goto later\n    flag = 0\n    later:\n        flag = 1\n    return flag\n/proc/cfg_goto_backward(flag)\n    earlier:\n        flag = 1\n    goto earlier\n    return flag\n")
+        fixture.write("/proc/cfg_goto_inventory(flag)\n    goto target\n    var/local = flag\n    target:\n        flag = local\n    if(flag)\n        target:\n            flag = 2\n    return flag\n/proc/cfg_goto_regions(flag)\n    try\n        goto outside\n    catch(e)\n        goto outside\n    outside:\n        flag = 1\n    return flag\n/proc/cfg_goto_descendant(flag)\n    goto inner\n    if(flag)\n        inner:\n            flag = 1\n    return flag\n/proc/cfg_goto_opaque(flag)\n    goto target\n    spawn(0)\n        target:\n            flag = 1\n    return flag\n/proc/cfg_goto_other(flag)\n    if(flag)\n        goto sibling\n    else\n        sibling:\n            flag = 1\n    return flag\n")
         fixture.write("/proc/cfg_label_try(flag)\n    var/value = 0\n    outer:\n        while(flag)\n            try\n                switch(flag)\n                    if(1)\n                        value = 1\n                        break outer\n                    else\n                        throw flag\n            catch(e)\n                value = 2\n                continue outer\n            value = 3\n    return value\n")
         fixture.write("/proc/rd_label_loop(flag)\n    var/value = 0\n    outer:\n        while(flag)\n            while(flag)\n                if(flag == 1)\n                    value = 1\n                    break outer\n                value = 2\n                continue outer\n                value = 3\n    return value\n/proc/rd_label_shadow(flag)\n    var/value = 0\n    scope:\n        var/value = 1\n        value += 1\n        break scope\n    return value\n")
         fixture.write("/proc/signature_text_target(a,b)\n    return a-b\n/proc/signature_text_caller()\n    return signature_text_target(10,20)\n")
@@ -579,9 +580,48 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
             if reason=="goto":
                 goto=next(n for n in graph["nodes"]["items"] if n["kind"]=="goto")
                 assert goto["labelName"]==("later" if proc_name=="cfg_goto_forward" else "earlier"),graph
+                evidence=goto["gotoEvidence"]
+                assert evidence["status"]=="review_only" and not evidence["complete"],graph
+                assert evidence["candidateCount"]==1 and not evidence["candidatesTruncated"],graph
+                candidate=evidence["candidates"][0]
+                target=next(n for n in graph["nodes"]["items"] if n["id"]==candidate["nodeId"])
+                assert target["kind"]=="label" and target["labelName"]==goto["labelName"],graph
+                assert candidate["relation"]=="same_block" and candidate["sameExceptionRegion"],graph
+                assert candidate["directDeclarationsBetween"]==0 and candidate["blockId"]==evidence["sourceBlockId"],graph
+                assert goto["successors"]==[{"target":graph["unknown"],"kind":"unmodeled"}],graph
             for tool in ("dm_get_reaching_definitions","dm_get_ssa"):
                 unsupported=call(tool,path="/",name=proc_name,variable="flag")
                 assert unsupported["status"]=="unsupported" and reason in unsupported["unsupportedConstructs"],unsupported
+            label_graphs[proc_name]=graph
+        for proc_name in ("cfg_goto_inventory","cfg_goto_regions","cfg_goto_descendant","cfg_goto_opaque","cfg_goto_other"):
+            graph=call("dm_get_control_flow",path="/",name=proc_name,limit=100)
+            nodes={n["id"]:n for n in graph["nodes"]["items"]}
+            gotos=[n for n in nodes.values() if n["kind"]=="goto"]
+            assert gotos and not graph["allStatementKindsModeled"],graph
+            for jump in gotos:
+                evidence=jump["gotoEvidence"]
+                assert evidence["status"]=="review_only" and not evidence["complete"],graph
+                assert not evidence["candidatesTruncated"],graph
+                assert jump["successors"]==[{"target":graph["unknown"],"kind":"unmodeled"}],graph
+                for candidate in evidence["candidates"]:
+                    target=nodes[candidate["nodeId"]]
+                    assert target["kind"]=="label" and target["labelName"]==jump["labelName"],graph
+                    assert target["labelSite"]=={"blockId":candidate["blockId"],"statementOrdinal":candidate["statementOrdinal"]},graph
+                if proc_name=="cfg_goto_inventory":
+                    assert evidence["candidateCount"]==2,graph
+                    same=next(c for c in evidence["candidates"] if c["relation"]=="same_block")
+                    assert same["directDeclarationsBetween"]==1 and same["sameExceptionRegion"],graph
+                    assert {c["relation"] for c in evidence["candidates"]}=={"same_block","descendant_block"},graph
+                elif proc_name=="cfg_goto_regions":
+                    assert evidence["candidateCount"]==1,graph
+                    candidate=evidence["candidates"][0]
+                    assert candidate["relation"]=="ancestor_block" and not candidate["sameExceptionRegion"] and candidate["directDeclarationsBetween"] is None,graph
+                elif proc_name=="cfg_goto_descendant":
+                    assert evidence["candidateCount"]==1 and evidence["candidates"][0]["relation"]=="descendant_block",graph
+                elif proc_name=="cfg_goto_other":
+                    assert evidence["candidateCount"]==1 and evidence["candidates"][0]["relation"]=="other_block",graph
+                else:
+                    assert evidence["candidateCount"]==0 and evidence["opaqueSpawnPresent"],graph
             label_graphs[proc_name]=graph
         rd=call("dm_get_reaching_definitions",path="/",name="rd_probe",variable="value",limit=100)
         assert rd["status"]=="analyzed" and rd["bindingKind"]=="local" and len(rd["definitions"])==4,rd
