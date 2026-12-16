@@ -325,6 +325,53 @@ internal static class TypeMoveSourceRanges
         Space();
         return a==line.Length&&ranges.Count is >0 and <=16?ranges.ToArray():null;
     }
+    private sealed record ConstantRange(TypedRange typed,int line);
+    // Exact literal grammar is shared with the single-line matcher.
+    // The declaration anchor remains on its original line; every
+    // individual path leaf must fit within a single physical line.
+    private static ConstantRange[]? LocateConstantRanges(string[] lines,int declarationLine,string oldPath,string newPath,JsonElement row)
+    {
+        const int maxLines=16;
+        var first=lines[declarationLine-1];
+        var single=LocateConstants(first,oldPath,newPath,row);
+        if(single is not null)return single.Select(e=>new ConstantRange(e,declarationLine)).ToArray();
+        if(!first.Contains('='))return null;
+        var pieces=new List<(int line,int offset,int length)>();
+        var flat=new System.Text.StringBuilder();
+        int depth=0;
+        for(int i=declarationLine-1;i<lines.Length&&i<declarationLine-1+maxLines;i++)
+        {
+            var physical=lines[i];
+            if(physical.Length>MaxLine||!physical.All(char.IsAscii)||
+                physical.IndexOfAny(['"','\'','\\','#','{','}',';'])>=0||
+                physical.Contains("//")||physical.Contains("/*")||physical.Contains("*/")||
+                flat.Length+physical.Length+1>MaxLine)return null;
+            if(i>declarationLine-1)flat.Append(' ');
+            pieces.Add((i+1,flat.Length,physical.Length));
+            flat.Append(physical);
+            foreach(char c in physical)
+            {
+                if(c=='(')depth++;
+                else if(c==')'&&--depth<0)return null;
+            }
+            if(depth!=0)continue;
+            if(pieces.Count<2)return null;
+            var ranges=LocateConstants(flat.ToString(),oldPath,newPath,row);
+            if(ranges is null)return null;
+            var result=new List<ConstantRange>();
+            foreach(var item in ranges)
+            {
+                int start=item.range.startColumn-1,end=item.range.endColumnExclusive-1;
+                if(item.nameColumn<1||item.nameColumn>first.Length)return null;
+                var edit=pieces.Where(s=>start>=s.offset&&end<=s.offset+s.length&&start<end).ToArray();
+                if(edit.Length!=1)return null;
+                result.Add(new(new(new(start-edit[0].offset+1,end-edit[0].offset+1),
+                    item.nameColumn,item.expectedText,item.newText),edit[0].line));
+            }
+            return result.ToArray();
+        }
+        return null;
+    }
     internal static async Task<string> Enrich(Workspace workspace,string preview,bool declarations,CancellationToken token,bool typedDeclarations=false,bool constants=false)
     {
         using var doc=JsonDocument.Parse(preview);
@@ -366,11 +413,12 @@ internal static class TypeMoveSourceRanges
                 var column=point.GetProperty("column").GetInt32();
                 if(line<1||line>source.lines.Length)return Reject("invalid_point");
                 var text=source.lines[line-1];
-                var constantRanges=constants?LocateConstants(text,oldPath,newPath,row):null;
+                var constantRanges=constants?LocateConstantRanges(source.lines,line,oldPath,newPath,row):null;
                 var typed=memberDeclaration?LocateTyped(text,oldPath,newPath,row):
                     localDeclaration?LocateLocal(text,oldPath,newPath,row):returnDeclaration?LocateReturn(text,oldPath,newPath,row):
-                    constants?constantRanges?.FirstOrDefault():null;
+                    constants?constantRanges?.FirstOrDefault()?.typed:null;
                 int queryLine=line,editLine=line;
+                if(constants&&constantRanges is {Length:>0})queryLine=editLine=constantRanges[0].line;
                 if(typed is null&&(returnDeclaration||typedDeclarations&&kind=="parameter_type"))
                 {
                     var multiline=LocateMultiline(source.lines,line,oldPath,newPath,row,returnDeclaration);
@@ -463,15 +511,15 @@ internal static class TypeMoveSourceRanges
                     foreach(var extra in constantRanges!.Skip(1))
                     {
                         using var extraAnswer=JsonDocument.Parse(await workspace.Graph("native_definition",full,
-                            JsonSerializer.Serialize(new {line,column=extra.range.startColumn+oldPath.LastIndexOf('/')+1}),
+                            JsonSerializer.Serialize(new {line=extra.line,column=extra.typed.range.startColumn+oldPath.LastIndexOf('/')+1}),
                             false,0,1,ct,expectedRevision:revision));
                         if(!extraAnswer.RootElement.TryGetProperty("items",out var extraItems)||extraItems.GetArrayLength()!=1||
                             extraItems[0].GetProperty("symbolId").GetString()!=identity||
                             extraItems[0].GetProperty("kind").GetString()!="type"||
                             extraItems[0].GetProperty("resolution").GetString()!="absolute_type")
                             return Reject("repeated_constant_range_not_verified");
-                        additionalRanges.Add(new {file=source.file,sha256=source.sha256,line,
-                            extra.range.startColumn,extra.range.endColumnExclusive,extra.expectedText,extra.newText,symbolId=identity});
+                        additionalRanges.Add(new {file=source.file,sha256=source.sha256,line=extra.line,
+                            extra.typed.range.startColumn,extra.typed.range.endColumnExclusive,extra.typed.expectedText,extra.typed.newText,symbolId=identity});
                     }
                 }
                 checkedFiles[source.file]=source.sha256;
@@ -497,7 +545,7 @@ internal static class TypeMoveSourceRanges
         output["sourceRanges"]=JsonSerializer.SerializeToElement(new {items=results,verified,reviewOnly,probes,
             complete=false,writesPerformed=false,safeToApply=false,
             coverage=constants?
-                "Direct folded prefab or pure nested path list tree (positional and associative) with exact literal RHS, same-line field declaration identity and absolute type identity for each occurrence. Computed values, mixed lists, overrides, typed nulls, macros and complex syntax remain review-only. Current page only; no automatic edits.":
+                "Direct folded prefab or pure nested path list tree (positional and associative) with exact literal RHS, field declaration identity and absolute type identity for each occurrence, including bounded multiline literal lists. Computed values, mixed lists, overrides, typed nulls, macros and complex syntax remain review-only. Current page only; no automatic edits.":
                 typedDeclarations?
                 "Bounded simple same-line field and bare parameter type ranges confirmed against native declaration identity/role, and explicit literal parent_type assignments confirmed against native type identity/role. Simple explicit return type suffixes and bounded multiline bare signatures are confirmed against native declaration identity and declared type. Each edited token stays on one physical line. Implicit parent changes, complex syntax and macro origin remain review-only. Current page only; no write authorization.":
                 "Bounded same-line ASCII absolute-path candidates with native type identity, declaration/expression role and original file SHA-256. Simple standalone typed locals are confirmed against native local declaration role, name, same source line and declared type. Loop/catch locals, macro origin, multiline context, all reopenings and inheritance rewrite proof remain outside coverage. Current page only; no automatic edits."});

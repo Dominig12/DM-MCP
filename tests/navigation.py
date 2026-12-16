@@ -47,6 +47,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         fixture.write("/datum/type_move_reopen_probe\n    var/reopen_first = 1\n")
         fixture.write("/datum/type_move_absolute_members\n    var/absolute_member_marker = 1\n")
         fixture.write("/datum/type_move_multiline\n    var/multiline_marker = 1\n/datum/type_move_multiline_consumer\n    proc/echo_multiline(\n        datum/type_move_multiline/input,\n        datum/type_move_multiline/second\n    ) as /datum/type_move_multiline\n        return input\n")
+        fixture.write("/datum/type_move_multiline_literal\n    var/multiline_literal_marker = 1\n/datum/type_move_multiline_literal_consumer\n    var/list/paths = list(\n        /datum/type_move_multiline_literal,\n        /datum/type_move_multiline_literal = list(\n            /datum/type_move_multiline_literal\n        )\n    )\n")
         fixture.write("/datum/type_move_defaults\n    var/default_marker = 1\n/datum/type_move_defaults_consumer\n    proc/echo_defaults(datum/type_move_defaults/input = null, count = -2.5) as /datum/type_move_defaults\n        return input\n    proc/echo_defaults_multi(\n        datum/type_move_defaults/input = null,\n        count = 3\n    ) as /datum/type_move_defaults\n        return input\n")
         fixture.write("/datum/type_move_explicit_same\n    parent_type = /datum\n    var/move_explicit_marker = 1\n")
     # Deliberately test both physical newline encodings on each OS, not
@@ -633,6 +634,14 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert defaults_trial["semantic"]["status"]=="observed_type_shape_consistent",defaults_trial
         assert len(defaults_trial["edits"])==5,defaults_trial
         assert all("=" not in e["expectedText"] and "=" not in e["newText"] for e in defaults_trial["edits"]),defaults_trial
+        multiline_literal=call("dm_prepare_type_move_text_plan",path="/datum/type_move_multiline_literal",destinationPath="/datum/type_move_multiline_literal_new",expectedRevision=move["revision"],semanticCheck=True)
+        literal_inventory=next(i for i in multiline_literal["inventories"] if i["kind"]=="type_move_constants")
+        assert literal_inventory["totalObserved"]==1 and literal_inventory["allObservedRowsVerified"],multiline_literal
+        assert len(multiline_literal["edits"])==4 and len({(e["file"],e["line"]) for e in multiline_literal["edits"]})==4,multiline_literal
+        assert multiline_literal["semantic"]["status"]=="observed_type_shape_consistent",multiline_literal
+        for e in multiline_literal["edits"]:
+            physical=(root/e["file"]).read_text(encoding="utf-8").splitlines()[e["line"]-1]
+            assert physical[e["startColumn"]-1:e["endColumnExclusive"]-1]==e["expectedText"],e
         reopened_trial=call("dm_prepare_type_move_text_plan",path="/datum/type_move_reopen_probe",destinationPath="/datum/type_move_reopen_new",expectedRevision=move["revision"],semanticCheck=True)
         assert reopened_trial["semantic"]["status"]=="observed_type_shape_consistent",reopened_trial
         assert not reopened_trial["writesPerformed"] and not reopened_trial["semantic"]["workspaceWritesPerformed"],reopened_trial

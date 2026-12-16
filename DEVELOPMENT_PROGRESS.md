@@ -365,3 +365,7 @@ IMPLEMENTED (pending CI): a logical header adapter reuses the strict existing pa
 ## Type Move: independent scalar default arguments
 
 IMPLEMENTED (pending CI): strict parameter slot grammar accepts null and signed decimal numeric defaults without editing their bytes, allowing typed parameter/return migrations in single- and multiline signatures. Rejects path-valued defaults, calls, arbitrary identifiers and operators. Regression expects four verified type dependencies and five total physical edits, with consistent isolated type shape. Build #127 for previous package is in progress.
+
+## Type Move: multiline literal initializer ranges
+
+IMPLEMENTED (pending CI): bounded multiline list initializer adapter preserves physical coordinates for every folded literal occurrence, including associative keys and nested values. Exact field identity stays on declaration line; native type queries use each occurrence line. Host permits ordered additional constant ranges across at most 16 lines with the same hash and symbol. Regression expects one deduplicated constant dependency and three physical leaves plus the type header, with consistent isolated type shape.

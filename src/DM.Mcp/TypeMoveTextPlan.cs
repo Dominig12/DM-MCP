@@ -153,14 +153,17 @@ internal static class TypeMoveTextPlan
                             if(range.TryGetProperty("additionalRanges",out var extras))
                             {
                                 if(extras.GetArrayLength()>15)return Reject("review_only","extra_source_range_capacity");
+                                var previous=first;
                                 foreach(var extra in extras.EnumerateArray())
                                 {
                                     var edit=extra.Deserialize<Edit>()!;
-                                    if(method!="type_move_constants"||!Paths.Equals(first.file,edit.file)||first.line!=edit.line||
+                                    if(method!="type_move_constants"||!Paths.Equals(first.file,edit.file)||
+                                        edit.line<previous.line||edit.line-first.line>=16||
                                         first.sha256!=edit.sha256||first.symbolId!=edit.symbolId||first.expectedText!=edit.expectedText||
-                                        first.newText!=edit.newText||edit.startColumn<first.endColumnExclusive)
+                                        first.newText!=edit.newText||(edit.line==previous.line&&edit.startColumn<previous.endColumnExclusive))
                                         return Reject("review_only","invalid_additional_constant_range");
                                     candidates.Add(edit);
+                                    previous=edit;
                                 }
                             }
                             verifiedRows++;
