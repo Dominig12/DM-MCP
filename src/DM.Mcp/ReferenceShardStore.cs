@@ -4,7 +4,7 @@ using System.Text.Json;
 
 internal sealed class ReferenceShardStore(Workspace workspace)
 {
-    private const int Schema=3, MaxBytes=16*1024*1024, MaxFiles=8;
+    private const int Schema=4, MaxBytes=16*1024*1024, MaxFiles=8;
     private const long DirectoryQuota=256L*1024*1024;
     private const string BundlePrefix="dm-mcp-references-";
     private readonly SemaphoreSlim control=new(1,1);
@@ -94,6 +94,7 @@ internal sealed class ReferenceShardStore(Workspace workspace)
         allObservedFilesHashed=stored.payload.GetProperty("allObservedFilesHashed").GetBoolean(),
         schema=stored.payload.GetProperty("schema").GetInt32(),
         hasDependencyManifest=true,
+        macroCandidateFingerprint=stored.payload.GetProperty("manifest").GetProperty("macroCandidateFingerprint").GetString(),
         semanticDependencyFingerprint=stored.payload.GetProperty("manifest").GetProperty("semanticDependencyFingerprint").GetString(),
         hasEditFingerprints=stored.payload.GetProperty("manifest").GetProperty("edit").ValueKind==JsonValueKind.Object,
         referenceEnvironmentFingerprint=stored.payload.TryGetProperty("referenceEnvironmentFingerprint",out var referenceFingerprint)?
@@ -162,6 +163,13 @@ internal sealed class ReferenceShardStore(Workspace workspace)
                 !current.TryGetValue(file,out var b)||a.sha256!=b.sha256).ToHashSet(Paths);
             var semantic=SemanticDependencyIndex.Read(manifest.GetProperty("semantic"),
                 manifest.GetProperty("semanticDependencyFingerprint").GetString(),old,token);
+            var macroCandidates=manifest.GetProperty("macroCandidates").Deserialize<MacroCandidateSnapshot.Evidence>()
+                ??throw new InvalidOperationException("Missing macro candidate evidence.");
+            if(!MacroCandidateSnapshot.Valid(macroCandidates,entries)||
+                SemanticDependencyIndex.Fingerprint(macroCandidates)!=manifest.GetProperty("macroCandidateFingerprint").GetString())
+                throw new InvalidOperationException("Macro candidate evidence fingerprint or projection mismatch.");
+            var candidateImpact=MacroCandidateSnapshot.Compare(macroCandidates,changed,token);
+            var candidateFiles=candidateImpact.files.ToDictionary(file=>file.file,Paths);
             var index=new SemanticDependencyIndex(includes,macros,semantic,token);
             var (reached,capped)=index.Trace(changed,token);
             var dependencyKey=dependencyFile??dependencySymbolId;
@@ -181,6 +189,8 @@ internal sealed class ReferenceShardStore(Workspace workspace)
                 else if(changed.Contains(file))reasons.Add("source_changed");
                 var impact=reached.GetValueOrDefault(file);
                 if(impact is not null)reasons.Add("historical_dependency_changed");
+                var candidate=candidateFiles.GetValueOrDefault(file);
+                if(candidate is not null)reasons.Add("historical_macro_candidate_changed");
                 if(analyzerChanged)reasons.Add("analyzer_changed");
                 if(coverageLimited)reasons.Add("coverage_incomplete");
                 if(changed.Count>0&&impact is null&&!changed.Contains(file))
@@ -192,7 +202,7 @@ internal sealed class ReferenceShardStore(Workspace workspace)
                     reasons.Any(r=>r is "source_missing" or "source_changed" or "historical_dependency_changed" or "analyzer_changed")?
                     "rebuild_required":"revalidation_required";
                 return new {file,status,reasons,previousSha256=previous?.sha256,currentSha256=next?.sha256,
-                    historicalDistance=impact?.distance,historicalWitness=impact,semanticReuseAllowed=false};
+                    historicalDistance=impact?.distance,historicalWitness=impact,macroCandidateWitness=candidate,semanticReuseAllowed=false};
             }).ToArray();
             var changes=changed.OrderBy(f=>f,StringComparer.Ordinal).Select(file=>new {
                 file,status=!old.ContainsKey(file)?"added":!current.ContainsKey(file)?"removed":"modified",
@@ -209,6 +219,9 @@ internal sealed class ReferenceShardStore(Workspace workspace)
                 sourceFingerprint=now.fingerprint,analyzerChanged,coverageLimited,traversalTruncated=capped,
                 semanticDependencies=new {semantic.version,edges=semantic.edges.Length,
                     semantic.truncated,semantic.excludedEdges,semantic.unresolvedCalls},
+                macroCandidateImpact=new {candidateImpact.rootMacroNames,candidateImpact.candidateDependentNames,
+                    candidateImpact.examinedEdges,candidateImpact.walkLimited,candidateImpact.depthBoundary,candidateImpact.scanLimited,
+                    affectedFiles=candidateImpact.files.Length,complete=false,semanticReuseAllowed=false},
                 dependencyDirection=dependencyKey is null?null:dependencyDirection,dependencyEdges=dependencyPage,
                 nextSemanticAction=changed.Count>0||coverageLimited||analyzerChanged?"full_reparse":"fresh_validation",
                 changedFiles=new {total=changes.Length,offset=start,returned=page.Count,
@@ -217,7 +230,7 @@ internal sealed class ReferenceShardStore(Workspace workspace)
                     revalidationRequired=rows.Count(r=>r.status=="revalidation_required"),
                     unchangedCandidates=rows.Count(r=>r.status=="unchanged_candidate")},
                 semanticReuseAllowed=false,
-                coverage="Historical dependency evidence from the saved baseline. The traversal includes only recorded edges. New declarations, dynamic dispatch, configuration and untracked inputs may change resolution beyond those edges."});
+                coverage="Historical dependency evidence from the saved baseline. Macro candidate witnesses require revalidation, not automatic reuse or proof of a changed binding. The traversal includes only recorded edges. New declarations, dynamic dispatch, configuration and untracked inputs may change resolution beyond those edges."});
         }
         finally{control.Release();}
     }
@@ -337,6 +350,8 @@ internal sealed class ReferenceShardStore(Workspace workspace)
             var manifest=observed.GetProperty("captureManifest");
             if(manifest.GetProperty("semantic").ValueKind!=JsonValueKind.Object)
                 throw new InvalidOperationException("Native semantic dependency evidence is required for reference capture.");
+            if(manifest.GetProperty("macroCandidates").ValueKind!=JsonValueKind.Object)
+                throw new InvalidOperationException("Native macro candidate evidence is required for reference capture.");
             var shards=observed.GetProperty("capturedShards");
             var resolutionFingerprints=shards.EnumerateArray().Select(
                 shard=>SemanticDependencyIndex.Fingerprint(shard)).ToArray();
