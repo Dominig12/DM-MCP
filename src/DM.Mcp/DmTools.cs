@@ -164,17 +164,23 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> ProcedureSummary(string path,string name,int? definitionIndex=null,int offset=0,int limit=30,long? expectedRevision=null,CancellationToken cancellationToken=default)
         => workspace.Graph("procedure_summary",path,name,false,offset,limit,cancellationToken,definitionIndex,expectedRevision:expectedRevision);
 
-    [McpServerTool(Name = "dm_prepare_type_move"), Description("Read-only absolute DM type-path subtree move preview. Reports lexical descendant path projection, existing destination conflicts, external semantic inheritance dependents and potential changes to implicit parent selection. Bounded and incomplete; no source edits. Pass expectedRevision for pages.")]
-    public Task<string> PrepareTypeMove(string path,string destinationPath,int offset=0,int limit=30,long? expectedRevision=null,CancellationToken cancellationToken=default)
-        =>workspace.Graph("type_move",path,destinationPath,false,offset,limit,cancellationToken,expectedRevision:expectedRevision);
+    [McpServerTool(Name = "dm_prepare_type_move"), Description("Read-only absolute DM type-path subtree move preview. Reports lexical descendant path projection, existing destination conflicts, external semantic inheritance dependents and potential changes to implicit parent selection. Bounded and incomplete; optional includeSourceRanges probes absolute declaration header candidates. No source edits. Pass expectedRevision for pages.")]
+    public async Task<string> PrepareTypeMove(string path,string destinationPath,int offset=0,int limit=30,long? expectedRevision=null,bool includeSourceRanges=false,CancellationToken cancellationToken=default)
+    {
+        var preview=await workspace.Graph("type_move",path,destinationPath,false,offset,limit,cancellationToken,expectedRevision:expectedRevision);
+        return includeSourceRanges?await TypeMoveSourceRanges.Enrich(workspace,preview,true,cancellationToken):preview;
+    }
 
     [McpServerTool(Name = "dm_get_type_move_dependencies"), Description("Read-only bounded typed-declaration dependencies for a projected type subtree move: fields, procedure parameters and declared return types, including global scope and internal owners. Independent pagination. Not expression/local/map references or verified edit ranges. Pass expectedRevision for pages.")]
     public Task<string> TypeMoveDependencies(string path,string destinationPath,int offset=0,int limit=30,long? expectedRevision=null,CancellationToken cancellationToken=default)
         =>workspace.Graph("type_move_dependencies",path,destinationPath,false,offset,limit,cancellationToken,expectedRevision:expectedRevision);
 
-    [McpServerTool(Name = "dm_get_type_move_expressions"), Description("Read-only bounded procedure AST dependency inventory for type subtree moves: local declarations, explicit absolute prefab expressions and new constructors, including parameter defaults and constraints. Relative/dynamic forms and field initializers are not covered. Pass expectedRevision for pages.")]
-    public Task<string> TypeMoveExpressions(string path,string destinationPath,int offset=0,int limit=30,long? expectedRevision=null,CancellationToken cancellationToken=default)
-        =>workspace.Graph("type_move_expressions",path,destinationPath,false,offset,limit,cancellationToken,expectedRevision:expectedRevision);
+    [McpServerTool(Name = "dm_get_type_move_expressions"), Description("Read-only bounded procedure AST dependency inventory for type subtree moves: local declarations, explicit absolute prefab expressions and new constructors, including parameter defaults and constraints. Relative/dynamic forms and field initializers are not covered. Optional includeSourceRanges probes absolute expression path candidates. Pass expectedRevision for pages.")]
+    public async Task<string> TypeMoveExpressions(string path,string destinationPath,int offset=0,int limit=30,long? expectedRevision=null,bool includeSourceRanges=false,CancellationToken cancellationToken=default)
+    {
+        var preview=await workspace.Graph("type_move_expressions",path,destinationPath,false,offset,limit,cancellationToken,expectedRevision:expectedRevision);
+        return includeSourceRanges?await TypeMoveSourceRanges.Enrich(workspace,preview,false,cancellationToken):preview;
+    }
 
     [McpServerTool(Name = "dm_get_type_move_constants"), Description("Read-only bounded type dependencies in folded field/global initializer values, including nested lists, prefab overrides, symbolic constructors and typed nulls. Deduplicated by field, kind and path; not source-spelling evidence. Does not inspect dynamic strings, unfolded expressions or maps. Pass expectedRevision for pages.")]
     public Task<string> TypeMoveConstants(string path,string destinationPath,int offset=0,int limit=30,long? expectedRevision=null,CancellationToken cancellationToken=default)

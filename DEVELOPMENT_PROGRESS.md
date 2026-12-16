@@ -175,3 +175,7 @@ IMPLEMENTED (pending CI): added per-map DMM/TGM dictionary inventory of used and
 ## CI repair and folded type initializer dependencies
 
 be1a930 Linux failed native compilation with E0716 (temporary ProcRef owner dropped while borrowed, 49746864497 / 153248708184). Bound the declaring TypeRef to a local before borrowing its path. Added read-only dm_get_type_move_constants: bounded folded field/global constant traversal, nested path/constructor/typed-null evidence, deduplication, unresolved/unavailable/truncation counters and paging. Regression covers direct/list typepath values, deduplication and ignoring string lookalikes. e74038b workflows were pending at observation; combined repair/feature pending CI. Map override values and physical range planning remain outstanding.
+
+## Type Move: physical absolute-path range candidates
+
+IMPLEMENTED (pending CI): TypeMoveSourceRanges optional enrichment for declaration inventory and expression pages; exact bounded source text, native type ID/role confirmation, hash and revision recheck, explicit unsupported roles and bounded probes. Tests cover declaration candidates, exact physical spans and review-only locals. a68fb98 CI was still pending at observation; no write authorization or full declaration reopening/macro proof. Next: broader typed declaration coverage, map overrides and project-wide completeness before transaction planning.

@@ -449,3 +449,7 @@ Signature validation additionally requires direct integer, float or null AST lit
 #### Folded initializer dependencies for type moves
 
 `dm_get_type_move_constants(path,destinationPath,offset?,limit?,expectedRevision?)` inspects folded field/global values for type paths in nested constants, lists, prefab override values, symbolic constructors and typed nulls. Deduplicated by field, kind and referenced path; reports projected paths, unresolved targets, unavailable initializers and truncation. One million work units, at most ten thousand constant nodes per field, bounded depth/output. It does not treat arbitrary strings as type paths or infer original source spelling from evaluated values. Map override values remain separate. No writes.
+
+#### Physical type-path range candidates
+
+Optional `includeSourceRanges=true` on `dm_prepare_type_move` and `dm_get_type_move_expressions` checks up to sixteen absolute declaration or expression candidates on the current page. Requires a bounded ASCII line, unambiguous exact path text and matching native type identity/role at the final path identifier. Reports one-based exclusive-end ranges, projected replacement text and source SHA-256. Rechecks reviewed file hashes and semantic revision. Typed locals, external inheritance rows and other unsupported roles are review-only. Macro origin and multiline lexical context are not established; no writable plan or automatic edit is produced.

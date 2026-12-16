@@ -434,6 +434,27 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert next(r for r in expr_rows if r["kind"]=="local_type")["name"]=="local_link",expressions
         expr_page=call("dm_get_type_move_expressions",path="/datum/type_move_source",destinationPath="/datum/type_move_destination_parent/moved",offset=1,limit=1,expectedRevision=expressions["revision"])
         assert expr_page["references"]["items"]==expressions["references"]["items"][1:2],expr_page
+        ranged_move=call("dm_prepare_type_move",path="/datum/type_move_source",destinationPath="/datum/type_move_destination_parent/moved",limit=100,expectedRevision=move["revision"],includeSourceRanges=True)
+        move_ranges=ranged_move["sourceRanges"]
+        assert not move_ranges["safeToApply"] and not move_ranges["writesPerformed"],move_ranges
+        assert move_ranges["verified"]>=1,move_ranges
+        assert move_ranges["verified"]+move_ranges["reviewOnly"]==len(ranged_move["inventory"]["items"]),move_ranges
+        for item in move_ranges["items"]:
+            candidate=item["range"]
+            if candidate["status"]=="verified_source_candidate":
+                text=(root/candidate["file"]).read_text(encoding="utf-8").splitlines()[candidate["line"]-1]
+                assert text[candidate["startColumn"]-1:candidate["endColumnExclusive"]-1]==candidate["expectedText"],candidate
+                assert not candidate["automaticEdit"] and not candidate["preprocessorOriginVerified"],candidate
+        ranged_expr=call("dm_get_type_move_expressions",path="/datum/type_move_source",destinationPath="/datum/type_move_destination_parent/moved",limit=100,expectedRevision=move["revision"],includeSourceRanges=True)
+        expression_ranges=ranged_expr["sourceRanges"]
+        assert expression_ranges["verified"]+expression_ranges["reviewOnly"]==len(ranged_expr["references"]["items"]),expression_ranges
+        for item in expression_ranges["items"]:
+            candidate=item["range"]
+            row=ranged_expr["references"]["items"][item["pageIndex"]]
+            if row["kind"]=="local_type":
+                assert candidate["status"]=="review_only",candidate
+            if candidate["status"]=="verified_source_candidate":
+                assert candidate["expectedText"]==row["referencedPath"] and candidate["newText"]==row["projectedPath"],candidate
         constants=call("dm_get_type_move_constants",path="/datum/type_move_source",destinationPath="/datum/type_move_destination_parent/moved",limit=100,expectedRevision=move["revision"])
         assert not constants["complete"] and not constants["writesPerformed"],constants
         const_rows=constants["references"]["items"]
