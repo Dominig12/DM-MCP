@@ -183,7 +183,7 @@ internal static class TypeMoveSourceRanges
         if(line.Length>MaxLine||!line.All(char.IsAscii)||line.IndexOfAny(['"','\'','\\','#','{','}',';'])>=0||
             line.Contains("//")||line.Contains("/*")||line.Contains("*/"))return null;
         int equals=line.IndexOf('=');
-        if(equals<0||line.IndexOf('=',equals+1)>=0)return null;
+        if(equals<0)return null;
         int start=line.Length-line.TrimStart().Length;
         var lhs=line[start..equals].TrimEnd();
         var name=row.GetProperty("name").GetString()!;
@@ -217,7 +217,16 @@ internal static class TypeMoveSourceRanges
             {
                 Space();
                 if(!first){if(a>=line.Length||line[a]!=',')return false;a++;}
-                if(!Match(child,depth+1))return false;
+                if(child.ValueKind==JsonValueKind.Object)
+                {
+                    if(!child.TryGetProperty("key",out var key)||!child.TryGetProperty("value",out var value)||
+                        !Match(key,depth+1))return false;
+                    Space();
+                    if(a>=line.Length||line[a]!='=')return false;
+                    a++;
+                    if(!Match(value,depth+1))return false;
+                }
+                else if(!Match(child,depth+1))return false;
                 first=false;
             }
             Space();
@@ -391,7 +400,7 @@ internal static class TypeMoveSourceRanges
         output["sourceRanges"]=JsonSerializer.SerializeToElement(new {items=results,verified,reviewOnly,probes,
             complete=false,writesPerformed=false,safeToApply=false,
             coverage=constants?
-                "Direct folded prefab or pure positional nested list tree with exact literal RHS, same-line field declaration identity and absolute type identity for each occurrence. Computed values, associative lists, overrides, typed nulls, macros and complex syntax remain review-only. Current page only; no automatic edits.":
+                "Direct folded prefab or pure nested path list tree (positional and associative) with exact literal RHS, same-line field declaration identity and absolute type identity for each occurrence. Computed values, mixed lists, overrides, typed nulls, macros and complex syntax remain review-only. Current page only; no automatic edits.":
                 typedDeclarations?
                 "Bounded simple same-line field and bare parameter type ranges confirmed against native declaration identity/role, and explicit literal parent_type assignments confirmed against native type identity/role. Simple explicit return type suffixes are confirmed against native procedure declaration identity and declared return type. Implicit parent changes, complex syntax, macro origin and multiline declarations remain review-only. Current page only; no write authorization.":
                 "Bounded same-line ASCII absolute-path candidates with native type identity, declaration/expression role and original file SHA-256. Simple standalone typed locals are confirmed against native local declaration role, name, same source line and declared type. Loop/catch locals, macro origin, multiline context, all reopenings and inheritance rewrite proof remain outside coverage. Current page only; no automatic edits."});

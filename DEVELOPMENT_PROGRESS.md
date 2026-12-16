@@ -283,3 +283,7 @@ IMPLEMENTED (pending CI): folded value inventory supplies direct prefab shape an
 ## Type Move: nested literal path list ranges
 
 IMPLEMENTED (pending CI): bounded folded literal path tree preserves positional list nesting and duplicate leaves. Exact RHS grammar comparison and per-occurrence native type resolution allow additional disjoint ranges for one inventory row; host verifies edit identity and bounds before staging. Tests exercise nested duplicate path leaves, retain deduplicated inventory rows, and exclude strings. No associative/computed or macro edit claims.
+
+## Type Move: associative path-only lists
+
+IMPLEMENTED (pending CI): folded literal shape encodes associative key/value entries without losing positional list shape compatibility. Full source grammar matches association and nesting; each key/value occurrence is independently resolved. Regression includes nested associative values and repeated paths. Prior 5671529 Linux/Windows/release and BlueMoon CI all passed.

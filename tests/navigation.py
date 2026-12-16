@@ -24,7 +24,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         fixture.write("/datum/type_move_source\n    var/move_value = 1\n/datum/type_move_source/child\n    var/child_value = 2\n/datum/type_move_external\n    parent_type = /datum/type_move_source/child\n/datum/type_move_external/leaf\n    var/leaf_value = 3\n/datum/type_move_destination_parent\n    var/target_parent_value = 4\n/datum/type_move_conflict\n/datum/type_move_conflict/child\n    var/existing_value = 5\n")
         fixture.write("/datum/type_move_source\n    var/datum/type_move_source/child/internal_link\n/datum/type_move_destination_parent\n    var/datum/type_move_source/external_link\n    proc/consume_move(datum/type_move_source/child/input)\n        return input\n/var/datum/type_move_source/global_move_link\n/proc/consume_global_move(datum/type_move_source/input)\n    return input\n")
         fixture.write("/proc/type_move_expression_probe()\n    var/datum/type_move_source/local_link = new /datum/type_move_source\n    var/path = /datum/type_move_source/child\n    return path\n")
-        fixture.write("/datum/type_move_destination_parent\n    var/move_constant_path = /datum/type_move_source/child\n    var/list/move_constant_paths = list(/datum/type_move_source, list(/datum/type_move_source/child, /datum/type_move_source))\n    var/move_path_string = \"/datum/type_move_source\"\n")
+        fixture.write("/datum/type_move_destination_parent\n    var/move_constant_path = /datum/type_move_source/child\n    var/list/move_constant_paths = list(/datum/type_move_source, list(/datum/type_move_source/child, /datum/type_move_source))\n    var/list/move_associative_paths = list(/datum/type_move_source = /datum/type_move_source/child, /datum/type_move_source/child = list(/datum/type_move_source))\n    var/move_path_string = \"/datum/type_move_source\"\n")
         fixture.write("/datum/type_move_isolated\n    var/isolated_move_value = 1\n    var/datum/type_move_destination_parent/isolated_link\n    proc/isolated_proc(datum/type_move_destination_parent/input) as /datum/type_move_destination_parent\n        return input\n")
         fixture.write("/datum/type_move_eol_lf\n    var/move_eol_marker = 1\n/datum/type_move_eol_crlf\n    var/move_eol_marker = 2\n")
         fixture.write("/datum/type_move_isolated_consumer\n")
@@ -560,6 +560,9 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         list_edits=[e for e in staged_move["edits"] if "var/list/move_constant_paths =" in (root/e["file"]).read_text(encoding="utf-8").splitlines()[e["line"]-1]]
         assert len(list_edits)==3,list_edits
         assert [e["expectedText"] for e in sorted(list_edits,key=lambda e:e["startColumn"])]==["/datum/type_move_source","/datum/type_move_source/child","/datum/type_move_source"],list_edits
+        assoc_edits=[e for e in staged_move["edits"] if "var/list/move_associative_paths =" in (root/e["file"]).read_text(encoding="utf-8").splitlines()[e["line"]-1]]
+        assert len(assoc_edits)==4,assoc_edits
+        assert [e["expectedText"] for e in sorted(assoc_edits,key=lambda e:e["startColumn"])]==["/datum/type_move_source","/datum/type_move_source/child","/datum/type_move_source/child","/datum/type_move_source"],assoc_edits
         assert not any("var/move_path_string =" in (root/e["file"]).read_text(encoding="utf-8").splitlines()[e["line"]-1] for e in staged_move["edits"]),staged_move
         for file in staged_move["files"]:
             before=(root/file["file"]).read_bytes()
@@ -682,6 +685,10 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert {r["referencedPath"] for r in list_const}=={"/datum/type_move_source","/datum/type_move_source/child"},constants
         assert len(list_const)==2 and not any(r["name"]=="move_path_string" for r in const_rows),constants
         assert all(r["literalPathShape"]==["/datum/type_move_source",["/datum/type_move_source/child","/datum/type_move_source"]] for r in list_const),list_const
+        assoc_const=[r for r in const_rows if r["name"]=="move_associative_paths"]
+        assert len(assoc_const)==2 and all(r["literalPathShape"]==[
+            {"key":"/datum/type_move_source","value":"/datum/type_move_source/child"},
+            {"key":"/datum/type_move_source/child","value":["/datum/type_move_source"]}] for r in assoc_const),assoc_const
         assert all(not r["sourceSpellingVerified"] for r in const_rows),constants
         const_page=call("dm_get_type_move_constants",path="/datum/type_move_source",destinationPath="/datum/type_move_destination_parent/moved",offset=1,limit=1,expectedRevision=constants["revision"])
         assert const_page["references"]["items"]==const_rows[1:2],const_page

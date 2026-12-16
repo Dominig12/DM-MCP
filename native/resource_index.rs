@@ -103,9 +103,9 @@ impl ResourceIndex{
 // Folded constants can reveal dependencies that are not in the procedure
 // AST. They are semantic values, not proof of the original source spelling.
 use super::type_constant_paths::collect_type_constants;
-// Narrow shape for a pure literal list tree, retaining order and
-// multiplicity. Reject association, overrides and non-path leaves.
-fn literal_path_shape(value:&Constant,depth:usize,budget:&mut usize)->Option<Value>{
+// Narrow shape for a pure literal list tree, retaining order,
+// multiplicity and key/value roles. Reject overrides and non-path leaves.
+pub(super) fn literal_path_shape(value:&Constant,depth:usize,budget:&mut usize)->Option<Value>{
     if depth>8||*budget==0{return None;}
     *budget-=1;
     match value{
@@ -116,8 +116,11 @@ fn literal_path_shape(value:&Constant,depth:usize,budget:&mut usize)->Option<Val
         Constant::List(args)=>{
             let mut rows=Vec::new();
             for (key,value) in args.iter(){
-                if value.is_some(){return None;}
-                rows.push(literal_path_shape(key,depth+1,budget)?);
+                let key=literal_path_shape(key,depth+1,budget)?;
+                if let Some(value)=value{
+                    let value=literal_path_shape(value,depth+1,budget)?;
+                    rows.push(json!({"key":key,"value":value}));
+                }else{rows.push(key);}
             }
             Some(json!(rows))
         },
