@@ -1234,6 +1234,7 @@ impl PositionIndex{
                 let confirmed=grammar&&f.errors==0&&!macro_origin&&identity.is_some()&&
                     value.as_ref().is_some_and(|v|v["owner"].as_str()==Some(own.as_str())&&v["name"].as_str()==Some(name.as_str())&&
                         v["location"]["line"].as_u64()==Some(line as u64)&&
+                        v["location"]["file"]==loc(&f.context,location)["file"]&&
                         if is_proc{v["kind"]=="proc"&&v["resolution"]=="procedure_declaration"}
                         else{v["kind"]=="var"&&v["resolution"]=="field_declaration"});
                 member_total+=1;if confirmed{member_verified+=1;}

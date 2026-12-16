@@ -62,7 +62,12 @@ internal static class TypeMoveSourceRanges
         int start=line.Length-line.TrimStart().Length;
         if(row.GetProperty("kind").GetString()=="field_type")
         {
-            var prefix=row.GetProperty("owner").GetString()=="/"?"/var":"var";
+            var owner=row.GetProperty("owner").GetString()!;
+            var prefix=owner=="/"?"/var":"var";
+            // Exact absolute owner spelling is independent from the
+            // declared variable type. A move can affect both ranges.
+            if(owner!="/"&&start==0&&line.StartsWith(owner+"/var/",StringComparison.Ordinal))
+                prefix=owner+"/var";
             // Accept simple root var/ spelling as well as /var/.
             if(prefix=="/var"&&!line.AsSpan(start).StartsWith("/var",StringComparison.Ordinal))prefix="var";
             var declaration=prefix+oldPath+"/"+name;

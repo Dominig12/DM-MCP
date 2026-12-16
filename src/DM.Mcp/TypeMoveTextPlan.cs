@@ -115,14 +115,18 @@ internal static class TypeMoveTextPlan
                                     var physical=sourceLoader.Load(file);
                                     var name=row.GetProperty("name").GetString();
                                     var declaration="var"+fieldEdit.expectedText+"/"+name;
+                                    var owner=row.GetProperty("owner").GetString()!;
+                                    var physicalLine=fieldEdit.line>=1&&fieldEdit.line<=physical.lines.Length?
+                                        physical.lines[fieldEdit.line-1]:"";
                                     // A declaration with no initializer has no
                                     // second physical path to edit. Reject
                                     // comments, explicit values and macros.
                                     if(Paths.Equals(physical.file,fieldEdit.file)&&physical.sha256==fieldEdit.sha256&&
                                         point.GetProperty("line").GetInt32()==fieldEdit.line&&
                                         fieldEdit.line>=1&&fieldEdit.line<=physical.lines.Length&&
-                                        (physical.lines[fieldEdit.line-1].Trim()==declaration||
-                                            (row.GetProperty("owner").GetString()=="/"&&physical.lines[fieldEdit.line-1].Trim()=="/"+declaration)))
+                                        (physicalLine.Trim()==declaration||
+                                            (owner=="/"&&physicalLine.Trim()=="/"+declaration)||
+                                            (owner!="/"&&physicalLine.TrimEnd()==owner+"/"+declaration)))
                                     {
                                         coveredImplicit.Add(new {inventory=method,pageOffset=offset,pageIndex=index,
                                             kind="typed_null",owner=row.GetProperty("owner").GetString(),name,

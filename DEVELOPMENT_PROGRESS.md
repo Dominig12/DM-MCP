@@ -349,3 +349,7 @@ IMPLEMENTED (pending CI): complete anchored parent-preservation proposals with c
 ## Type Move: absolute member owner ranges
 
 IMPLEMENTED (pending CI): active header scanner inventories explicit absolute proc/verb/var member owner prefixes, reconciles each with the native member definition, and shares existing file/row/byte caps. Host stages only the owner range with exact original file hash; unresolved member candidates block apply. Fixture moves a type with absolute field and procedure definitions in a separate file and checks isolated semantic consistency. Build #125 and BlueMoon #119 passed; previous four-commit package sent to main as be2aecd for Build #126.
+
+## Type Move: absolute typed field suffixes
+
+IMPLEMENTED (pending CI): independently verifies declared type suffixes on explicit absolute field declarations, extends exact bare-declaration typed-null reconciliation, and requires native member source file equality as well as line. Regression expects three owner edits and two typed field references, including distinct owner/type ranges on the same line and external consumer references. No arbitrary macro or relative syntax support.

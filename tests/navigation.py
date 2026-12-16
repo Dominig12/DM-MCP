@@ -41,7 +41,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         fixture.write("/datum/strict_single\n    var/strict_single_value = 1\n    proc/read_single()\n        return strict_single_value\n/datum/strict_multi\n    var/strict_multi_value = 2\n    proc/read_multi()\n        return strict_multi_value\n")
     with (root/"other.dm").open("a",encoding="utf-8") as fixture:
         fixture.write("/datum/strict_multi/proc/read_multi_other()\n    return src.strict_multi_value\n")
-        fixture.write("/datum/type_move_absolute_members/proc/read_absolute_member()\n    return absolute_member_value\n/datum/type_move_absolute_members/var/absolute_member_value = 7\n")
+        fixture.write("/datum/type_move_absolute_members/proc/read_absolute_member()\n    return absolute_member_value\n/datum/type_move_absolute_members/var/absolute_member_value = 7\n/datum/type_move_absolute_members/var/datum/type_move_absolute_members/absolute_member_self\n/datum/type_move_absolute_consumer/var/datum/type_move_absolute_members/absolute_member_link\n")
         fixture.write("/datum/type_move_reopen_probe\n    var/reopen_second = 2\n#if 0\n/datum/type_move_reopen_probe\n    var/reopen_inactive = 3\n#endif\n")
     with (root/"probe.dm").open("a",encoding="utf-8") as fixture:
         fixture.write("/datum/type_move_reopen_probe\n    var/reopen_first = 1\n")
@@ -603,8 +603,14 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         inactive=next(row for row in reopening["items"] if row["status"]=="review_only")
         assert not any(e["file"]==Path(inactive["location"]["file"]).name and e["line"]==inactive["location"]["line"] for e in reopening_plan["edits"]),reopening_plan
         absolute_member_trial=call("dm_prepare_type_move_text_plan",path="/datum/type_move_absolute_members",destinationPath="/datum/type_move_absolute_members_new",expectedRevision=move["revision"],semanticCheck=True)
-        assert absolute_member_trial["memberCandidates"]==2,absolute_member_trial
-        assert absolute_member_trial["headerEvidence"]["memberVerified"]==2,absolute_member_trial
+        assert absolute_member_trial["memberCandidates"]==3,absolute_member_trial
+        assert absolute_member_trial["headerEvidence"]["memberVerified"]==3,absolute_member_trial
+        member_typed=next(i for i in absolute_member_trial["inventories"] if i["kind"]=="type_move_dependencies")
+        assert member_typed["allObservedRowsVerified"] and member_typed["totalObserved"]==2,member_typed
+        assert {e["name"] for e in absolute_member_trial["coveredImplicitDependencies"]}=={"absolute_member_self","absolute_member_link"},absolute_member_trial
+        from collections import Counter
+        member_edit_lines=Counter((e["file"],e["line"]) for e in absolute_member_trial["edits"])
+        assert 2 in member_edit_lines.values(),absolute_member_trial
         assert {m["kind"] for m in absolute_member_trial["headerEvidence"]["memberItems"]}=={"procedure","field"},absolute_member_trial
         assert absolute_member_trial["semantic"]["status"]=="observed_type_shape_consistent",absolute_member_trial
         reopened_trial=call("dm_prepare_type_move_text_plan",path="/datum/type_move_reopen_probe",destinationPath="/datum/type_move_reopen_new",expectedRevision=move["revision"],semanticCheck=True)
