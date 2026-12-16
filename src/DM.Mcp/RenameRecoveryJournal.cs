@@ -4,7 +4,6 @@ using System.Text.Json;
 
 internal sealed record RenameUndoFile(string file,string beforeSha256,string afterSha256,byte[] original);
 internal sealed record RenameUndoReceipt(string id,string planId,RenameUndoFile[] files);
-internal sealed record LegacyRenameUndoReceipt(string id,string planId,string file,string beforeSha256,string afterSha256,byte[] original);
 
 // Opt-in write-ahead receipt in a trusted, operator-owned external directory.
 // One slot per workspace; never silently replace an outstanding receipt.
@@ -59,15 +58,9 @@ internal sealed class RenameRecoveryJournal(Workspace workspace)
                 var envelope=doc.RootElement;
                 var payload=envelope.GetProperty("payload");
                 if(envelope.GetProperty("sha256").GetString()!=Hash(JsonSerializer.SerializeToUtf8Bytes(payload))||
-                    payload.GetProperty("schema").GetInt32() is not (1 or 2)||!Paths.Equals(root,payload.GetProperty("root").GetString()))
+                    payload.GetProperty("schema").GetInt32()!=2||!Paths.Equals(root,payload.GetProperty("root").GetString()))
                     throw new InvalidOperationException("Recovery journal checksum, schema or workspace mismatch.");
-                RenameUndoReceipt? receipt;
-                if(payload.GetProperty("schema").GetInt32()==1)
-                {
-                    var legacy=payload.GetProperty("receipt").Deserialize<LegacyRenameUndoReceipt>();
-                    receipt=legacy is null?null:new(legacy.id,legacy.planId,[new(legacy.file,legacy.beforeSha256,legacy.afterSha256,legacy.original)]);
-                }
-                else receipt=payload.GetProperty("receipt").Deserialize<RenameUndoReceipt>();
+                var receipt=payload.GetProperty("receipt").Deserialize<RenameUndoReceipt>();
                 if(receipt is null||!Guid.TryParseExact(receipt.id,"N",out _)||!Guid.TryParseExact(receipt.planId,"N",out _)||
                     receipt.files is not {Length:>0 and <=MaxFiles})
                     throw new InvalidOperationException("Invalid recovery receipt.");
