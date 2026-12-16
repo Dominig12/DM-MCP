@@ -230,6 +230,10 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> PrepareRenamePatch(string file,int line,int column,string newName,string[]? referenceFiles=null,long? expectedRevision=null,CancellationToken cancellationToken=default)
         =>workspace.RenamePatches.Prepare(file,line,column,newName,referenceFiles,expectedRevision,cancellationToken);
 
+    [McpServerTool(Name = "dm_apply_rename_patch"), Description("Apply explicitly reviewed edit IDs to one source file only. Requires DM_MCP_ALLOW_REFACTOR_WRITE=1, acknowledgePartialRename=true, and expectedAfterSha256 from dry-run validation. Rechecks all plan hashes and revision before staged replacement. Consumes plan on success. Not a complete semantic rename or multi-file transaction.")]
+    public Task<string> ApplyRenamePatch(string planId,int[] editIds,string expectedAfterSha256,bool acknowledgePartialRename=false,CancellationToken cancellationToken=default)
+        =>workspace.RenamePatches.Apply(planId,editIds,expectedAfterSha256,acknowledgePartialRename,cancellationToken);
+
     [McpServerTool(Name = "dm_validate_rename_patch"), Description("Dry-run explicitly selected candidate edit IDs from the latest rename plan. Recheck revision, origin and all planned file hashes, exact token ranges and non-overlap; compute resulting file SHA-256 without writes. Does not verify semantic completeness or authorize application.")]
     public Task<string> ValidateRenamePatch(string planId,int[] editIds,CancellationToken cancellationToken=default)
         =>workspace.RenamePatches.Validate(planId,editIds,cancellationToken);

@@ -20,6 +20,7 @@ with tempfile.TemporaryDirectory() as temp:
         fixture.write("/datum/access_probe\n    var/access_value = 0\n    proc/test_access()\n        access_value = 1\n        access_value += 2\n        ++access_value\n        if(access_value > 0)\n            src.access_value = access_value + 1\n        return access_value * 2\n")
     (root/"inactive.dm").write_text('// deliberately not included\n',encoding="utf-8")
     env=dict(os.environ,DM_MCP_ROOT=str(root),DM_MCP_TOOL_GROUPS="all")
+    env["DM_MCP_ALLOW_REFACTOR_WRITE"]="1"
     for key in ("DM_MCP_CONFIG","DM_MCP_DME","DM_MCP_NAVIGATION_BACKEND","DM_MCP_SEMANTIC_RESIDENCY"):env.pop(key,None)
     p=subprocess.Popen([exe],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,encoding="utf-8",env=env)
     q=queue.Queue()
@@ -480,7 +481,24 @@ with tempfile.TemporaryDirectory() as temp:
         assert changed_export["revision"]!=revision and changed_export["cacheHit"],changed_export
         # The changed inherited reference is no longer indexed under the old field ID.
         assert not any(r["symbolId"]==field_id and r["start"]["line"]==other_use["location"]["line"] for r in changed_export["uses"]["items"]),changed_export
-        print("Native navigation, rename preview and single residency passed",flush=True)
+        # Use a fresh plan at the new revision. Apply only one reviewed
+        # exact candidate and verify the actual bytes and consumed plan.
+        apply_plan=call("dm_prepare_rename_patch",file="probe.dm",line=5,column=17,newName="probe_value_edited",
+            expectedRevision=after_edit["revision"])["plan"]
+        selected=[e["id"] for e in apply_plan["edits"] if e["file"]=="probe.dm" and e["line"]==5]
+        assert len(selected)==1,apply_plan
+        verified=call("dm_validate_rename_patch",planId=apply_plan["id"],editIds=selected)
+        assert verified["status"]=="text_preconditions_verified",verified
+        args=dict(planId=apply_plan["id"],editIds=selected,expectedAfterSha256=verified["files"][0]["afterSha256"],acknowledgePartialRename=True)
+        wrong=call("dm_apply_rename_patch",**dict(args,expectedAfterSha256="0"*64))
+        assert wrong["status"]=="precondition_failed" and not wrong["writesPerformed"],wrong
+        original=(root/"probe.dm").read_bytes()
+        applied=call("dm_apply_rename_patch",**args)
+        assert applied["status"]=="applied" and applied["writesPerformed"] and not applied["safeToApply"],applied
+        assert hashlib.sha256((root/"probe.dm").read_bytes()).hexdigest()==args["expectedAfterSha256"],applied
+        assert (root/"probe.dm").read_bytes()!=original
+        assert call("dm_validate_rename_patch",planId=apply_plan["id"],editIds=selected)["status"]=="plan_missing_or_replaced"
+        print("Native navigation, rename preview, reviewed patch application and single residency passed",flush=True)
     finally:
         if p.poll() is None:
             p.stdin.close()

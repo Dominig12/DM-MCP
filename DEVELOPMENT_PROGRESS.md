@@ -51,3 +51,7 @@ IMPLEMENTED (pending CI): separate operator-selected external test-profile confi
 ## Reviewed rename patch planning
 
 IMPLEMENTED (pending CI): session-local immutable native SymbolId plan, exact-token candidates, explicit edit selection and dry-run validation of original file hashes, ranges and non-overlap with resulting SHA-256 values. No source writes, no automatic application and no complete semantic rename guarantee. Added integration assertions for independently calculated result hash, no writes, wrong plan ID and revision invalidation.
+
+## Authorized single-file rename application
+
+IMPLEMENTED (pending CI): explicit write opt-in, reviewed output hash and partial-coverage acknowledgement; only host-generated selected edits in one file. Rechecks all original hashes, stages same-directory replacement under workspace gate, consumes plan and invalidates revision on success. Tests cover permission denial, wrong output hash, actual bytes and consumed plan. No multi-file transaction, automatic rollback or full semantic safety claim.

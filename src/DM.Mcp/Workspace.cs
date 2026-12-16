@@ -568,6 +568,18 @@ public sealed class Workspace : IDisposable
         foreach (var arg in arguments) psi.ArgumentList.Add(arg);
         return psi;
     }
+    internal async Task<bool> WithRefactorWriteGate(long expectedRevision,Func<CancellationToken,Task<bool>> action,CancellationToken token)
+    {
+        await gate.WaitAsync(token);
+        try
+        {
+            await WaitForEditSettle(token);
+            if(CurrentRevision!=expectedRevision)return false;
+            return await action(token);
+        }
+        finally{gate.Release();}
+    }
+
     public Task<string> Run(string executable, IEnumerable<string> args, int timeout, CancellationToken token)
         => metrics.Track("external-process", () => RunCore(executable, args, timeout, token));
     internal Task<string> RunForRevision(string executable,IEnumerable<string> args,int timeout,long expectedRevision,CancellationToken token)
