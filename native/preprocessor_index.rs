@@ -41,6 +41,11 @@ pub(super) struct PreprocessorIndex {
     includes: Vec<Include>,
     use_count: usize,
     definition_count: usize,
+    replacement_edges: BTreeMap<String,BTreeSet<String>>,
+    replacement_reverse: BTreeMap<String,BTreeSet<String>>,
+    replacement_edge_count: usize,
+    replacement_scan_limited: bool,
+    replacement_skipped_definitions: usize,
 }
 pub(super) fn path_key(path:&Path)->String {
     // All paths originate in the parser or are used solely as query filters.
@@ -119,6 +124,39 @@ impl PreprocessorIndex {
                 _=>{}
             }
         }
+        // Name-level candidate graph only: replacement identifiers can
+        // bind to different historical definitions at expansion time.
+        // Parameter tokens and stringification/paste operands are excluded.
+        let mut scanned_tokens=0usize;
+        for (_, (name,define)) in history.iter(){
+            if define.subst.len()>4096||define.params.len()>32{
+                result.replacement_scan_limited=true;
+                result.replacement_skipped_definitions+=1;
+                continue;
+            }
+            if scanned_tokens.saturating_add(define.subst.len())>2_000_000{
+                result.replacement_scan_limited=true;
+                result.replacement_skipped_definitions+=1;
+                continue;
+            }
+            scanned_tokens+=define.subst.len();
+            for (i,token) in define.subst.iter().enumerate(){
+                let Token::Ident(ident,_)=token else{continue;};
+                if define.params.iter().any(|p|p==ident)||!result.macros.contains_key(ident.as_str()){continue;}
+                let previous=i.checked_sub(1).and_then(|j|define.subst.get(j));
+                let next=define.subst.get(i+1);
+                if matches!(previous,Some(Token::Punct(Punctuation::Hash|Punctuation::TokenPaste)))||
+                    matches!(next,Some(Token::Punct(Punctuation::TokenPaste))){continue;}
+                if result.replacement_edge_count>=100_000{
+                    result.replacement_scan_limited=true;
+                    break;
+                }
+                if result.replacement_edges.entry(name.to_string()).or_default().insert(ident.to_string()){
+                    result.replacement_reverse.entry(ident.to_string()).or_default().insert(name.to_string());
+                    result.replacement_edge_count+=1;
+                }
+            }
+        }
         for defs in result.macros.values_mut(){defs.sort_by_key(|d|(d.location,d.end));}
         for uses in result.uses.values_mut(){uses.sort_by_key(|u|(u.location,u.definition));}
         result.includes.sort_by(|a,b|(a.location,&a.target).cmp(&(b.location,&b.target)));
@@ -167,11 +205,59 @@ impl PreprocessorIndex {
     pub(super) fn visit_macro_symbols(&self,mut visit:impl FnMut(&str,dm::Location)){
         for (name,defs) in &self.macros{for d in defs{visit(name,d.location);}}
     }
+    fn macro_dependencies(&self,name:&str,direction:&str,depth:usize,offset:usize,limit:usize)->Result<Value,String>{
+        if !self.macros.contains_key(name){return Err("Unknown historical macro name".into());}
+        let adjacency=match direction{
+            "outgoing"=>&self.replacement_edges,
+            "incoming"=>&self.replacement_reverse,
+            _=>return Err("Direction must be outgoing or incoming".into()),
+        };
+        let mut seen=BTreeSet::from([name.to_owned()]);
+        let mut queue=VecDeque::from([vec![name.to_owned()]]);
+        let mut rows=Vec::new();
+        let mut cycle:Option<Vec<String>>=None;
+        let mut examined=0usize;
+        let mut limited=false;
+        let mut depth_boundary=false;
+        'walk: while let Some(witness)=queue.pop_front(){
+            let Some(last)=witness.last() else{continue;};
+            let Some(next)=adjacency.get(last) else{continue;};
+            for target in next{
+                if examined>=20_000||rows.len()>=2_000{limited=true;break 'walk;}
+                examined+=1;
+                if witness.len()>depth{
+                    if !seen.contains(target)||target==name{depth_boundary=true;}
+                    continue;
+                }
+                if target==name{
+                    if cycle.is_none(){let mut path=witness.clone();path.push(target.clone());cycle=Some(path);}
+                    continue;
+                }
+                if !seen.insert(target.clone()){continue;}
+                let mut path=witness.clone();path.push(target.clone());
+                rows.push((target.clone(),path.clone()));
+                queue.push_back(path);
+            }
+        }
+        let total=rows.len();
+        Ok(json!({"name":name,"direction":direction,"maxDepth":depth,"examinedEdges":examined,
+            "graphEdgeCount":self.replacement_edge_count,"graphScanLimited":self.replacement_scan_limited,
+            "skippedDefinitions":self.replacement_skipped_definitions,"walkLimited":limited,"depthBoundary":depth_boundary,
+            "rootCycleWitness":cycle,"complete":false,"expansionVerified":false,
+            "dependencies":bounded_page(rows.iter(),total,offset,limit,|(target,path)|json!({
+                "name":target,"distance":path.len()-1,"witness":path,
+                "historicalDefinitionCount":self.macros.get(target).map_or(0,Vec::len)})),
+            "coverage":"Candidate name graph of plain replacement identifiers across historical definitions. Not resolved expansion edges; parameters, paste/stringification operands, generated tokens and inactive definitions are excluded. Incoming witnesses follow reverse edges. A root cycle is only a lexical candidate, not a runtime expansion cycle."}))
+    }
+
     pub(super) fn query(&self,ctx:&dm::Context,q:&Value,offset:usize,limit:usize)->Result<Value,String>{
         let method=q["method"].as_str().ok_or("Missing preprocessor method")?;
         let name=q["name"].as_str().unwrap_or("");
         let file=q["path"].as_str().unwrap_or("");
         let coverage="Active environment preprocessor annotations; inactive conditional branches and nested macro expansions are not indexed. Include paths are resolved directives, not proof of successful compilation.";
+        if method=="pp_macro_dependencies"{
+            return self.macro_dependencies(name,file,q["depth"].as_u64().unwrap_or(3).clamp(1,16) as usize,offset,limit);
+        }
         let mut result=match method{
             "pp_info"=>json!({
                 "macroNames":self.macros.len(),"definitions":self.definition_count,
