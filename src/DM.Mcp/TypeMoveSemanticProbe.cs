@@ -256,8 +256,8 @@ internal static class TypeMoveSemanticProbe
                     complete=false,safeToApply=false,workspaceWritesPerformed=false,
                     coverage="Bounded isolated whole-object-tree projection of paths, actual parent edges, own member inventories, declared field types/flags, procedure signatures (parameter names/types/flags, default/constraint presence, declared return type, body presence), varargs/visibility and parent procedure targets. Includes effective instance field value/declaration owners and declared types, and statically resolved procedure owners/definition indices (globals separately). Does not compare default values, body use-site bindings, field values, dynamic dispatch, maps, macros or runtime semantics. No write authorization."};
                 }
-                var result=JsonSerializer.SerializeToElement(CompareShapes(pathOnly));
-                var details=JsonSerializer.Deserialize<Dictionary<string,JsonElement>>(result.GetRawText())!;
+                var pathOnlyComparison=JsonSerializer.SerializeToElement(CompareShapes(pathOnly));
+                var details=JsonSerializer.Deserialize<Dictionary<string,JsonElement>>(pathOnlyComparison.GetRawText())!;
                 if(insertions.Count>0||skippedParents.Count>0)
                 {
                     details["inheritanceTrial"]=JsonSerializer.SerializeToElement(new {
