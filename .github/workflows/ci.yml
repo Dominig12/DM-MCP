@@ -60,6 +60,17 @@ jobs:
           if ($LASTEXITCODE) { throw 'Snapshot smoke test failed' }
           python tests/navigation.py (Join-Path $PWD 'dist/app/${{ matrix.exe }}')
           if ($LASTEXITCODE) { throw 'Native navigation smoke test failed' }
+      - name: Observation equivalence benchmark
+        shell: pwsh
+        run: |
+          python tests/benchmark_observations.py (Join-Path $PWD 'dist/app/${{ matrix.exe }}') --runs 3 --output dist/observation-benchmark.json
+          if ($LASTEXITCODE) { throw 'Observation equivalence benchmark failed' }
+      - name: Upload observation benchmark
+        uses: actions/upload-artifact@v4
+        with:
+          name: observation-benchmark-${{ matrix.rid }}
+          path: dist/observation-benchmark.json
+          if-no-files-found: error
       - name: Package
         shell: pwsh
         run: |
