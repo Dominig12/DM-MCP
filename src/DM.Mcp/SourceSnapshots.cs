@@ -268,8 +268,10 @@ internal sealed class SourceSnapshots(Workspace workspace)
             var analyzer=Analyzer();
             var dme=Relative(workspace.Dme());
             var analyzerHash=await HashFile(analyzer,token);
+            var scanStarted=Stopwatch.GetTimestamp();
             var before=await ScanFiles(token);
             var beforeFingerprint=Fingerprint(before.files);
+            var beforeScanMs=Stopwatch.GetElapsedTime(scanStarted).TotalMilliseconds;
             bool capture=shardFiles is not null&&!expectedShards.HasValue&&!restoreShards.HasValue;
             static bool IsDm(Entry file)=>Path.GetExtension(file.file).Equals(".dm",StringComparison.OrdinalIgnoreCase);
             bool compareEdit=editBaseline is not null&&!editBaseline.sources.Where(IsDm).SequenceEqual(before.files.Where(IsDm));
@@ -289,8 +291,11 @@ internal sealed class SourceSnapshots(Workspace workspace)
             // gate and before the fresh worker can be installed as resident.
             async Task<string> Finish(JsonElement graph,CancellationToken checkToken)
             {
+            var afterScanStarted=Stopwatch.GetTimestamp();
             var after=await ScanFiles(checkToken);
             var sourceFingerprint=Fingerprint(after.files);
+            var afterScanMs=Stopwatch.GetElapsedTime(afterScanStarted).TotalMilliseconds;
+            var verificationStarted=Stopwatch.GetTimestamp();
             if(beforeFingerprint!=sourceFingerprint||before.skippedLinks!=after.skippedLinks||
                 before.skippedVcs!=after.skippedVcs||workspace.CurrentRevision!=revision||
                 analyzerHash!=await HashFile(analyzer,checkToken)||!Paths.Equals(dme,Relative(workspace.Dme())))
@@ -393,6 +398,8 @@ internal sealed class SourceSnapshots(Workspace workspace)
             rebuildAfterEdit=fingerprintMismatch&&!restorable&&selection is null&&compareEdit;
             if(fingerprintMismatch&&!restorable&&selection is null&&!rebuildAfterEdit)
                 return JsonSerializer.Serialize(new {error="Semantic fingerprint changed; restart pagination.",fingerprint,revision,
+                    hostMetrics=new {beforeScanMs,afterScanMs,verificationMs=Stopwatch.GetElapsedTime(verificationStarted).TotalMilliseconds,
+                        hashConcurrency=workspace.Options.SnapshotHashConcurrency,sourceFiles=after.files.Length,sourceBytes=after.bytes},
                     editObservationStatus,
                     editObservation=editSummary});
             if(workspace.CurrentRevision!=revision)throw new InvalidOperationException("Workspace changed during fingerprint.");
@@ -420,12 +427,14 @@ internal sealed class SourceSnapshots(Workspace workspace)
                 editObservation=editSummary,
                 bundleRowsMatch=rowsMatch,retainedShards=retained,canAdoptVerifiedWorker=canAdopt,
                 observedDirectoryEntries=directoryEntries,
-                capturedShards=shardFiles is null?(JsonElement?)null:graph.GetProperty("capturedShards"),
+                capturedShards=capture?graph.GetProperty("capturedShards"):(JsonElement?)null,
                 captureMetrics=shardFiles is null?(JsonElement?)null:graph.GetProperty("captureMetrics"),
-                captureManifest=shardFiles is null?null:new {files=after.files,includes,macroUses=macros,
+                captureManifest=!capture?null:new {files=after.files,includes,macroUses=macros,
                     externalEdges,unknownMacroLocations=unknownMacros,after.skippedLinks,after.skippedVcs,
                     semantic,semanticDependencyFingerprint,macroCandidates,macroCandidateFingerprint,edit=capture?edit:null,editEnvironmentFingerprint,
                     includeFreeShards=capture?graph.GetProperty("includeFreeShards"):(JsonElement?)null},
+                hostMetrics=new {beforeScanMs,afterScanMs,verificationMs=Stopwatch.GetElapsedTime(verificationStarted).TotalMilliseconds,
+                    hashConcurrency=workspace.Options.SnapshotHashConcurrency,sourceFiles=after.files.Length,sourceBytes=after.bytes},
                 semanticReuseAllowed=false,elapsedMs=Stopwatch.GetElapsedTime(started).TotalMilliseconds,
                 coverage="Fresh parse between two bounded workspace source/config SHA-256 scans. Observed file inventory and include/macro edges participate in the fingerprint. External/untracked files are not hashed; parser observations may omit other inputs. This is not a transactional snapshot or permission to reuse resolved semantic shards. Each page performs a fresh observation."});
             }
