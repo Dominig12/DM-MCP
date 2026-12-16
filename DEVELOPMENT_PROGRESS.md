@@ -135,3 +135,7 @@ CI 276a3a0 passed Windows/Linux integration and BlueMoon (49741438991 / 49741439
 ## Shared refactoring text staging and signature candidate generation
 
 IMPLEMENTED (pending CI): extracted source reads/hash/UTF-8 exact-range staging into RefactoringText, reused by rename and read-only signature text candidates. Signature text plan reports declaration and literal positional reorder replacements with before/after hashes, incomplete/uncertain sites, and no application authorization. Tests cover two exact replacements, computed output hash, unchanged source and refusal to rewrite effectful calls. Existing rename transaction, semantic receipt and rollback remain in place. Next: shared transaction ownership and signature-specific semantic validation; no signature writes yet.
+
+## Shared refactoring transaction engine
+
+IMPLEMENTED (pending CI): extracted workspace-scoped transaction lock, guarded writes, recovery state/status/discard and rollback into RefactoringTransaction. Rename delegates using mandatory semantic fingerprint verifier, shared plan invalidation event and staged-byte/recovery receipt cross-checks. Existing rename integration tests exercise single-file and multi-file writes, restart recovery and mixed rollback; no unchecked forward-write tool or signature application yet. Linux source range CI b974bda passed; Windows/BlueMoon pending at observation.

@@ -12,6 +12,7 @@ public sealed class Workspace : IDisposable
     internal ReferenceShardStore ShardStore { get; }
     internal BuildArtifacts Builds { get; }
     internal ProjectTests Tests { get; }
+    internal RefactoringTransaction RefactoringTransaction { get; }
     internal RenamePatches RenamePatches { get; }
     internal RuntimeManager Runtime { get; }
     internal DebugManager Debugger { get; }
@@ -56,7 +57,9 @@ public sealed class Workspace : IDisposable
         ShardStore = new ReferenceShardStore(this);
         Builds = new BuildArtifacts(this);
         Tests = new ProjectTests(this);
+        RefactoringTransaction = new RefactoringTransaction(this);
         RenamePatches = new RenamePatches(this);
+        RefactoringTransaction.SourcesReplaced += RenamePatches.InvalidateAfterWrite;
         Runtime = new RuntimeManager(this);
         Debugger = new DebugManager(this);
         watcher = new FileSystemWatcher(Root) {
