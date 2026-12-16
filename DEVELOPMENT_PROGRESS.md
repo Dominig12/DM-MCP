@@ -46,7 +46,7 @@ CI_VERIFIED (ca7212a; [build/test/release](https://github.com/Dominig12/DM-MCP/a
 
 ## Configured project test workflow
 
-IMPLEMENTED (pending CI): separate operator-selected external test-profile configuration, explicit permission, named fixed executable and arguments, bounded process execution, observed revision checks and integration after successful static/build stages. Tests cover success, nonzero exit, timeout, stale revision, unknown profile, permission denial and skipped execution after static errors. No project-specific command is auto-discovered and no test assertion coverage is inferred from exit code.
+CI_VERIFIED (ee6a0e1; [build/test/release](https://github.com/Dominig12/DM-MCP/actions/runs/49729303327), [BlueMoon](https://github.com/Dominig12/DM-MCP/actions/runs/49729303382)): separate operator-selected external test-profile configuration, explicit permission, named fixed executable and arguments, bounded process execution, observed revision checks and integration after successful static/build stages. Tests cover success, nonzero exit, timeout, stale revision, unknown profile, permission denial and skipped execution after static errors. No project-specific command is auto-discovered and no test assertion coverage is inferred from exit code.
 
 ## Reviewed rename patch planning
 
@@ -55,3 +55,7 @@ IMPLEMENTED (pending CI): session-local immutable native SymbolId plan, exact-to
 ## Authorized single-file rename application
 
 IMPLEMENTED (pending CI): explicit write opt-in, reviewed output hash and partial-coverage acknowledgement; only host-generated selected edits in one file. Rechecks all original hashes, stages same-directory replacement under workspace gate, consumes plan and invalidates revision on success. Tests cover permission denial, wrong output hash, actual bytes and consumed plan. No multi-file transaction, automatic rollback or full semantic safety claim.
+
+## Guarded single-file undo
+
+IMPLEMENTED (pending CI): retain the original bytes of the latest successful single-file application (4 MiB maximum), return a rollback ID, require explicit write permission/acknowledgement and current revision, recheck applied content hash before staged replacement, consume receipt and invalidate index. Integration tests exercise rejection after external edits, exact original byte recovery, consumed receipt and permission denial. Session-local only; persistent recovery and multi-file transactions remain open.

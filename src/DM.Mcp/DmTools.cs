@@ -234,6 +234,10 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> ApplyRenamePatch(string planId,int[] editIds,string expectedAfterSha256,bool acknowledgePartialRename=false,CancellationToken cancellationToken=default)
         =>workspace.RenamePatches.Apply(planId,editIds,expectedAfterSha256,acknowledgePartialRename,cancellationToken);
 
+    [McpServerTool(Name = "dm_rollback_rename_patch"), Description("Undo the latest successful single-file rename application in this MCP session. Requires write permission, explicit acknowledgement, rollbackId and current expectedRevision. Restores original bytes only if the destination still matches the applied SHA-256. Not crash recovery.")]
+    public Task<string> RollbackRenamePatch(string rollbackId,long expectedRevision,bool acknowledgeRollback=false,CancellationToken cancellationToken=default)
+        =>workspace.RenamePatches.Rollback(rollbackId,expectedRevision,acknowledgeRollback,cancellationToken);
+
     [McpServerTool(Name = "dm_validate_rename_patch"), Description("Dry-run explicitly selected candidate edit IDs from the latest rename plan. Recheck revision, origin and all planned file hashes, exact token ranges and non-overlap; compute resulting file SHA-256 without writes. Does not verify semantic completeness or authorize application.")]
     public Task<string> ValidateRenamePatch(string planId,int[] editIds,CancellationToken cancellationToken=default)
         =>workspace.RenamePatches.Validate(planId,editIds,cancellationToken);

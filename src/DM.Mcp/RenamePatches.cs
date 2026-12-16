@@ -15,6 +15,9 @@ internal sealed class RenamePatches(Workspace workspace)
     private sealed record Plan(string id,long revision,string symbolId,string oldName,string newName,string originFile,string originSha256,
         Edit[] edits,JsonElement coverage,JsonElement collisionHints,int totalLocations,int omittedLocations);
     private Plan? latest;
+    // One bounded, session-local receipt. Not a crash recovery journal.
+    private sealed record UndoReceipt(string id,string planId,string file,string beforeSha256,string afterSha256,byte[] original);
+    private UndoReceipt? undo;
 
     internal async Task<string> Prepare(string file,int line,int column,string newName,string[]? referenceFiles,long? expectedRevision,CancellationToken token)
     {
@@ -136,7 +139,7 @@ internal sealed class RenamePatches(Workspace workspace)
                     expected[e.file]=e.sha256;
                 }
                 var files=new List<object>();long total=0;
-                byte[]? staged=null;
+                byte[]? staged=null,original=null;
                 string? target=null;
                 foreach(var entry in expected.OrderBy(e=>e.Key,StringComparer.Ordinal))
                 {
@@ -161,15 +164,16 @@ internal sealed class RenamePatches(Workspace workspace)
                     }
                     var result=Utf8.GetBytes(edited.ToString());
                     if(result.Length>MaxBytes+MaxEdits*128)throw new IOException("Dry-run output exceeds limit.");
-                    if(apply){staged=result;target=entry.Key;}
+                    if(apply){staged=result;original=bytes;target=entry.Key;}
                     files.Add(new {file=entry.Key,beforeSha256=entry.Value,afterSha256=Hash(result),beforeBytes=bytes.Length,afterBytes=result.Length,
                         editIds=chosen.Select(e=>e.id).OrderBy(id=>id).ToArray()});
                 }
                 ct.ThrowIfCancellationRequested();
                 if(workspace.CurrentRevision!=plan.revision)return Report("stale","workspace_revision_changed");
                 if(!apply)return Report("text_preconditions_verified",files:files);
-                if(staged is null||target is null||Hash(staged)!=expectedAfterSha256)
+                if(staged is null||original is null||target is null||Hash(staged)!=expectedAfterSha256)
                     return Report("precondition_failed","reviewed_after_hash_mismatch");
+                var pendingUndo=new UndoReceipt(Guid.NewGuid().ToString("N"),plan.id,target,Hash(original),Hash(staged),original);
                 // Acquire the workspace process/index gate only for the final
                 // precondition checks and replacement; avoid nested graph calls.
                 var receipt=await workspace.WithRefactorWriteGate(plan.revision,async writeToken=>{
@@ -198,6 +202,7 @@ internal sealed class RenamePatches(Workspace workspace)
                         // No cancellable or fallible post-write processing before
                         // invalidation and consuming the session-local plan.
                         latest=null;
+                        undo=pendingUndo;
                         workspace.Invalidate();
                         return true;
                     }
@@ -209,10 +214,70 @@ internal sealed class RenamePatches(Workspace workspace)
                 if(!receipt)return Report("stale","final_write_preconditions_failed");
                 return JsonSerializer.Serialize(new {status="applied",planId=plan.id,plan.revision,currentRevision=workspace.CurrentRevision,
                     plan.symbolId,selectedEdits=editIds.Length,files,writesPerformed=true,safeToApply=false,
+                    rollbackId=pendingUndo.id,rollbackScope="latest_successful_application_in_this_session",
                     coverage="One reviewed file replaced by a staged same-directory rename. Not a complete semantic rename, multi-file transaction, external writer lock, or metadata preservation guarantee. Plan consumed; run diagnostics and tests."});
             }
             catch(Exception e) when(e is IOException or ArgumentException or UnauthorizedAccessException or InvalidOperationException)
             {return Report("precondition_failed",e.Message);}
+        }
+        finally{control.Release();}
+    }
+
+    internal async Task<string> Rollback(string rollbackId,long expectedRevision,bool acknowledgeRollback,CancellationToken token)
+    {
+        if(Environment.GetEnvironmentVariable("DM_MCP_ALLOW_REFACTOR_WRITE")!="1")
+            throw new InvalidOperationException("Refactoring writes disabled. Set DM_MCP_ALLOW_REFACTOR_WRITE=1 explicitly.");
+        if(!acknowledgeRollback)throw new ArgumentException("Explicit rollback acknowledgement is required.");
+        if(expectedRevision<0)throw new ArgumentException("Expected revision must be nonnegative.");
+        using var timeout=CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(60));
+        var ct=timeout.Token;
+        await control.WaitAsync(ct);
+        try
+        {
+            var receipt=undo;
+            if(receipt is null||receipt.id!=rollbackId)
+                return JsonSerializer.Serialize(new {status="rollback_missing_or_replaced",writesPerformed=false});
+            string Report(string status,bool written=false,string? detail=null)=>JsonSerializer.Serialize(new {
+                status,detail,rollbackId=receipt.id,receipt.planId,receipt.file,
+                receipt.beforeSha256,receipt.afterSha256,expectedRevision,currentRevision=workspace.CurrentRevision,
+                writesPerformed=written,coverage="Single-file session-local undo. Requires exact applied content hash. No crash recovery, semantic guarantee, or exclusion of external editors."
+            });
+            if(workspace.CurrentRevision!=expectedRevision)return Report("stale",detail:"workspace_revision_changed");
+            try
+            {
+                var restored=await workspace.WithRefactorWriteGate(expectedRevision,async writeToken=>{
+                    var full=workspace.FileInRoot(receipt.file,".dm");
+                    if(Hash(await Read(receipt.file,writeToken))!=receipt.afterSha256)return false;
+                    var temp=Path.Combine(Path.GetDirectoryName(full)!,".dm-mcp-"+Guid.NewGuid().ToString("N")+".tmp");
+                    try
+                    {
+                        await using(var stream=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None,65536,true))
+                        {
+                            await stream.WriteAsync(receipt.original.AsMemory(),writeToken);
+                            await stream.FlushAsync(writeToken);
+                            stream.Flush(true);
+                        }
+                        if(!OperatingSystem.IsWindows())File.SetUnixFileMode(temp,File.GetUnixFileMode(full));
+                        if(Hash(await Read(receipt.file,writeToken))!=receipt.afterSha256)return false;
+                        writeToken.ThrowIfCancellationRequested();
+                        if(workspace.CurrentRevision!=expectedRevision||
+                            Environment.GetEnvironmentVariable("DM_MCP_ALLOW_REFACTOR_WRITE")!="1")return false;
+                        File.Move(temp,full,true);
+                        undo=null;
+                        latest=null;
+                        workspace.Invalidate();
+                        return true;
+                    }
+                    finally
+                    {
+                        try{File.Delete(temp);}catch(IOException){}catch(UnauthorizedAccessException){}
+                    }
+                },ct);
+                return restored?Report("rolled_back",true):Report("precondition_failed",detail:"revision_or_applied_content_changed");
+            }
+            catch(Exception e) when(e is IOException or ArgumentException or UnauthorizedAccessException or InvalidOperationException)
+            {return Report("precondition_failed",detail:e.Message);}
         }
         finally{control.Release();}
     }

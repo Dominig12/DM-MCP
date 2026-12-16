@@ -498,7 +498,25 @@ with tempfile.TemporaryDirectory() as temp:
         assert hashlib.sha256((root/"probe.dm").read_bytes()).hexdigest()==args["expectedAfterSha256"],applied
         assert (root/"probe.dm").read_bytes()!=original
         assert call("dm_validate_rename_patch",planId=apply_plan["id"],editIds=selected)["status"]=="plan_missing_or_replaced"
-        print("Native navigation, rename preview, reviewed patch application and single residency passed",flush=True)
+        # The undo receipt must not overwrite subsequent edits. Refresh the
+        # observed revision explicitly after each fixture write.
+        receipt=applied["rollbackId"]
+        applied_bytes=(root/"probe.dm").read_bytes()
+        (root/"probe.dm").write_bytes(applied_bytes+b"\n// external change\n")
+        import time
+        time.sleep(.3)
+        current=call("dm_index_status")["revision"]
+        denied=call("dm_rollback_rename_patch",rollbackId=receipt,expectedRevision=current,acknowledgeRollback=True)
+        assert denied["status"]=="precondition_failed" and not denied["writesPerformed"],denied
+        assert (root/"probe.dm").read_bytes()==applied_bytes+b"\n// external change\n"
+        (root/"probe.dm").write_bytes(applied_bytes)
+        time.sleep(.3)
+        current=call("dm_index_status")["revision"]
+        rolled=call("dm_rollback_rename_patch",rollbackId=receipt,expectedRevision=current,acknowledgeRollback=True)
+        assert rolled["status"]=="rolled_back" and rolled["writesPerformed"],rolled
+        assert (root/"probe.dm").read_bytes()==original
+        assert call("dm_rollback_rename_patch",rollbackId=receipt,expectedRevision=rolled["currentRevision"],acknowledgeRollback=True)["status"]=="rollback_missing_or_replaced"
+        print("Native navigation, reviewed patch application, rollback and single residency passed",flush=True)
     finally:
         if p.poll() is None:
             p.stdin.close()
