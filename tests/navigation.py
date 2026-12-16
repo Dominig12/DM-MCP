@@ -242,6 +242,10 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert batch_origin["sha256"]==origin["sha256"],batch_origin
         for row,single in zip(batch_origin["items"],[origin,direct_origin,second_origin,origin]):
             assert row=={k:v for k,v in single.items() if k not in ("file","revision","backend","locationFormat","parseErrors","partial")},(row,single)
+        invalid_origin=call("dm_get_source_origins",file="probe.dm",ranges=[[3,24,25],[999999,1,2]],expectedRevision=origin["revision"])
+        assert "error" in invalid_origin and "items" not in invalid_origin,invalid_origin
+        stale_origin=call("dm_get_source_origins",file="probe.dm",ranges=[[3,24,25]],expectedRevision=origin["revision"]+1)
+        assert "error" in stale_origin and "items" not in stale_origin,stale_origin
         proc_decl=call("dm_find_references",file="probe.dm",line=4,column=12)
         assert proc_decl["symbol"]["kind"]=="proc" and proc_decl["symbol"]["resolution"]=="procedure_declaration",proc_decl
         assert proc_decl["total"]==references["total"],proc_decl
@@ -1186,6 +1190,9 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         verified=call("dm_validate_rename_patch",planId=apply_plan["id"],editIds=selected)
         assert verified["status"]=="text_preconditions_verified" and verified["semanticValidationRequired"],verified
         assert verified["semanticValidation"]["eligible"],verified
+        evidence=verified["sourceOriginEvidence"]
+        assert evidence["failure"] is None and evidence["checkedRanges"]==len(selected) and evidence["requests"]==1,evidence
+        assert evidence["observedOverlaps"]==0 and not evidence["preprocessorOriginVerified"],evidence
         args=dict(planId=apply_plan["id"],editIds=selected,expectedAfterSha256=verified["files"][0]["afterSha256"],
             acknowledgePartialRename=True,semanticValidationId=verified["semanticValidation"]["id"])
         # A fresh semantic check supersedes the first receipt.
@@ -1251,6 +1258,9 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         preview=call("dm_validate_rename_patch",planId=multi["id"],editIds=ids)
         assert preview["status"]=="text_preconditions_verified" and len(preview["files"])==2,preview
         assert preview["semanticValidation"]["eligible"],preview
+        evidence=preview["sourceOriginEvidence"]
+        assert evidence["failure"] is None and evidence["checkedRanges"]==len(ids) and evidence["requests"]==2,evidence
+        assert evidence["observedOverlaps"]==0 and not evidence["preprocessorOriginVerified"],evidence
         validation_id=preview["semanticValidation"]["id"]
         hashes={f["file"]:f["afterSha256"] for f in preview["files"]}
         before={f:(root/f).read_bytes() for f in hashes}
@@ -1287,6 +1297,9 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         prepared=call("dm_prepare_signature_patch",path="/",name="signature_text_target",newOrder=[1,0])
         assert prepared["status"]=="review_required" and not prepared["writesPerformed"],prepared
         first_signature_plan=prepared["plan"]
+        evidence=prepared["sourceOriginEvidence"]
+        assert evidence["failure"] is None and evidence["checkedRanges"]==len(first_signature_plan["edits"]) and evidence["requests"]==1,evidence
+        assert evidence["observedOverlaps"]==0 and not evidence["complete"],evidence
         prepared=call("dm_prepare_signature_patch",path="/",name="signature_text_target",newOrder=[1,0])
         plan=prepared["plan"]
         hashes={f["file"]:f["afterSha256"] for f in plan["files"]}
