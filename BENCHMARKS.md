@@ -80,4 +80,8 @@ Compare the same binary and checkout with `DM_MCP_SNAPSHOT_HASH_CONCURRENCY=1` a
 
 ## Host export allocation reduction (pending measurements)
 
-Compare the previous revision and current host using identical fixture and pinned BlueMoon inputs. Record native `projectionAssemblyMs`, `ipc.queryCount`, `ipc.requestChars`, `ipc.responseChars`, existing host phase metrics and end-to-end time. IPC counts are UTF-16 code units, not wire bytes. This change removes repeated full-export host JSON conversions; it does not change the native wire format or eliminate the full parse. No measured improvement is claimed yet.
+Compare the previous revision and current host using identical fixture and pinned BlueMoon inputs. Record native `projectionAssemblyMs`, `ipc.queryCount`, `ipc.requestBytes`, `ipc.responseBytes`, existing host phase metrics and end-to-end time. Current IPC counts are UTF-8 payload bytes excluding LF delimiters; older development measurements used UTF-16 code units and must not be compared directly. This change removes repeated full-export host JSON conversions; it does not change the native wire format or eliminate the full parse. No measured improvement is claimed yet.
+
+## Native UTF-8 framing (pending measurements)
+
+Compare host allocation/working set, native payload bytes, and reference capture/restore times before and after direct UTF-8 framing. Keep the 32 MiB frame bound and regression suite enabled. The native JSON protocol remains line-delimited; no throughput improvement has been measured yet.
