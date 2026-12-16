@@ -654,6 +654,15 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert tabs_trial["allObservedRowsAccountedFor"] and len(tabs_trial["edits"])==1,tabs_trial
         assert tabs_trial["headerEvidence"]["relativeVerified"]==2,tabs_trial
         assert {e["path"] for e in tabs_trial["coveredRelativeHeaders"]}=={"/datum/type_move_relative_tabs/child","/datum/type_move_relative_tabs/child/grandchild"},tabs_trial
+        relative_root=call("dm_prepare_type_move_text_plan",path="/datum/type_move_relative/child",destinationPath="/datum/type_move_relative/renamed_child",expectedRevision=move["revision"],semanticCheck=True)
+        assert relative_root["semantic"]["status"]=="observed_type_shape_consistent",relative_root
+        assert relative_root["allObservedRowsAccountedFor"] and relative_root["relativeHeaderCandidates"]==1,relative_root
+        assert len(relative_root["edits"])==1 and relative_root["edits"][0]["expectedText"]=="child" and relative_root["edits"][0]["newText"]=="renamed_child",relative_root
+        assert relative_root["headerEvidence"]["activeAbsoluteHeaders"]==0,relative_root
+        assert len(relative_root["coveredRelativeHeaders"])==1 and relative_root["coveredRelativeHeaders"][0]["status"]=="covered_by_relative_ancestor",relative_root
+        assert relative_root["coveredRelativeHeaders"][0]["projectedPath"]=="/datum/type_move_relative/renamed_child/grandchild",relative_root
+        cross_relative=call("dm_prepare_type_move_text_plan",path="/datum/type_move_relative/child",destinationPath="/datum/type_move_relative_tabs/renamed_child",expectedRevision=move["revision"])
+        assert cross_relative["status"]=="review_only" and not cross_relative["writesPerformed"],cross_relative
         reopened_trial=call("dm_prepare_type_move_text_plan",path="/datum/type_move_reopen_probe",destinationPath="/datum/type_move_reopen_new",expectedRevision=move["revision"],semanticCheck=True)
         assert reopened_trial["semantic"]["status"]=="observed_type_shape_consistent",reopened_trial
         assert not reopened_trial["writesPerformed"] and not reopened_trial["semantic"]["workspaceWritesPerformed"],reopened_trial

@@ -43,7 +43,7 @@ internal sealed class TypeMovePatches(Workspace workspace)
                 headers.GetProperty("relativeVerified").GetInt32()!=headers.GetProperty("relativeTotalObserved").GetInt32()||
                 headers.GetProperty("memberOmittedRows").GetInt32()!=0||
                 headers.GetProperty("memberVerified").GetInt32()!=headers.GetProperty("memberTotalObserved").GetInt32()||
-                headers.GetProperty("items").GetArrayLength()==0||
+                (headers.GetProperty("items").GetArrayLength()==0&&root.GetProperty("relativeHeaderCandidates").GetInt32()==0)||
                 headers.GetProperty("items").EnumerateArray().Any(h=>h.GetProperty("status").GetString()!="active_absolute_header"))
                 return Reject("verified_active_absolute_headers_required");
             var project=root.GetProperty("projectPlan");

@@ -203,7 +203,7 @@ internal static class TypeMoveTextPlan
             var headerEvidence=headerDoc.RootElement.Clone();
             if(workspace.CurrentRevision!=revision||headerEvidence.GetProperty("revision").GetInt64()!=revision)
                 return Reject("stale","header_inventory_changed");
-            int headerCandidates=0,memberCandidates=0;
+            int headerCandidates=0,memberCandidates=0,relativeHeaderCandidates=0;
             if(!headerEvidence.TryGetProperty("error",out _))
             {
                 if(headerEvidence.GetProperty("status").GetString()!="bounded_header_evidence")
@@ -269,10 +269,15 @@ internal static class TypeMoveTextPlan
                 if(headerEvidence.GetProperty("memberOmittedRows").GetInt32()!=0)review.Add(new {inventory="type_move_headers",reason="absolute_member_inventory_truncated"});
                 if(relatives.GetArrayLength()+headerEvidence.GetProperty("relativeOmittedRows").GetInt32()!=headerEvidence.GetProperty("relativeTotalObserved").GetInt32())
                     return Reject("review_only","invalid_relative_header_inventory_count");
-                var verifiedRelativeParents=new Dictionary<(string file,int line),(string path,string prefix,int anchorLine,string anchorPath)>();
+                var verifiedRelativeParents=new Dictionary<(string file,int line),(string path,string prefix,int anchorLine,string anchorPath,int? relativeRootLine)>();
+                var lexicalParent=path[..path.LastIndexOf('/')];
+                var destinationParent=destinationPath[..destinationPath.LastIndexOf('/')];
                 foreach(var relative in relatives.EnumerateArray())
                 {
-                    if(relative.GetProperty("status").GetString()!="covered_by_absolute_ancestor")
+                    var relativeStatus=relative.GetProperty("status").GetString();
+                    bool direct=relativeStatus=="active_relative_header";
+                    bool followsRelative=relativeStatus=="covered_by_relative_ancestor";
+                    if(!direct&&!followsRelative&&relativeStatus!="covered_by_absolute_ancestor")
                     {review.Add(new {inventory="type_move_headers",reason="relative_header_unverified",relative=relative.Clone()});continue;}
                     var old=relative.GetProperty("path").GetString()!;
                     var target=relative.GetProperty("projectedPath").GetString()!;
@@ -282,34 +287,55 @@ internal static class TypeMoveTextPlan
                     int line=point.GetProperty("line").GetInt32(),column=point.GetProperty("column").GetInt32();
                     int anchorLine=relative.GetProperty("anchorLine").GetInt32(),parentLine=relative.GetProperty("parentLine").GetInt32();
                     var spelling=relative.GetProperty("spelling").GetString()!;
-                    if(old==path||!old.StartsWith(path+"/",StringComparison.Ordinal)||
-                        !(anchor==path||anchor.StartsWith(path+"/",StringComparison.Ordinal))||
+                    bool contextAnchor=direct||followsRelative;
+                    if((old!=path&&!old.StartsWith(path+"/",StringComparison.Ordinal))||
+                        (!direct&&old==path)||
+                        (contextAnchor?(lexicalParent.Length==0||lexicalParent!=destinationParent||anchor!=lexicalParent):
+                            !(anchor==path||anchor.StartsWith(path+"/",StringComparison.Ordinal)))||
                         !old.StartsWith(anchor+"/",StringComparison.Ordinal)||target!=destinationPath+old[path.Length..]||
                         relative.GetProperty("symbolId").GetString()!=JsonSerializer.Serialize(new object[]{1,"type",old})||
                         physical.sha256!=relative.GetProperty("sha256").GetString()||line<1||line>physical.lines.Length||
                         anchorLine<1||anchorLine>parentLine||parentLine>=line||column<=1||
                         physical.lines[line-1].Trim()!=spelling||physical.lines[line-1].IndexOf(spelling,StringComparison.Ordinal)+1!=column||
+                        (contextAnchor?physical.lines[anchorLine-1].TrimEnd()!=anchor:
                         !candidates.Any(e=>Paths.Equals(e.file,physical.file)&&e.sha256==physical.sha256&&e.line==anchorLine&&
-                            e.startColumn==1&&e.expectedText==anchor&&e.newText==destinationPath+anchor[path.Length..]))
+                            e.startColumn==1&&e.expectedText==anchor&&e.newText==destinationPath+anchor[path.Length..])))
                         return Reject("review_only","relative_header_anchor_mismatch");
                     var prefix=physical.lines[line-1][..(column-1)];
                     if(!(prefix.All(c=>c==' ')||prefix.All(c=>c=='\t')))
                         return Reject("review_only","relative_header_mixed_indent");
                     string parentPath,parentPrefix;
+                    int? relativeRootLine=null;
                     if(parentLine==anchorLine){parentPath=anchor;parentPrefix="";}
                     else
                     {
                         if(!verifiedRelativeParents.TryGetValue((physical.file,parentLine),out var parent)||
                             parent.anchorLine!=anchorLine||parent.anchorPath!=anchor)
                             return Reject("review_only","relative_header_parent_unverified");
-                        parentPath=parent.path;parentPrefix=parent.prefix;
+                        parentPath=parent.path;parentPrefix=parent.prefix;relativeRootLine=parent.relativeRootLine;
                     }
                     if(prefix.Length<=parentPrefix.Length||!prefix.StartsWith(parentPrefix,StringComparison.Ordinal)||
-                        old!=parentPath+"/"+spelling||
-                        !verifiedRelativeParents.TryAdd((physical.file,line),(old,prefix,anchorLine,anchor)))
+                        old!=parentPath+"/"+spelling)
                         return Reject("review_only","relative_header_parent_mismatch");
-                    relativeCoverage.Add(new {file=physical.file,line,path=old,projectedPath=target,anchorLine,anchorPath=anchor,
-                        status="covered_by_absolute_ancestor",additionalEditRequired=false});
+                    if(direct)
+                    {
+                        var replacement=relative.GetProperty("replacementSpelling").GetString();
+                        if(old!=path||parentLine!=anchorLine||relativeRootLine is not null||
+                            spelling!=path[(path.LastIndexOf('/')+1)..]||
+                            replacement!=destinationPath[(destinationPath.LastIndexOf('/')+1)..]||spelling==replacement)
+                            return Reject("review_only","relative_root_projection_mismatch");
+                        candidates.Add(new(physical.file,physical.sha256,line,column,column+spelling.Length,spelling,replacement!,
+                            relative.GetProperty("symbolId").GetString()!));
+                        relativeHeaderCandidates++;relativeRootLine=line;
+                    }
+                    else
+                    {
+                        if(followsRelative!=(relativeRootLine is not null))return Reject("review_only","relative_root_anchor_missing");
+                        relativeCoverage.Add(new {file=physical.file,line,path=old,projectedPath=target,anchorLine,anchorPath=anchor,
+                            relativeRootLine,status=relativeStatus,additionalEditRequired=false});
+                    }
+                    if(!verifiedRelativeParents.TryAdd((physical.file,line),(old,prefix,anchorLine,anchor,relativeRootLine)))
+                        return Reject("review_only","duplicate_relative_header");
                     if(relative.GetProperty("primaryDeclaration").GetBoolean())
                     {
                         var matching=deferredTypes.Where(d=>d.row.GetProperty("path").GetString()==old&&
@@ -382,7 +408,7 @@ internal static class TypeMoveTextPlan
             if(workspace.CurrentRevision!=revision)return Reject("stale","workspace_revision_changed");
             return JsonSerializer.Serialize(new {status="partial_text_candidates",revision,sourcePath=path,destinationPath,
                 edits=edits.Select((e,i)=>new {id=i+1,e.file,e.sha256,e.line,e.startColumn,e.endColumnExclusive,e.expectedText,e.newText,e.symbolId}),
-                files,inventories,headerEvidence,headerCandidates,memberCandidates,inheritanceReview,reviewSites=review,duplicateObservations=candidates.Count-edits.Count,
+                files,inventories,headerEvidence,headerCandidates,memberCandidates,relativeHeaderCandidates,inheritanceReview,reviewSites=review,duplicateObservations=candidates.Count-edits.Count,
                 allObservedRowsInspected=inventories.All(i=>i.allObservedRowsInspected),
                 allObservedRowsVerified=inventories.All(i=>i.allObservedRowsVerified),
                 coveredImplicitDependencies=coveredImplicit,coveredRelativeHeaders=relativeCoverage,

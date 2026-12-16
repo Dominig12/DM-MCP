@@ -549,3 +549,5 @@ Multiline literal field initializer lists use the same bounded folded-shape gram
 Nested relative type headers can be accounted for without a second physical edit when a simple space-indented relative header chain is confirmed by native TreePath annotations under a staged absolute ancestor in the same file. Each primary relative declaration is reconciled with its original inventory identity; unanchored relative roots and unsupported syntax remain review-only. This is bounded evidence, not complete reopening or macro coverage.
 
 Relative nesting also accepts consistent tab-only indentation without assuming visual tab width. Host rechecks every parent link, exact indentation prefix, ancestor identity and path projection before accounting a child; mixed or incompatible indentation is not automatically accounted for.
+
+Direct relative root moves within the same absolute lexical parent can replace the relative leaf spelling without relocating blocks. The unchanged parent is annotation-verified context, not an edit; descendants follow the verified relative root. Cross-parent relocation of relative blocks remains review-only.
