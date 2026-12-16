@@ -236,6 +236,90 @@ fn parameter_rename_conflicts(f:&FileAnnotations,tree:&ObjectTree,location:dm::L
         "items":rows,"complete":false,"lexicalScopesChecked":false,"parameterListChecked":true,
         "coverage":"Exact-name parameters in the verified procedure definition only. Local scopes, named arguments, dynamic dispatch and changed reference binding are not checked."})
 }
+// Scope ranges are parser evidence, not proof of binding after an edit.
+// A nested or later declaration can legally shadow another name, so keep
+// overlaps review-only until a fresh semantic comparison is available.
+fn local_rename_conflicts(f:&FileAnnotations,tree:&ObjectTree,location:dm::Location,target:&Value,new_name:&str)->Value{
+    const MAX_ANNOTATIONS:usize=100_000;
+    const MAX_CANDIDATES:usize=4096;
+    let unsupported=|reason:&str|json!({"status":"unsupported","reason":reason,"kind":"local",
+        "blockingConflicts":0,"total":0,"items":[],"complete":false,"lexicalScopesChecked":false});
+    let old_name=target["name"].as_str().unwrap_or("");
+    let mut bodies:Vec<_>=f.annotations.get_location(location).filter(|(s,a)|s.start.file==f.file
+        &&(s.end.file==f.file||s.end.file==dm::FileId::UNKNOWN)
+        &&s.start<=location&&location<=s.end&&matches!(a,Annotation::ProcBody(..))).collect();
+    bodies.sort_by_key(|(span,_)|(std::cmp::Reverse(span.start),span.end));
+    let Some((body,Annotation::ProcBody(parts,_)))=bodies.first() else{return unsupported("No enclosing procedure body annotation.");};
+    let Some((ty,name))=proc_owner(tree,parts) else{return unsupported("Unknown enclosing procedure.");};
+    let start=body.start;
+    let end=if body.end.file==f.file{body.end}else{dm::Location{file:f.file,line:u32::MAX,column:u16::MAX}};
+    let mut anchors=Vec::new();
+    let mut candidates=Vec::new();
+    let mut scanned=0usize;
+    let mut limited=false;
+    for (span,a) in f.annotations.get_range(start..end){
+        if scanned>=MAX_ANNOTATIONS{limited=true;break;}
+        scanned+=1;
+        let Annotation::LocalVarScope(_,n)=a else{continue;};
+        if span.start.file!=f.file||span.start<start||span.start>end{continue;}
+        if n.as_str()!=old_name&&n.as_str()!=new_name{continue;}
+        let inferred=span.end.file==dm::FileId::UNKNOWN;
+        if !inferred&&span.end.file!=f.file{limited=true;continue;}
+        let scope_end=if inferred{end}else{span.end.min(end)};
+        if scope_end<span.start{limited=true;continue;}
+        let range=(span.start,scope_end,inferred);
+        if n.as_str()==old_name&&loc(&f.context,span.start)==target["location"]{
+            if !anchors.contains(&range){anchors.push(range);}
+            if anchors.len()>1{return unsupported("Ambiguous declaration scope range.");}
+        }
+        if old_name!=new_name&&n.as_str()==new_name{
+            if candidates.len()>=MAX_CANDIDATES{limited=true;continue;}
+            candidates.push(range);
+        }
+    }
+    let Some(&(scope_start,scope_end,scope_inferred))=anchors.first() else{return unsupported("Declaration scope range could not be verified.");};
+    candidates.sort();candidates.dedup();
+    let mut rows=Vec::new();let mut total=0usize;let mut row_bytes=0usize;
+    let mut add=|row:Value|{
+        total+=1;
+        let bytes=row.to_string().len();
+        if rows.len()<100&&row_bytes+bytes<=40_000{row_bytes+=bytes;rows.push(row);}
+    };
+    for (candidate_start,candidate_end,inferred) in candidates{
+        if candidate_start>scope_end||scope_start>candidate_end{continue;}
+        let relation=if candidate_start<=scope_start&&candidate_end>=scope_end{"enclosing_or_equal"}
+            else if scope_start<=candidate_start&&scope_end>=candidate_end{"contained"}else{"overlapping"};
+        add(json!({"kind":"local","name":new_name,"owner":owner(ty),"procedure":name,
+            "location":loc(&f.context,candidate_start),"rangeEndInclusive":loc(&f.context,candidate_end),
+            "rangeEndInferred":inferred,"relation":relation,"reason":"overlapping_local_scope","blocking":false}));
+    }
+    // Verify the exact global procedure body or the unique same-file
+    // declaration fallback used by the position resolver.
+    let mut definitions=ty.iter_self_procs().filter(|p|p.name()==name.as_str()&&p.get().location.file==f.file);
+    let first=definitions.next();
+    let unique=first.filter(|p|p.get().location<=start&&definitions.next().is_none());
+    let exact=ty.iter_self_procs().filter(|p|p.name()==name.as_str()&&p.get().location.file==f.file)
+        .find(|p|p.get().body_range.as_ref().is_some_and(|r|r.start==start));
+    let mut parameters_checked=false;
+    if let Some(p)=exact.or(unique){
+        if p.get().parameters.len()<=4096{
+            parameters_checked=true;
+            for v in p.get().parameters.iter().filter(|v|old_name!=new_name&&v.name.as_str()==new_name){
+                add(json!({"kind":"parameter","name":new_name,"owner":owner(ty),"procedure":name,
+                    "definitionIndex":p.index(),"location":source_location(&f.context,v.location),
+                    "relation":"same_procedure","reason":"potential_parameter_shadowing","blocking":false}));
+            }
+        }
+    }
+    let omitted=total-rows.len();
+    json!({"status":if total>0{"review_required"}else if limited||!parameters_checked{"incomplete"}else{"no_local_conflicts_observed"},
+        "kind":"local","owner":owner(ty),"procedure":name,"oldName":old_name,"newName":new_name,
+        "declarationScope":{"start":loc(&f.context,scope_start),"endInclusive":loc(&f.context,scope_end),"endInferred":scope_inferred},
+        "blockingConflicts":0,"total":total,"items":rows,"omitted":omitted,"scanLimited":limited,
+        "annotationsInspected":scanned,"parameterListChecked":parameters_checked,"localScopeRangesChecked":!limited,
+        "complete":false,"lexicalScopesChecked":false,
+        "coverage":"Overlapping local scope annotations and verified same-procedure parameter names are review evidence only. No post-edit binding comparison, field capture, macro or complete lexical safety proof."})
+}
 fn resolve_point(f:&FileAnnotations,tree:&ObjectTree,location:dm::Location,hover:bool)->(Option<Value>,bool){
     let ctx=&f.context;
         // At EOF the parser may close contextual ranges using UNKNOWN as
@@ -1091,13 +1175,19 @@ impl PositionIndex{
                 v["symbolHandle"]=json!(json!({"version":1,"symbolId":id,"file":path,"line":line,"column":column}).to_string());
             }else{v["symbolHandle"]=Value::Null;}
         }
-        let parameter_conflicts=if q["method"]=="native_rename_conflicts"{
-            target.as_ref().filter(|v|v["kind"]=="parameter").map(|v|
-                parameter_rename_conflicts(f,tree,location,v,point["newName"].as_str().unwrap_or("")))
+        let lexical_conflicts=if q["method"]=="native_rename_conflicts"{
+            target.as_ref().and_then(|v|{
+                let new_name=point["newName"].as_str().unwrap_or("");
+                match v["kind"].as_str(){
+                    Some("parameter")=>Some(parameter_rename_conflicts(f,tree,location,v,new_name)),
+                    Some("local")=>Some(local_rename_conflicts(f,tree,location,v,new_name)),
+                    _=>None
+                }
+            })
         }else{None};
         let status=if target.is_some(){"resolved_candidate"}else if recognized{"unresolved"}else{"unsupported_position"};
         Ok(json!({"file":path,"line":line,"column":column,"status":status,"total":target.is_some() as usize,
-            "items":target.into_iter().collect::<Vec<_>>(),"parameterConflicts":parameter_conflicts,"annotationDiagnostics":f.errors,
+            "items":target.into_iter().collect::<Vec<_>>(),"lexicalConflicts":lexical_conflicts,"annotationDiagnostics":f.errors,
             "coverage":"Active-branch parser annotations. Static candidates are not runtime dispatch targets. Checked same-line dot chains use declared field types; dynamic colon, complex receivers, relative paths and unsupported positions may be unresolved; no textual name guessing."}))
     }
 }

@@ -79,3 +79,7 @@ IMPLEMENTED (pending CI): declaration-anchored same-procedure parameter-name con
 ## Rename validation contract and CI regression
 
 IMPLEMENTED (pending CI): fix the parameter-conflict regression fixture to query `other.dm`, which contains `boundary_add`. Both Windows and Linux integration runs for `7d2d462` stopped at fixture lookup (`StopIteration`); BlueMoon compatibility passed. Expose plan scope evidence and the hard-blocker flag directly in dry-run/precondition reports without changing text validation status or relaxing write guards. Assertions cover known parameter/member blockers and a nonblocking, incomplete scope report. No complete rename proof claimed.
+
+## Local scope rename review evidence
+
+IMPLEMENTED (pending CI): declaration-anchored local scope ranges, bounded overlap scan, and verified same-procedure parameter shadowing hints. Explicit inferred range ends, scan limits and unsupported states. Local overlap remains review-only; no hard write blocker added for legal shadowing. Fixture covers nested local overlap, same-procedure parameter shadowing and unrelated procedure isolation. Parameter-to-local capture, field capture and post-edit binding equivalence remain open.

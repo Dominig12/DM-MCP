@@ -17,6 +17,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         fixture.write("/proc/rd_late(amount)\n    amount += 1\n    var/value = amount\n    return value\n")
         fixture.write("/proc/boundary_add(a,b=2)\n    return a+b\n/proc/boundary_caller(x,y)\n    var/result = boundary_add(x,y*2)\n    result += boundary_add(x)\n    return result\n/proc/boundary_named(x)\n    return boundary_add(a=x,b=3)\n/proc/boundary_nested(x)\n    return boundary_add(boundary_add(x,1),2)\n")
         fixture.write("/proc/summary_pick(a,b)\n    return a\n/proc/summary_middle(x,y)\n    var/result = summary_pick(y,x)\n    result = summary_pick(result,x)\n    return result\n/proc/summary_top(a,b,c)\n    return summary_middle(a,b)+summary_pick(c,a)\n/proc/summary_recursive(x)\n    return summary_recursive(x)\n/proc/summary_omitted(x)\n    return boundary_add(x)\n/proc/summary_named(x)\n    return boundary_add(a=x,b=2)\n/proc/summary_branch(x)\n    if(x)\n        return 1\n    return 2\n/proc/summary_overwrite(x,y)\n    var/result = x\n    result = y\n    return result\n")
+        fixture.write("/proc/local_rename_probe()\n    var/rename_outer = 1\n    if(rename_outer)\n        var/rename_inner = 2\n        rename_inner += rename_outer\n    return rename_outer\n/proc/local_rename_unrelated()\n    var/rename_unrelated = 3\n    return rename_unrelated\n")
         fixture.write("/datum/access_probe\n    var/access_value = 0\n    proc/test_access()\n        access_value = 1\n        access_value += 2\n        ++access_value\n        if(access_value > 0)\n            src.access_value = access_value + 1\n        return access_value * 2\n")
     (root/"inactive.dm").write_text('// deliberately not included\n',encoding="utf-8")
     env=dict(os.environ,DM_MCP_ROOT=str(root),DM_MCP_TOOL_GROUPS="all")
@@ -452,6 +453,19 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         parameter_apply=call("dm_apply_rename_patch",planId=parameter_plan["id"],editIds=parameter_ids,
             expectedAfterSha256=parameter_dry["files"][0]["afterSha256"],acknowledgePartialRename=True)
         assert parameter_apply["status"]=="precondition_failed" and parameter_apply["detail"]=="same_procedure_parameter_conflict" and not parameter_apply["writesPerformed"],parameter_apply
+        local_line=next(i for i,v in enumerate(source_lines,1) if "local_value += amount" in v)
+        local_col=source_lines[local_line-1].index("local_value")+2
+        local_parameter=call("dm_prepare_rename",file="probe.dm",line=local_line,column=local_col,newName="amount")
+        scope=local_parameter["scopeConflicts"]
+        assert scope["status"]=="review_required" and scope["kind"]=="local" and scope["blockingConflicts"]==0,scope
+        assert scope["parameterListChecked"] and not scope["complete"],scope
+        assert any(row["reason"]=="potential_parameter_shadowing" and row["name"]=="amount" and not row["blocking"] for row in scope["items"]),scope
+        overlap=chain_at("rename_inner += rename_outer","rename_inner","dm_prepare_rename",newName="rename_outer")
+        scope=overlap["scopeConflicts"]
+        assert scope["status"]=="review_required" and scope["blockingConflicts"]==0,scope
+        assert any(row["reason"]=="overlapping_local_scope" and row["name"]=="rename_outer" and row["procedure"]=="local_rename_probe" for row in scope["items"]),scope
+        unrelated=chain_at("rename_inner += rename_outer","rename_inner","dm_prepare_rename",newName="rename_unrelated")
+        assert unrelated["scopeConflicts"]["status"]=="no_local_conflicts_observed" and unrelated["scopeConflicts"]["total"]==0,unrelated
         exact=[v for v in rename["locations"]["items"] if v["status"]=="exact_token_candidate"]
         assert any(v["file"]=="probe.dm" and v["line"]==5 for v in exact),rename
         assert any(v["file"]=="other.dm" and v["line"]==2 for v in exact),rename
