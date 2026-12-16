@@ -844,7 +844,7 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse
             }
         });
         if overflow{return Err("Semantic environment input inventory capacity exceeded".into());}
-        let mut result=pp.query(ctx,&json!({"method":"pp_snapshot_edges","compact":q["compact"]}),0,100)?;
+        let mut result=pp.query(ctx,&json!({"method":"pp_snapshot_edges","compact":q["compact"],"replacementCandidates":q["replacementCandidates"]}),0,100)?;
         result["observedFiles"]=json!(files);
         result["unresolvedObservedFiles"]=json!(missing);
         result["observedDirectoryEntries"]=json!(directories);
