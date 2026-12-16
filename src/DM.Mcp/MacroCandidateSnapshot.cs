@@ -80,6 +80,42 @@ internal static class MacroCandidateSnapshot
             value.uses.Select(u=>(u.name,u.file)).Distinct().Count()==value.uses.Length&&
             value.edges.Distinct().Count()==value.edges.Length;
     }
+    internal sealed record MembershipChange(string name,string file,string status);
+    internal sealed record EdgeChange(string from,string to,string status);
+    internal sealed record UseChange(string name,string file,int beforeSites,int afterSites);
+    internal sealed record Delta(MembershipChange[] definitions,EdgeChange[] edges,UseChange[] uses,bool scanLimited);
+
+    // Compare observed projections, never infer that absent rows prove
+    // absence of dependencies. A limited projection can omit real edges.
+    internal static Delta Difference(Evidence before,Evidence after,CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var oldDefinitions=before.definitions.ToHashSet();
+        var newDefinitions=after.definitions.ToHashSet();
+        var definitions=oldDefinitions.Except(newDefinitions).Select(d=>new MembershipChange(d.name,d.file,"removed_from_projection"))
+            .Concat(newDefinitions.Except(oldDefinitions).Select(d=>new MembershipChange(d.name,d.file,"added_to_projection")))
+            .OrderBy(d=>d.name,StringComparer.Ordinal).ThenBy(d=>d.file,StringComparer.Ordinal).ThenBy(d=>d.status,StringComparer.Ordinal).ToArray();
+        token.ThrowIfCancellationRequested();
+        var oldEdges=before.edges.ToHashSet();
+        var newEdges=after.edges.ToHashSet();
+        var edges=oldEdges.Except(newEdges).Select(e=>new EdgeChange(e.from,e.to,"removed_from_projection"))
+            .Concat(newEdges.Except(oldEdges).Select(e=>new EdgeChange(e.from,e.to,"added_to_projection")))
+            .OrderBy(e=>e.from,StringComparer.Ordinal).ThenBy(e=>e.to,StringComparer.Ordinal).ThenBy(e=>e.status,StringComparer.Ordinal).ToArray();
+        token.ThrowIfCancellationRequested();
+        var oldUses=before.uses.ToDictionary(u=>(u.name,u.file),u=>u.sites);
+        var newUses=after.uses.ToDictionary(u=>(u.name,u.file),u=>u.sites);
+        var uses=new List<UseChange>();
+        foreach(var key in oldUses.Keys.Union(newUses.Keys))
+        {
+            token.ThrowIfCancellationRequested();
+            var oldCount=oldUses.GetValueOrDefault(key);
+            var newCount=newUses.GetValueOrDefault(key);
+            if(oldCount!=newCount)uses.Add(new(key.name,key.file,oldCount,newCount));
+        }
+        return new(definitions,edges,uses.OrderBy(u=>u.name,StringComparer.Ordinal).ThenBy(u=>u.file,StringComparer.Ordinal).ToArray(),
+            before.scanLimited||after.scanLimited);
+    }
+
     internal static Impact Compare(Evidence value,HashSet<string> changed,CancellationToken token)
     {
         var seeds=value.definitions.Where(d=>changed.Contains(d.file)).Select(d=>d.name)
