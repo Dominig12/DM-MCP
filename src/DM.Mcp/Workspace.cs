@@ -157,7 +157,7 @@ public sealed class Workspace : IDisposable
         catch{DropGraph();throw;}
         finally{gate.Release();}
     }
-    private async Task WaitForEditSettle(CancellationToken token)
+    internal async Task WaitForEditSettle(CancellationToken token)
     {
         if(Options.EditSettleMilliseconds==0)return;
         var start=Stopwatch.GetTimestamp();
@@ -379,12 +379,35 @@ public sealed class Workspace : IDisposable
             await fresh.Initialize(timeout.Token);
             var initMs=Stopwatch.GetElapsedTime(started).TotalMilliseconds;
             var parsedUtc=DateTime.UtcNow;
+            // Publish only after the caller has verified the fresh projection
+            // under this gate. No query can observe a candidate worker early.
+            void Adopt()
+            {
+                timeout.Token.ThrowIfCancellationRequested();
+                if(CurrentRevision!=expectedRevision||fresh is null||!fresh.IsAlive)
+                    throw new InvalidOperationException("Workspace or worker changed before adoption.");
+                graph=fresh;
+                fresh=null;
+                graphRevision=expectedRevision;
+                graphStartedUtc=parsedUtc;
+                graphStarts++;
+                lastGraphInitMs=initMs;
+            }
             var response=await fresh.Query(new {method=environment?"semantic_environment":"pp_snapshot_edges",compact=true,replacementCandidates=!environment||collectSemanticDependencies},timeout.Token);
             if(response.TryGetProperty("error",out var error))throw new InvalidOperationException(error.GetString());
             var result=response.GetProperty("result");
             if(result.GetProperty("partial").GetBoolean()||CurrentRevision!=expectedRevision)
                 throw new InvalidOperationException("Cannot save baseline from partial or changed parse.");
-            if(shardFiles is null)return new SnapshotExport(result);
+            if(shardFiles is null)
+            {
+                var projection=new SnapshotExport(result);
+                if(acceptWorker is not null)
+                {
+                    var observationDecision=await acceptWorker(projection,timeout.Token);
+                    if(observationDecision.accepted)Adopt();
+                }
+                return projection;
+            }
             JsonElement? editFingerprints=null;
             double? editFingerprintMs=null;
             if(collectEditFingerprints)
@@ -512,15 +535,7 @@ public sealed class Workspace : IDisposable
                         workerPeakWorkingSetBytes=fresh.Sample()?.peakWorkingSetBytes,
                         shardBuilds=0,retainedShards,workerStarts=1,projectionAssemblyMs,ipc=fresh.Traffic()});
                 }
-                timeout.Token.ThrowIfCancellationRequested();
-                if(CurrentRevision!=expectedRevision||!fresh.IsAlive)
-                    throw new InvalidOperationException("Workspace or worker changed before adoption.");
-                graph=fresh;
-                fresh=null;
-                graphRevision=expectedRevision;
-                graphStartedUtc=parsedUtc;
-                graphStarts++;
-                lastGraphInitMs=initMs;
+                Adopt();
             }
             return combined;
         }
