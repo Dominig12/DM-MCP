@@ -142,9 +142,20 @@ pub(super) fn type_move_constants(ctx:&dm::Context,tree:&ObjectTree,source:&str,
                 let direct_literal=matches!(value,Constant::Prefab(p) if p.vars.is_empty()&&p.path.to_string()==path);
                 let declaration_id=var.declaration.as_ref().filter(|d|d.location.file==at.file&&d.location.line==at.line)
                     .and_then(|_|super::position_index::field_id(ctx,ty,name.as_str(),at));
+                // A top-level typed null can be a consequence of a
+                // declaration, not an independently spelled path. Keep
+                // the declaration identity and exact declared type as
+                // evidence; the host must also verify the physical line.
+                let implicit_declaration=var.declaration.as_ref().filter(|d|
+                    kind=="typed_null"&&matches!(value,Constant::Null(Some(p)) if p.to_string()==path)&&
+                    d.location.file==at.file&&d.location.line==at.line&&
+                    !d.var_type.type_path.is_empty()&&
+                    format!("/{}",d.var_type.type_path.iter().map(|p|p.as_str()).collect::<Vec<_>>().join("/"))==path)
+                    .and_then(|d|super::position_index::declaration_id("var",name.as_str(),&loc(ctx,d.location)));
                 let row=json!({"kind":kind,"owner":owner,"name":name.to_string(),"location":loc(ctx,at),
                     "referencedPath":path,"projectedPath":projected,"targetResolved":resolved,"externalOwner":external,
                     "directFoldedPrefab":direct_literal,"literalPathShape":literal_shape,"declarationSymbolId":declaration_id,
+                    "typedNullDeclarationSymbolId":implicit_declaration,
                     "requiresReview":true,"sourceSpellingVerified":false});
                 let size=row.to_string().len();
                 if rows.len()<8192&&bytes+size<=2*1024*1024{bytes+=size;rows.push(row);}

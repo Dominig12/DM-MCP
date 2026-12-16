@@ -622,6 +622,10 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         # Folded typed nulls are implicit dependencies, not literal initializer edits.
         assert isolated_constants["totalObserved"]==20 and isolated_constants["verified"]==2 and isolated_constants["reviewOnly"]==18,isolated_constants
         assert isolated_constants["allObservedRowsInspected"] and not isolated_constants["allObservedRowsVerified"],isolated_constants
+        covered=isolated_move["coveredImplicitDependencies"]
+        assert len(covered)==18 and isolated_move["allObservedRowsAccountedFor"],isolated_move
+        assert {r["name"] for r in covered}=={f"isolated_link_{i}" for i in range(18)},covered
+        assert all(r["status"]=="covered_by_verified_declaration" and not r["additionalEditRequired"] for r in covered),covered
         isolated_constant_rows=call("dm_get_type_move_constants",path="/datum/type_move_isolated",destinationPath="/datum/type_move_isolated_new",limit=100,expectedRevision=move["revision"])
         assert isolated_constant_rows["kindCounts"]=={"constant_typepath":2,"typed_null":18},isolated_constant_rows
         assert {r["name"] for r in isolated_constant_rows["references"]["items"] if r["kind"]=="constant_typepath"}=={"isolated_literal","isolated_associative"},isolated_constant_rows
@@ -1225,7 +1229,10 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert rolled["status"]=="rolled_back" and (root/"other.dm").read_bytes()==signature_original,rolled
         assert call("dm_refactor_recovery_discard",rollbackId=state["rollbackId"],acknowledgeDiscard=True)["status"]=="discarded"
         # First write tier: only exact, fully observed DM/DMM candidates.
-        denied_move=call("dm_prepare_type_move_patch",path="/datum/type_move_isolated",destinationPath="/datum/type_move_isolated_new")
+        typed_move=call("dm_prepare_type_move_patch",path="/datum/type_move_isolated",destinationPath="/datum/type_move_isolated_new")
+        assert typed_move["status"]=="review_required" and not typed_move["writesPerformed"],typed_move
+        assert len(typed_move["coveredImplicitDependencies"])==18,typed_move
+        denied_move=call("dm_prepare_type_move_patch",path="/datum/type_move_source",destinationPath="/datum/type_move_destination_parent/moved")
         assert denied_move["status"]=="review_only" and not denied_move["writesPerformed"],denied_move
         prepared_move=call("dm_prepare_type_move_patch",path="/datum/type_move_transaction",destinationPath="/datum/type_move_transaction_new")
         assert prepared_move["status"]=="review_required" and not prepared_move["writesPerformed"],prepared_move

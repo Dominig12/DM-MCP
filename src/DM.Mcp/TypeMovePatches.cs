@@ -33,7 +33,7 @@ internal sealed class TypeMovePatches(Workspace workspace)
             using var doc=JsonDocument.Parse(preview);
             var root=doc.RootElement;
             string Reject(string detail)=>JsonSerializer.Serialize(new {status="review_only",detail,preview=root,writesPerformed=false,safeToApply=false});
-            if(!root.GetProperty("allObservedRowsVerified").GetBoolean()||root.GetProperty("reviewSites").GetArrayLength()!=0||
+            if(!root.GetProperty("allObservedRowsAccountedFor").GetBoolean()||root.GetProperty("reviewSites").GetArrayLength()!=0||
                 root.GetProperty("inheritanceReview").GetArrayLength()!=0)
                 return Reject("verified_observed_ranges_and_unchanged_inheritance_required");
             var headers=root.GetProperty("headerEvidence");
@@ -67,7 +67,8 @@ internal sealed class TypeMovePatches(Workspace workspace)
             latest=new(Guid.NewGuid().ToString("N"),Guid.NewGuid().ToString("N"),revision,path,destinationPath,
                 fingerprint,worker,dm,maps,files);
             return JsonSerializer.Serialize(new {status="review_required",plan=new {latest.id,latest.semanticValidationId,latest.revision,
-                latest.sourcePath,latest.destinationPath,latest.dmEdits,latest.mapEdits,latest.files},semantic,writesPerformed=false,safeToApply=false,
+                latest.sourcePath,latest.destinationPath,latest.dmEdits,latest.mapEdits,latest.files},
+                coveredImplicitDependencies=root.GetProperty("coveredImplicitDependencies"),semantic,writesPerformed=false,safeToApply=false,
                 coverage="All bounded observed candidates and workspace maps verified. Relative headers, dynamic references, macro provenance and runtime equivalence are not proven. Requires explicit coverage acknowledgement and whole reviewed plan."});
         }
         finally{Control.Release();}

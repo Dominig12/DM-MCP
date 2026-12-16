@@ -329,3 +329,7 @@ IMPLEMENTED (pending CI): shared transaction and persistent recovery path valida
 ## Type Move: first restricted transactional write tier
 
 IMPLEMENTED (pending CI): two tools retain and apply only internally generated, fully observed range-verified same-inheritance plans with consistent joint map/DM evidence. Semantic receipt binds original snapshot, both native workers, revision and exact reviewed output hashes. Shared mixed-file recovery engine handles apply/rollback. Regression exercises refusal of incomplete typed-null plan, wrong semantic ID/hashes, two-file DM+DMM apply, journal status, consumed plan and byte-exact rollback. No automatic application or complete dynamic/macro/runtime proof.
+
+## Type Move: declaration-backed implicit typed-null coverage
+
+IMPLEMENTED (pending CI): folded typed nulls with exact declaration identity/type and matching verified field range are accounted for separately, requiring the actual source line to be a bare declaration without an initializer. Does not manufacture a physical range or change previous inventory counters. Transaction eligibility uses complete accounted-for evidence; unresolved/explicit cases remain review-only. Positive fixture expects 18 reconciled nulls and 26 unchanged physical DM edits. Prior Build #124 and BlueMoon #118 passed; first transaction package integrated separately as bb18f32 for CI #125.

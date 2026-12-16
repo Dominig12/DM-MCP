@@ -7,6 +7,7 @@ internal static class TypeMoveTextPlan
     private static StringComparer Paths=>OperatingSystem.IsWindows()?StringComparer.OrdinalIgnoreCase:StringComparer.Ordinal;
     private sealed record Edit(string file,string sha256,int line,int startColumn,int endColumnExclusive,
         string expectedText,string newText,string symbolId);
+    private sealed record FieldKey(string owner,string name,string path,string projectedPath,string declarationId);
     private const int PageSize=16,MaxPagesPerInventory=4;
     private sealed record Inventory(string kind,int totalObserved,int pageItems,int? nextOffset,bool scanLimited,int verified,int reviewOnly,
         int pagesInspected,bool pageBudgetReached,bool oversizedItem,int omittedByInventoryCap)
@@ -28,6 +29,13 @@ internal static class TypeMoveTextPlan
         var inventories=new List<Inventory>();
         var review=new List<object>();
         var inheritanceRows=new List<JsonElement>();
+        var verifiedFields=new Dictionary<FieldKey,Edit>();
+        var coveredImplicit=new List<object>();
+        var accountedByInventory=new Dictionary<string,int>(StringComparer.Ordinal);
+        var sourceLoader=new RenamePreview(workspace);
+        static FieldKey Key(JsonElement row,string identity)=>new(row.GetProperty("owner").GetString()!,
+            row.GetProperty("name").GetString()!,row.GetProperty("referencedPath").GetString()!,
+            row.GetProperty("projectedPath").GetString()!,identity);
         bool ValidRevision(JsonElement root)=>!root.TryGetProperty("error",out _)&&root.GetProperty("revision").GetInt64()==revision;
         try
         {
@@ -96,12 +104,48 @@ internal static class TypeMoveTextPlan
                             var range=item.GetProperty("range");
                             if(range.GetProperty("status").GetString()!="verified_source_candidate")
                             {
-                                review.Add(new {inventory=method,pageOffset=offset,pageIndex=item.GetProperty("pageIndex").GetInt32(),
+                                var row=page.GetProperty("items")[index];
+                                if(method=="type_move_constants"&&row.GetProperty("kind").GetString()=="typed_null"&&
+                                    row.GetProperty("targetResolved").GetBoolean()&&
+                                    row.TryGetProperty("typedNullDeclarationSymbolId",out var nullId)&&nullId.ValueKind==JsonValueKind.String&&
+                                    verifiedFields.TryGetValue(Key(row,nullId.GetString()!),out var fieldEdit))
+                                {
+                                    var point=row.GetProperty("location");
+                                    var file=workspace.FileInRoot(point.GetProperty("file").GetString()!,".dm");
+                                    var physical=sourceLoader.Load(file);
+                                    var name=row.GetProperty("name").GetString();
+                                    var declaration="var"+fieldEdit.expectedText+"/"+name;
+                                    // A declaration with no initializer has no
+                                    // second physical path to edit. Reject
+                                    // comments, explicit values and macros.
+                                    if(Paths.Equals(physical.file,fieldEdit.file)&&physical.sha256==fieldEdit.sha256&&
+                                        point.GetProperty("line").GetInt32()==fieldEdit.line&&
+                                        fieldEdit.line>=1&&fieldEdit.line<=physical.lines.Length&&
+                                        (physical.lines[fieldEdit.line-1].Trim()==declaration||
+                                            (row.GetProperty("owner").GetString()=="/"&&physical.lines[fieldEdit.line-1].Trim()=="/"+declaration)))
+                                    {
+                                        coveredImplicit.Add(new {inventory=method,pageOffset=offset,pageIndex=index,
+                                            kind="typed_null",owner=row.GetProperty("owner").GetString(),name,
+                                            declarationSymbolId=nullId.GetString(),file=fieldEdit.file,line=fieldEdit.line,
+                                            referencedPath=fieldEdit.expectedText,projectedPath=fieldEdit.newText,
+                                            status="covered_by_verified_declaration",additionalEditRequired=false});
+                                        accountedByInventory[method]=accountedByInventory.GetValueOrDefault(method)+1;
+                                        continue;
+                                    }
+                                }
+                                review.Add(new {inventory=method,pageOffset=offset,pageIndex=index,
                                     reason=range.GetProperty("reason").GetString()});
                                 continue;
                             }
                             var first=range.Deserialize<Edit>()!;
                             candidates.Add(first);
+                            var inventoryRow=page.GetProperty("items")[index];
+                            if(method=="type_move_dependencies"&&inventoryRow.GetProperty("kind").GetString()=="field_type"&&
+                                range.TryGetProperty("declarationSymbolId",out var fieldId)&&fieldId.ValueKind==JsonValueKind.String)
+                            {
+                                if(!verifiedFields.TryAdd(Key(inventoryRow,fieldId.GetString()!),first))
+                                    return Reject("review_only","duplicate_verified_field_identity");
+                            }
                             if(range.TryGetProperty("additionalRanges",out var extras))
                             {
                                 if(extras.GetArrayLength()>15)return Reject("review_only","extra_source_range_capacity");
@@ -236,6 +280,9 @@ internal static class TypeMoveTextPlan
                 files,inventories,headerEvidence,headerCandidates,inheritanceReview,reviewSites=review,duplicateObservations=candidates.Count-edits.Count,
                 allObservedRowsInspected=inventories.All(i=>i.allObservedRowsInspected),
                 allObservedRowsVerified=inventories.All(i=>i.allObservedRowsVerified),
+                coveredImplicitDependencies=coveredImplicit,
+                allObservedRowsAccountedFor=inventories.All(i=>i.allObservedRowsInspected&&
+                    i.verified+accountedByInventory.GetValueOrDefault(i.kind)==i.pageItems)&&review.Count==0,
                 mapsInspected=false,preprocessorOriginsVerified=false,allDeclarationReopeningsVerified=false,
                 complete=false,writesPerformed=false,safeToApply=false,
                 coverage="Up to four pages of sixteen rows per declaration, procedure expression, typed declaration and folded initializer inventory. Stages verified physical DM ranges, including simple typed fields, bare parameters, standalone typed locals, explicit return type suffixes and literal parent_type references. Reports unvisited pages and oversized or omitted evidence. Adds exact standalone active absolute headers, including observed reopenings, after SHA-256 and projection checks, and literal field initializer type paths in simple positional nested lists, retaining repeated physical occurrences. No implicit parent-preserving insertion, map edits, macro origin proof, complete declaration coverage or semantic validation. No plan ID or apply endpoint."});
