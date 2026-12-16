@@ -103,30 +103,6 @@ impl ResourceIndex{
 // Folded constants can reveal dependencies that are not in the procedure
 // AST. They are semantic values, not proof of the original source spelling.
 use super::type_constant_paths::collect_type_constants;
-// Narrow shape for a pure literal list tree, retaining order,
-// multiplicity and key/value roles. Reject overrides and non-path leaves.
-pub(super) fn literal_path_shape(value:&Constant,depth:usize,budget:&mut usize)->Option<Value>{
-    if depth>8||*budget==0{return None;}
-    *budget-=1;
-    match value{
-        Constant::Prefab(p) if p.vars.is_empty()=>{
-            let path=p.path.to_string();
-            super::valid_move_path(&path).then(||json!(path))
-        },
-        Constant::List(args)=>{
-            let mut rows=Vec::new();
-            for (key,value) in args.iter(){
-                let key=literal_path_shape(key,depth+1,budget)?;
-                if let Some(value)=value{
-                    let value=literal_path_shape(value,depth+1,budget)?;
-                    rows.push(json!({"key":key,"value":value}));
-                }else{rows.push(key);}
-            }
-            Some(json!(rows))
-        },
-        _=>None,
-    }
-}
 pub(super) fn type_move_constants(ctx:&dm::Context,tree:&ObjectTree,source:&str,destination:&str,offset:usize,limit:usize)->Value{
     const MAX_WORK:usize=1_000_000;
     let mut work=0usize;let mut rows=Vec::new();let mut bytes=0usize;
@@ -155,7 +131,7 @@ pub(super) fn type_move_constants(ctx:&dm::Context,tree:&ObjectTree,source:&str,
             work+=initial-budget;
             if truncated{truncated_fields+=1;limited=true;}
             if !paths.is_empty(){affected+=1;}
-            let literal_shape=if paths.is_empty(){None}else{literal_path_shape(value,0,&mut 32usize)};
+            let literal_shape=if paths.is_empty(){None}else{super::type_constant_paths::literal_path_shape(value,0,&mut 32usize)};
             for (kind,path) in paths{
                 total+=1;*counts.entry(kind).or_default()+=1;
                 let external=!super::within_move_path(owner,source);

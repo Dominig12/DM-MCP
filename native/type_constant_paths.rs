@@ -68,7 +68,34 @@ pub(super) fn path_evidence(c:&Constant,project:&impl Fn(&str)->String,remaining
     if truncated{return Err("Type move folded constant path scan capacity exceeded".into());}
     if paths.is_empty(){return Ok(None);}
     let paths=paths.into_iter().map(|(kind,path)|(kind,project(&path))).collect::<BTreeSet<_>>();
-    let mut shape=super::resource_index::literal_path_shape(c,0,&mut 32usize);
+    let mut shape=literal_path_shape(c,0,&mut 32usize);
     if let Some(value)=shape.as_mut(){project_literal_shape(value,project);}
     Ok(Some(serde_json::json!({"paths":paths,"literalShape":shape})))
+}
+
+// Narrow shape for a pure literal list tree, retaining order,
+// multiplicity and key/value roles. Reject overrides and non-path leaves.
+pub(super) fn literal_path_shape(value:&Constant,depth:usize,budget:&mut usize)->Option<serde_json::Value>{
+    if depth>8||*budget==0{return None;}
+    *budget-=1;
+    match value{
+        Constant::Prefab(p) if p.vars.is_empty()=>{
+            let path=p.path.to_string();
+            (path.len()<=1024&&path.starts_with('/')&&path[1..].split('/').count()<=64&&
+                path[1..].split('/').all(|part|!part.is_empty()&&part.len()<=128&&
+                    part.bytes().enumerate().all(|(i,b)|b==b'_'||b.is_ascii_alphabetic()||(i>0&&b.is_ascii_digit())))).then(||serde_json::json!(path))
+        },
+        Constant::List(args)=>{
+            let mut rows=Vec::new();
+            for (key,value) in args.iter(){
+                let key=literal_path_shape(key,depth+1,budget)?;
+                if let Some(value)=value{
+                    let value=literal_path_shape(value,depth+1,budget)?;
+                    rows.push(serde_json::json!({"key":key,"value":value}));
+                }else{rows.push(key);}
+            }
+            Some(serde_json::json!(rows))
+        },
+        _=>None,
+    }
 }

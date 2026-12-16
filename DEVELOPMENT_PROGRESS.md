@@ -291,3 +291,5 @@ IMPLEMENTED (pending CI): folded literal shape encodes associative key/value ent
 ## Type Move: folded constant path equivalence
 
 IMPLEMENTED (pending CI): whole-tree shape adds per-field projected folded dependency sets and bounded ordered literal path trees, including associative roles. Reports per-field differences and coverage counts for available path shapes/unavailable initializers. Fails on truncated path traversal; parent_type is represented by actual parent edges rather than comparing its intentional control-field insertion. Positive isolated move now includes a direct literal and nested associative initializer; expects complete observed constant range coverage and zero path mismatches. Arbitrary computed/scalar value equivalence remains outside proof.
+
+Shared native constant grammar now resides in type_constant_paths.rs itself, avoiding a semantic-worker-only module dependency when compiled by the resource worker.
