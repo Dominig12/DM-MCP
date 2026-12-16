@@ -5,6 +5,7 @@ using System.Text.Json;
 // A frame must end with LF; CRLF is accepted by the JSON parser.
 internal sealed class NativeJsonFrames(Stream input,Stream output,int maxFrameBytes=32*1024*1024)
 {
+    private static readonly byte[] Terminator=[(byte)'\n'];
     private readonly byte[] readBuffer=new byte[16*1024];
     private int start,end;
     private long requestBytes,responseBytes,queryCount;
@@ -54,7 +55,7 @@ internal sealed class NativeJsonFrames(Stream input,Stream output,int maxFrameBy
         var request=JsonSerializer.SerializeToUtf8Bytes(args);
         if(request.Length>maxFrameBytes)throw new InvalidDataException("Native worker JSON request exceeds frame limit.");
         await output.WriteAsync(request.AsMemory(),token);
-        await output.WriteAsync("\n"u8.ToArray().AsMemory(),token);
+        await output.WriteAsync(Terminator.AsMemory(),token);
         await output.FlushAsync(token);
         queryCount++;
         requestBytes+=request.Length;
