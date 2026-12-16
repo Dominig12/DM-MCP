@@ -1491,7 +1491,15 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert all(hashlib.sha256((root/f).read_bytes()).hexdigest()==v for f,v in relative_hashes.items())
         relative_dm=next(f for f in relative_hashes if f.endswith(".dm"))
         relative_map=next(f for f in relative_hashes if f.endswith(".dmm"))
-        assert (root/relative_dm).read_bytes()==relative_before[relative_dm].replace(b"\n    child\n",b"\n    renamed_child\n",1)
+        relative_edit=relative_plan["dmEdits"][0]
+        assert relative_edit["file"]==relative_dm and relative_edit["expectedText"]=="child" and relative_edit["newText"]=="renamed_child",relative_edit
+        relative_lines=relative_before[relative_dm].splitlines(keepends=True)
+        edit_line=relative_edit["line"]-1
+        left=relative_edit["startColumn"]-1
+        right=relative_edit["endColumnExclusive"]-1
+        assert relative_lines[edit_line][left:right]==b"child",relative_edit
+        relative_lines[edit_line]=relative_lines[edit_line][:left]+b"renamed_child"+relative_lines[edit_line][right:]
+        assert (root/relative_dm).read_bytes()==b"".join(relative_lines)
         assert b"/datum/type_move_relative/renamed_child/grandchild" in (root/relative_map).read_bytes()
         state=call("dm_refactor_recovery_status")
         restored=call("dm_refactor_rollback",rollbackId=state["rollbackId"],expectedRevision=state["currentRevision"],acknowledgeRollback=True)
