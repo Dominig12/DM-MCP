@@ -32,6 +32,8 @@ jobs:
           python-version: '3.12'
       - name: Restore and build
         run: dotnet build src/DM.Mcp/DM.Mcp.csproj -c Release
+      - name: Native IPC framing regression
+        run: dotnet run --project tests/NativeJsonFrames.Tests/NativeJsonFrames.Tests.csproj -c Release
       - name: Publish self-contained executable
         shell: pwsh
         run: |
