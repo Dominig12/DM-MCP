@@ -4,6 +4,8 @@ using System.Text.Json;
 internal sealed class GraphSession : IDisposable
 {
     private readonly Process process;
+    private long requestChars,responseChars,queryCount;
+    internal object Traffic()=>new {queryCount,requestChars,responseChars};
     public bool IsAlive => !process.HasExited;
     internal JsonElement Initialization { get; private set; }
     internal ProcessSample? Sample() => ProcessTelemetry.Sample(process);
@@ -16,6 +18,7 @@ internal sealed class GraphSession : IDisposable
     private async Task<JsonElement> Read(CancellationToken token)
     {
         var line = await process.StandardOutput.ReadLineAsync(token) ?? throw new EndOfStreamException("Semantic tree worker exited.");
+        responseChars+=line.Length;
         using var doc = JsonDocument.Parse(line);
         return doc.RootElement.Clone();
     }
@@ -28,7 +31,9 @@ internal sealed class GraphSession : IDisposable
     }
     public async Task<JsonElement> Query(object args, CancellationToken token)
     {
-        await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(args).AsMemory(), token);
+        var request=JsonSerializer.Serialize(args);
+        queryCount++;requestChars+=request.Length;
+        await process.StandardInput.WriteLineAsync(request.AsMemory(), token);
         await process.StandardInput.FlushAsync(token);
         return await Read(token);
     }
