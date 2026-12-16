@@ -302,7 +302,7 @@ internal sealed class ReferenceShardStore(Workspace workspace)
                 return JsonSerializer.Serialize(new {status="fingerprint_mismatch",bundleId=stored.id,
                     fingerprint=observed.GetProperty("fingerprint").GetString(),revision=observed.GetProperty("revision").GetInt64(),
                     workerAdopted=false,persistedRowsImported=false,semanticReuseAllowed=false,error=error.GetString(),
-                    editObservationStatus=observed.GetProperty("editObservationStatus").GetString(),
+                    hostMetrics=observed.GetProperty("hostMetrics"),editObservationStatus=observed.GetProperty("editObservationStatus").GetString(),
                     editObservation=observed.TryGetProperty("editObservation",out var rejectedEdit)?rejectedEdit:(JsonElement?)null});
             var adopted=observed.GetProperty("canAdoptVerifiedWorker").GetBoolean();
             if(restore)
@@ -314,7 +314,7 @@ internal sealed class ReferenceShardStore(Workspace workspace)
                 return JsonSerializer.Serialize(new {status,bundleId=stored.id,
                     fingerprint=observed.GetProperty("fingerprint").GetString(),revision=observed.GetProperty("revision").GetInt64(),
                     retainedShards=retained,workerAdopted=adopted,
-                    metrics=observed.GetProperty("captureMetrics"),persistedRowsImported=adopted&&retained>0,semanticReuseAllowed=adopted&&retained>0,
+                    metrics=observed.GetProperty("captureMetrics"),hostMetrics=observed.GetProperty("hostMetrics"),persistedRowsImported=adopted&&retained>0,semanticReuseAllowed=adopted&&retained>0,
                     selectiveInvalidation=invalidation,editObservation=observed.GetProperty("editObservation"),
                     editObservationStatus=observed.GetProperty("editObservationStatus").GetString(),
                     wholeWorkspaceFingerprintMatches=observed.GetProperty("wholeWorkspaceFingerprintMatches").GetBoolean(),
@@ -326,7 +326,7 @@ internal sealed class ReferenceShardStore(Workspace workspace)
                 bundleId=stored.id,fingerprint=observed.GetProperty("fingerprint").GetString(),
                 revision=observed.GetProperty("revision").GetInt64(),rowsMatch,
                 retainedShards=observed.GetProperty("retainedShards").GetInt32(),workerAdopted=adopted,
-                metrics=observed.GetProperty("captureMetrics"),
+                metrics=observed.GetProperty("captureMetrics"),hostMetrics=observed.GetProperty("hostMetrics"),
                 semanticReuseAllowed=false,persistedRowsImported=false,
                 coverage="Full fresh parse and exact comparison of all exported shard rows. Only the newly built worker is adopted; stored rows are never installed. No acceleration of cold parsing or shard reconstruction."});
         }
@@ -391,7 +391,7 @@ internal sealed class ReferenceShardStore(Workspace workspace)
             }
             finally{if(File.Exists(temp))File.Delete(temp);}
             return JsonSerializer.Serialize(new {bundle=Identity(new(id,payload,bytes.Length)),revision,
-                metrics=observed.GetProperty("captureMetrics"),editObservation=observed.GetProperty("editObservation"),
+                metrics=observed.GetProperty("captureMetrics"),hostMetrics=observed.GetProperty("hostMetrics"),editObservation=observed.GetProperty("editObservation"),
                 editObservationStatus=observed.GetProperty("editObservationStatus").GetString(),semanticReuseAllowed=false});
         }
         finally{control.Release();}
