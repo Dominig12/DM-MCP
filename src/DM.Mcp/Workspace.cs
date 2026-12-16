@@ -36,6 +36,7 @@ public sealed class Workspace : IDisposable
     private long graphRevision = -1;
     private DateTime graphStartedUtc;
     private int graphStarts;
+    private long snapshotParseStarts;
     private long residencyEvictions;
     private long revision;
     private long indexedRevision = -1;
@@ -182,7 +183,7 @@ public sealed class Workspace : IDisposable
             {
                 revision=Interlocked.Read(ref revision),
                 processes=new {host=ProcessTelemetry.Sample(self),languageServer=worker?.Sample(),semanticWorker=graph?.Sample(),resourceWorker=resources?.Sample()},
-                startup=new {languageServerStarts=starts,semanticWorkerStarts=graphStarts,resourceWorkerStarts=resourceStarts,
+                startup=new {languageServerStarts=starts,semanticWorkerStarts=graphStarts,resourceWorkerStarts=resourceStarts,snapshotParseStarts,
                     lastLanguageServerMs=lastLspInitMs,lastSemanticWorkerMs=lastGraphInitMs,lastResourceWorkerMs=lastResourceInitMs},
                 invalidation=new {watcherEvents=Interlocked.Read(ref watcherEvents),watcherErrors=Interlocked.Read(ref watcherErrors),
                     manualInvalidations=Interlocked.Read(ref manualInvalidations),editSettleMilliseconds=Options.EditSettleMilliseconds,maxIndexAgeSeconds=Options.MaxIndexAgeSeconds},
@@ -204,7 +205,7 @@ public sealed class Workspace : IDisposable
                 semanticRequests = requests, cacheHits, cacheEntries = cache.Count, cacheChars, workerPid = worker?.Pid, dirty = worker is null || !worker.IsAlive || indexedRevision != Interlocked.Read(ref revision) || DateTime.UtcNow - lastStartUtc >= MaxIndexAge,
                 navigationBackend=Options.NavigationBackend, semanticResidency=Options.SemanticResidency, residencyEvictions,
                 graphCacheHits, graphCacheMisses, graphCacheEntries=graphCache.Count, graphCacheChars,
-                graphStarts, graphRevision, graphDirty = graph is null || !graph.IsAlive || graphRevision != Interlocked.Read(ref revision) || DateTime.UtcNow - graphStartedUtc >= MaxIndexAge,
+                graphStarts, snapshotParseStarts, graphRevision, graphDirty = graph is null || !graph.IsAlive || graphRevision != Interlocked.Read(ref revision) || DateTime.UtcNow - graphStartedUtc >= MaxIndexAge,
                 resourceStarts, resourceAlive = resources is not null && resources.IsAlive,
                 mode = "persistent-worker/full-reparse-on-invalidation"
             });
@@ -376,6 +377,7 @@ public sealed class Workspace : IDisposable
             if(Options.SemanticResidency=="single"&&worker is not null){DropWorker();residencyEvictions++;}
             var started=Stopwatch.GetTimestamp();
             fresh=new GraphSession(StartInfo(executable,[Dme()]));
+            snapshotParseStarts++;
             await fresh.Initialize(timeout.Token);
             var initMs=Stopwatch.GetElapsedTime(started).TotalMilliseconds;
             var parsedUtc=DateTime.UtcNow;
