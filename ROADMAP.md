@@ -22,3 +22,11 @@ The host runs on .NET 10. The primary semantic backend embeds pinned SpacemanDMM
 ## Pre-1.0 compatibility policy
 
 No backward compatibility for development MCP contracts, native worker protocols, snapshots, cache bundles or recovery journal schemas. Use current host and worker together; reject obsolete formats rather than maintaining migrations. Coverage-limited analysis and conservative recovery checks remain mandatory. Stabilize public contracts for 1.0.0.
+
+## Current delivery checkpoint (2026-12-16)
+
+Verified code baseline: `72b4e9e` / [v0.1.154](https://github.com/Dominig12/DM-MCP/releases/tag/v0.1.154). Both [core CI #154](https://github.com/Dominig12/DM-MCP/actions/runs/49809081831) and [BlueMoon #148](https://github.com/Dominig12/DM-MCP/actions/runs/49809081602) passed. 118 tools, eight groups, six MCP integration suites plus native IPC regression.
+
+Baseline is verified; dependency evidence, fingerprints, persistent restoration, semantic navigation, restricted reviewed refactoring, build/test and runtime tooling have working implementations but their broader acceptance criteria remain partially open. Static analysis now covers structured loops, DM switch, recursion and explicit local exceptions; it does not yet model labeled/unstructured jumps, spawn, cross-procedure exceptions or general side effects. Persistent reference reuse and retained-worker observation are not incremental Object Tree parsing. No 1.0 release readiness is asserted.
+
+The ordered actionable backlog and local validation commands are in [NEXT_STEPS.md](NEXT_STEPS.md). The immediate implementation batch is labeled control-flow investigation/CFG support with regression coverage; P0 identity, performance, refactoring and reliability work remain release gates. [AGENTS.md](AGENTS.md) defines repository-wide development rules.

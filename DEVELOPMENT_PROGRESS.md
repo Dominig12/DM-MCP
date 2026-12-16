@@ -1,5 +1,11 @@
 # Development progress
 
+## Current verified checkpoint — 2026-12-16
+
+Code baseline `72b4e9e2a544577599a8f0beaaa98c18f09d2b48`, release [v0.1.154](https://github.com/Dominig12/DM-MCP/releases/tag/v0.1.154). [Core CI #154](https://github.com/Dominig12/DM-MCP/actions/runs/49809081831) and [BlueMoon #148](https://github.com/Dominig12/DM-MCP/actions/runs/49809081602) completed successfully; previous #153/#147 also passed. Windows/Linux native IPC, all six MCP suites, observation equivalence, packaging and publishing passed. Pinned BlueMoon semantic checks, compilation (0 errors, 0 warnings) and real DreamDaemon lifecycle passed. Observation benchmark verified three versus one native parse starts on both core platforms and BlueMoon. 118 tools in eight groups.
+
+This checkpoint supersedes historical "pending CI" labels for functionality included and exercised by these workflows (including switch, for, try/catch, reference cache v4 and restricted refactoring transactions). Historical entries below retain their original observation-time statuses; passing CI is not evidence that every described edge case or unmodeled behavior was exercised. Real DAP initialization is tested; simulated-hook results are not a live game debugger proof. No new local execution performed for this documentation checkpoint. Full incremental parsing, expanded semantic identities, side effects, interprocedural exception handling, comprehensive refactoring/resource/runtime coverage and release stabilization remain open. See [NEXT_STEPS.md](NEXT_STEPS.md) for the active queue and [AGENTS.md](AGENTS.md) for development rules.
+
 ## Baseline audit
 
 Work started from clean `main` at `f3c6c21be388654ea255d9c6ab924ab8cc80e8b9`. The two workflows for that revision completed successfully. [Windows/Linux build, integration tests and release](https://github.com/Dominig12/DM-MCP/actions/runs/49644969220) · [BlueMoon compatibility](https://github.com/Dominig12/DM-MCP/actions/runs/49644969364)

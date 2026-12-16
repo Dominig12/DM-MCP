@@ -2,7 +2,7 @@
 
 Local developer toolkit for BYOND Dream Maker. The .NET 10 MCP host uses a native SpacemanDMM worker for semantic analysis. LSP is an optional navigation backend. The MCP client starts the executable locally. SS13 and BlueMoon Station serve as compatibility fixtures.
 
-[Roadmap](ROADMAP.md) · [Development progress](DEVELOPMENT_PROGRESS.md) · [Benchmarks](BENCHMARKS.md)
+[Roadmap](ROADMAP.md) · [Development progress](DEVELOPMENT_PROGRESS.md) · [Benchmarks](BENCHMARKS.md) · [Agent instructions](AGENTS.md) · [Active development backlog](NEXT_STEPS.md)
 
 ## Install / update
 
