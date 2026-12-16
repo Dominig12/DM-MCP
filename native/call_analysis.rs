@@ -245,6 +245,15 @@ fn direct_return_inputs(e:&Expression,names:&[String],inputs:&mut BTreeSet<usize
         _=>false,
     }
 }
+// DM named arguments share assignment AST syntax. Report only a bare
+// identifier on the left of a direct argument assignment; not a text edit.
+fn named_argument_label(e:&Expression)->Option<(&str,dm::Location)>{
+    let Expression::AssignOp{op:AssignOp::Assign,lhs,..}=e else{return None;};
+    let Expression::Base{term,follow}=lhs.as_ref() else{return None;};
+    if !follow.is_empty(){return None;}
+    let Term::Ident(name)=&term.elem else{return None;};
+    Some((name.as_str(),term.location))
+}
 fn boundary_details(target:Option<ProcRef<'_>>,args:Option<&[Expression]>,kind:&str,location:dm::Location)->Value{
     let params:Vec<String>=target.map(|p|p.get().parameters.iter().take(MAX_BOUNDARY_ARGS).map(|v|v.name.to_string()).collect()).unwrap_or_default();
     let parameter_count=target.map(|p|p.get().parameters.len());
@@ -257,7 +266,11 @@ fn boundary_details(target:Option<ProcRef<'_>>,args:Option<&[Expression]>,kind:&
             // Conservatively exclude named assignments, nested calls
             // (including arglist expansion) and other opaque syntax.
             simple&=!opaque&&!truncated&&!matches!(e,Expression::AssignOp{..});
-            summaries.push(json!({"index":i,"inputs":inputs,"opaque":opaque,"inputsTruncated":truncated}));
+            let label=named_argument_label(e).map(|(name,l)|json!({"name":name,"line":l.line,"column":l.column,
+                "sameFileAsCall":l.file==location.file,
+                "parameterIndices":params.iter().enumerate().filter_map(|(i,p)|(p==name).then_some(i)).collect::<Vec<_>>(),
+                "resolution":"syntactic_candidate"}));
+            summaries.push(json!({"index":i,"inputs":inputs,"opaque":opaque,"inputsTruncated":truncated,"namedLabel":label}));
         }
     }
     let status=if target.is_none(){"unresolved_target"}
@@ -823,6 +836,61 @@ impl ReverseIndex {
     fn incoming_value(&self,ctx:&dm::Context,site:&Incoming,name:&str,target:Option<&Key>)->Value {
         json!({"source":self.sources[site.source].value(),"location":loc(ctx,site.location),"name":name,
             "kind":site.kind,"resolution":site.resolution,"target":target.map(Key::value),"receiverType":site.receiver.map(|i|&self.receiver_types[i])})
+    }
+    // Revisit only a bounded set of callers of the verified declaration.
+    // The reverse index holds call identities, not argument ASTs.
+    pub(super) fn parameter_rename_calls(&mut self,ctx:&dm::Context,tree:&ObjectTree,scope:&Value)->Value{
+        const MAX_CALLERS:usize=64;
+        let unavailable=|reason:&str|json!({"status":"unsupported","reason":reason,"complete":false,"items":[]});
+        let (Some(owner),Some(proc_name),Some(index),Some(old),Some(new))=(scope["owner"].as_str(),scope["procedure"].as_str(),
+            scope["definitionIndex"].as_u64(),scope["oldName"].as_str(),scope["newName"].as_str())else{
+            return unavailable("No verified parameter declaration.");
+        };
+        let key=Key{owner:if owner=="/"{String::new()}else{owner.to_owned()},name:proc_name.to_owned(),index:index as usize};
+        if let Err(e)=self.ensure(tree){return unavailable(&e);}
+        let incoming=self.resolved(&key);
+        let mut caller_ids=BTreeSet::new();
+        let mut limited=false;
+        for site in incoming.iter().take(100_000){
+            if !caller_ids.contains(&site.source)&&caller_ids.len()>=MAX_CALLERS{limited=true;break;}
+            caller_ids.insert(site.source);
+        }
+        limited|=incoming.len()>100_000;
+        let mut rows=Vec::new();let mut total=0usize;let mut scanned=0usize;let mut opaque=0usize;let mut bytes=0usize;
+        for id in caller_ids{
+            let source=&self.sources[id];
+            let Some(p)=find(tree,source)else{limited=true;continue;};
+            let mut v=Visitor{tree,proc:p,sites:Vec::new(),resource_literals:None,accesses:None,flow:None,
+                boundaries:Some(BoundaryCollector::default()),scopes:vec![BTreeMap::new()]};
+            for param in p.get().parameters.iter(){
+                v.opt(param.default.as_ref());v.opt(param.in_list.as_ref());v.bind(&param.name,Some(&param.var_type));
+            }
+            if let Some(code)=&p.get().code{v.block(code);}
+            let b=v.boundaries.take().expect("boundary collector");
+            limited|=b.truncated;
+            for (site,details) in b.rows{
+                if site.target.as_ref()!=Some(&key){continue;}
+                scanned+=1;
+                if details["mappingStatus"]!="positional_candidate"{opaque+=1;}
+                limited|=details["argumentsTruncated"].as_bool().unwrap_or(false);
+                let Some(args)=details["arguments"].as_array()else{continue;};
+                for arg in args{
+                    let label=&arg["namedLabel"];
+                    let Some(name)=label["name"].as_str()else{continue;};
+                    if name!=old&&name!=new{continue;}
+                    total+=1;
+                    let row=json!({"call":site.value(ctx,source),"argumentIndex":arg["index"],"label":label,
+                        "reason":if name==old{"old_parameter_label"}else{"proposed_parameter_label"},"blocking":false});
+                    let size=row.to_string().len();
+                    if rows.len()<100&&bytes+size<=40_000{bytes+=size;rows.push(row);}
+                }
+            }
+        }
+        json!({"status":if total>0{"review_required"}else if limited{"incomplete"}else{"no_named_labels_observed"},
+            "complete":false,"total":total,"omitted":total-rows.len(),"items":rows,"scanLimited":limited,
+            "indexedIncomingSites":incoming.len(),"scannedCallSites":scanned,"nonPositionalSites":opaque,
+            "unresolvedSameNameSites":self.unresolved(proc_name).len(),
+            "coverage":"Bounded reinspection of indexed callers with this static target. Bare identifier assignment labels are syntactic candidates, never edits. Virtual dispatch alternatives, dynamic calls, expanded arguments, macro locations and complete binding changes are not proven."})
     }
     fn callers(&self,ctx:&dm::Context,key:&Key,include_unresolved:bool,offset:usize,limit:usize)->Value {
         let resolved=self.resolved(key);

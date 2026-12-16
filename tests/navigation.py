@@ -387,6 +387,11 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert bpage["calls"]["items"]==[second],bpage
         named=call("dm_get_interprocedural_flow",path="/",name="boundary_named")
         assert named["calls"]["items"][0]["boundary"]["mappingStatus"]=="opaque_arguments",named
+        named_labels=[arg["namedLabel"] for arg in named["calls"]["items"][0]["boundary"]["arguments"]]
+        assert [v["name"] for v in named_labels]==["a","b"],named_labels
+        assert [v["parameterIndices"] for v in named_labels]==[[0],[1]],named_labels
+        assert all(v["resolution"]=="syntactic_candidate" for v in named_labels),named_labels
+        assert all(arg["namedLabel"] is None for arg in b1["arguments"]),b1
         nested=call("dm_get_interprocedural_flow",path="/",name="boundary_nested")
         assert nested["calls"]["total"]==2 and nested["calls"]["items"][0]["boundary"]["mappingStatus"]=="opaque_arguments",nested
         forwarded=call("dm_get_interprocedural_flow",path="/datum/probe/child_a",name="probe_run")
@@ -443,6 +448,10 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert scope["status"]=="blocking_conflict" and scope["kind"]=="parameter" and scope["blockingConflicts"]==1,scope
         assert scope["parameterListChecked"] and not scope["lexicalScopesChecked"] and not scope["complete"],scope
         assert scope["items"][0]["procedure"]=="boundary_add" and scope["items"][0]["name"]=="b",scope
+        labels=scope["namedArgumentEvidence"]
+        assert labels["status"]=="review_required" and not labels["complete"],labels
+        assert any(row["label"]["name"]=="a" and row["reason"]=="old_parameter_label" and row["call"]["source"]["name"]=="boundary_named" for row in labels["items"]),labels
+        assert any(row["label"]["name"]=="b" and row["reason"]=="proposed_parameter_label" for row in labels["items"]),labels
         free=call("dm_prepare_rename",file="other.dm",line=arg_line,column=arg_col,newName="x")
         assert free["scopeConflicts"]["status"]=="no_parameter_conflicts_observed",free
         parameter_plan=call("dm_prepare_rename_patch",file="other.dm",line=arg_line,column=arg_col,newName="b")["plan"]

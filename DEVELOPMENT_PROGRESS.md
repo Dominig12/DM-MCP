@@ -83,3 +83,7 @@ IMPLEMENTED (pending CI): fix the parameter-conflict regression fixture to query
 ## Local scope rename review evidence
 
 IMPLEMENTED (pending CI): declaration-anchored local scope ranges, bounded overlap scan, and verified same-procedure parameter shadowing hints. Explicit inferred range ends, scan limits and unsupported states. Local overlap remains review-only; no hard write blocker added for legal shadowing. Fixture covers nested local overlap, same-procedure parameter shadowing and unrelated procedure isolation. Parameter-to-local capture, field capture and post-edit binding equivalence remain open.
+
+## Named argument evidence for parameter refactoring
+
+IMPLEMENTED (pending CI): AST bare-identifier argument labels, candidate parameter indices and bounded reverse-caller reinspection for verified parameter rename targets. Preserve existing opaque argument classification and never generate edits for labels. Tests cover positional versus named calls and original/proposed labels in reverse caller evidence. No complete mapping, virtual dispatch or post-edit binding proof.

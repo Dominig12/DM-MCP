@@ -208,6 +208,10 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse
             }else{
                 rename_member_conflicts(ctx,tree,&target,options["newName"].as_str().ok_or("Missing new name")?)?
             };
+            if evidence["kind"]=="parameter"&&evidence["parameterListChecked"]==true{
+                let calls=reverse.parameter_rename_calls(ctx,tree,&evidence);
+                evidence["namedArgumentEvidence"]=calls;
+            }
             evidence["symbolId"]=target["symbolId"].clone();
             evidence["annotationDiagnostics"]=result["annotationDiagnostics"].clone();
             result=evidence;
