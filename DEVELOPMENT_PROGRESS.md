@@ -2,7 +2,7 @@
 
 ## Review-only goto target inventory — 2026-12-16
 
-IMPLEMENTED (CI pending; local compiler unavailable in this environment): record revision-local lexical block IDs/statement ordinals for label and jump nodes, bounded same-name modeled label candidates (eight per goto), ancestor/descendant/other/same-block relationship, try/catch region-chain equality and same-block direct declaration counts. Opaque spawn bodies are not traversed; flag their presence. No inferred goto edge, no change to reaching definitions/SSA rejection or structured summary behavior. Regression fixtures cover forward/backward, duplicate candidate, declaration crossing, exception regions, descendant/sibling block and opaque spawn. This is diagnostic evidence, not compiler target resolution. No new MCP tools.
+IMPLEMENTED (CI pending; local compiler unavailable in this environment): record revision-local lexical block IDs/statement ordinals for label and jump nodes, bounded same-name modeled label candidates (eight per goto), ancestor/descendant/other/same-block relationship, try/catch region-chain equality and same-block direct declaration counts. Opaque spawn bodies are not traversed; flag their presence. No inferred goto edge, no change to reaching definitions/SSA rejection or structured summary behavior. Regression fixtures cover forward/backward, duplicate candidate, declaration crossing, exception regions, descendant/sibling block, opaque spawn, missing candidate, eight-candidate cap and revision-pinned pagination. This is diagnostic evidence, not compiler target resolution. No new MCP tools.
 
 ## Enclosing labels and repeated iterator exhaustion — 2026-12-16
 
