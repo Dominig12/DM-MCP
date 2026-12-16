@@ -561,7 +561,18 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert len(confirmed)==2 and reopening["additionalActiveHeaders"]==1,reopening
         assert {Path(row["location"]["file"]).name for row in confirmed}=={"probe.dm","other.dm"},reopening
         assert all(row["path"]=="/datum/type_move_reopen_probe" and row["projectedPath"]=="/datum/type_move_reopen_new" for row in confirmed),reopening
-        assert not reopening_plan["allDeclarationReopeningsVerified"] and len(reopening_plan["edits"])==1,reopening_plan
+        assert not reopening_plan["allDeclarationReopeningsVerified"] and reopening_plan["headerCandidates"]==2,reopening_plan
+        assert len(reopening_plan["edits"])==2 and reopening_plan["duplicateObservations"]>=1,reopening_plan
+        for row in confirmed:
+            file=Path(row["location"]["file"]).name
+            assert row["sha256"]==hashlib.sha256((root/file).read_bytes()).hexdigest(),row
+            edit=next(e for e in reopening_plan["edits"] if e["file"]==file and e["line"]==row["location"]["line"])
+            assert edit["expectedText"]==row["path"] and edit["newText"]==row["projectedPath"],edit
+        inactive=next(row for row in reopening["items"] if row["status"]=="review_only")
+        assert not any(e["file"]==Path(inactive["location"]["file"]).name and e["line"]==inactive["location"]["line"] for e in reopening_plan["edits"]),reopening_plan
+        reopened_trial=call("dm_prepare_type_move_text_plan",path="/datum/type_move_reopen_probe",destinationPath="/datum/type_move_reopen_new",expectedRevision=move["revision"],semanticCheck=True)
+        assert reopened_trial["semantic"]["status"]=="observed_type_shape_consistent",reopened_trial
+        assert not reopened_trial["writesPerformed"] and not reopened_trial["semantic"]["workspaceWritesPerformed"],reopened_trial
         isolated_move=call("dm_prepare_type_move_text_plan",path="/datum/type_move_isolated",destinationPath="/datum/type_move_isolated_new",expectedRevision=move["revision"],semanticCheck=True)
         assert isolated_move["status"]=="partial_text_candidates",isolated_move
         isolated_report=isolated_move["semantic"]

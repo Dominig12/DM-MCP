@@ -114,15 +114,53 @@ internal static class TypeMoveTextPlan
                     next is not null&&pages==MaxPagesPerInventory,oversized,omitted));
             }
             if(workspace.CurrentRevision!=revision)return Reject("stale","workspace_revision_changed");
-            if(candidates.Count==0)return Reject("review_only","no_verified_source_candidates");
-            // Keep reopening observations separate from exact staged
-            // edits until the native header role is validated across CI.
+            // Reopening evidence carries the SHA-256 of the bytes used
+            // for the active annotation branch parse. Recheck it before
+            // adding any exact standalone header to the dry run.
             var headerRaw=await workspace.Graph("type_move_headers",path,
                 JsonSerializer.Serialize(new {destination=destinationPath,root=workspace.Root}),false,0,1,ct,expectedRevision:revision);
             using var headerDoc=JsonDocument.Parse(headerRaw);
             var headerEvidence=headerDoc.RootElement.Clone();
             if(workspace.CurrentRevision!=revision||headerEvidence.GetProperty("revision").GetInt64()!=revision)
                 return Reject("stale","header_inventory_changed");
+            int headerCandidates=0;
+            if(!headerEvidence.TryGetProperty("error",out _))
+            {
+                if(headerEvidence.GetProperty("status").GetString()!="bounded_header_evidence")
+                    return Reject("review_only","unexpected_header_inventory");
+                var loader=new RenamePreview(workspace);
+                var rows=headerEvidence.GetProperty("items");
+                if(rows.GetArrayLength()>128||rows.GetArrayLength()!=headerEvidence.GetProperty("retained").GetInt32())
+                    return Reject("review_only","invalid_header_inventory_count");
+                foreach(var row in rows.EnumerateArray())
+                {
+                    if(row.GetProperty("status").GetString()!="active_absolute_header")continue;
+                    var oldPath=row.GetProperty("path").GetString()!;
+                    var target=row.GetProperty("projectedPath").GetString()!;
+                    var identity=row.GetProperty("symbolId").GetString()!;
+                    if((oldPath!=path&&!oldPath.StartsWith(path+"/",StringComparison.Ordinal))||
+                        target!=destinationPath+oldPath[path.Length..]||
+                        identity!=JsonSerializer.Serialize(new object[]{1,"type",oldPath}))
+                        return Reject("review_only","invalid_header_projection");
+                    var point=row.GetProperty("location");
+                    var source=loader.Load(workspace.FileInRoot(point.GetProperty("file").GetString()!,".dm"));
+                    if(source.sha256!=row.GetProperty("sha256").GetString())
+                        return Reject("stale","header_source_hash_changed");
+                    int line=point.GetProperty("line").GetInt32(),column=point.GetProperty("column").GetInt32();
+                    if(line<1||line>source.lines.Length)
+                        return Reject("review_only","invalid_header_line");
+                    var text=source.lines[line-1];
+                    if(!text.All(char.IsAscii)||text.Trim()!=oldPath||
+                        column!=text.IndexOf(oldPath,StringComparison.Ordinal)+1)
+                        return Reject("review_only","header_text_mismatch");
+                    candidates.Add(new(source.file,source.sha256,line,column,column+oldPath.Length,oldPath,target,identity));
+                    headerCandidates++;
+                }
+            }
+            else review.Add(new {inventory="type_move_headers",reason="header_inventory_unavailable"});
+            if(candidates.Count==0)return Reject("review_only","no_verified_source_candidates");
+            if(candidates.Count>RefactoringText.MaxEdits*2)
+                return Reject("review_only","candidate_capacity_exceeded");
             // Refuse the edit set before staging any bytes. The cap applies
             // to unique edits rather than repeated observations.
             if(candidates.Distinct().Count()>RefactoringText.MaxEdits)
@@ -150,12 +188,12 @@ internal static class TypeMoveTextPlan
             if(workspace.CurrentRevision!=revision)return Reject("stale","workspace_revision_changed");
             return JsonSerializer.Serialize(new {status="partial_text_candidates",revision,sourcePath=path,destinationPath,
                 edits=edits.Select((e,i)=>new {id=i+1,e.file,e.sha256,e.line,e.startColumn,e.endColumnExclusive,e.expectedText,e.newText,e.symbolId}),
-                files,inventories,headerEvidence,reviewSites=review,duplicateObservations=candidates.Count-edits.Count,
+                files,inventories,headerEvidence,headerCandidates,reviewSites=review,duplicateObservations=candidates.Count-edits.Count,
                 allObservedRowsInspected=inventories.All(i=>i.allObservedRowsInspected),
                 allObservedRowsVerified=inventories.All(i=>i.allObservedRowsVerified),
                 mapsInspected=false,preprocessorOriginsVerified=false,allDeclarationReopeningsVerified=false,
                 complete=false,writesPerformed=false,safeToApply=false,
-                coverage="Up to four pages of sixteen rows per declaration, procedure expression, typed declaration and folded initializer inventory. Stages verified physical DM ranges, including simple typed fields, bare parameters, standalone typed locals, explicit return type suffixes and literal parent_type references. Reports unvisited pages and oversized or omitted evidence. No implicit parent-preserving insertion, map edits, macro origin proof, complete declaration coverage or semantic validation. No plan ID or apply endpoint."});
+                coverage="Up to four pages of sixteen rows per declaration, procedure expression, typed declaration and folded initializer inventory. Stages verified physical DM ranges, including simple typed fields, bare parameters, standalone typed locals, explicit return type suffixes and literal parent_type references. Reports unvisited pages and oversized or omitted evidence. Adds exact standalone active absolute headers, including observed reopenings, after SHA-256 and projection checks. No implicit parent-preserving insertion, map edits, macro origin proof, complete declaration coverage or semantic validation. No plan ID or apply endpoint."});
         }
         catch(OperationCanceledException) when(token.IsCancellationRequested){throw;}
         catch(OperationCanceledException){return Reject("review_only","text_plan_timeout");}

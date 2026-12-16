@@ -247,3 +247,7 @@ IMPLEMENTED (pending CI): the simple bare-parameter range grammar accepts an ind
 ## Type Move: bounded physical header reopening inventory
 
 IMPLEMENTED (pending CI): separate native header evidence scan across observed workspace DM files, exact standalone absolute paths, active same-line annotation and global ObjectTree identity, original vs additional declaration distinction, review-only unconfirmed hits, explicit file/byte/row limits. Host exposes the evidence on existing text plans without staging additional headers until verified on CI. Regression covers two active headers across files and an inactive duplicate. Linux 3ed5cc2 integration passed at observation; Windows and BlueMoon still running. No write permission or complete reopening guarantee.
+
+## Type Move: exact reopening staging
+
+IMPLEMENTED (pending CI): native header evidence includes the SHA-256 of its branch source bytes. The host checks revision, projected identity, complete source spelling, source hash, range bounds and edit capacity before staging active standalone headers; duplicate primary evidence coalesces. Added a positive two-file isolated shape trial and checks that inactive duplicates are not edited. No automatic application or exhaustive reopening coverage. Previous batch CI was still running at observation.

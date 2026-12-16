@@ -8,6 +8,7 @@ use dm::ast::{Ident,PathOp};
 use serde_json::{Value,json};
 use std::path::{Path,PathBuf};
 use std::io::Read;
+use sha2::{Digest,Sha256};
 use std::collections::{BTreeMap,VecDeque};
 
 struct FileAnnotations {
@@ -1141,6 +1142,7 @@ impl PositionIndex{
             let f=match self.load(ctx,history,&path.to_string_lossy()){Ok(f)=>f,Err(_)=>{failed+=1;continue;}};
             if f.source!=data{failed+=1;continue;}
             diagnostics=diagnostics.saturating_add(f.errors);
+            let source_hash=format!("{:x}",Sha256::digest(&data));
             for (line,column,start,header) in candidates{
                 let location=dm::Location{file:f.file,line,column};
                 let mut tree_path=false;let mut type_path=false;let mut excluded_context=false;
@@ -1161,7 +1163,7 @@ impl PositionIndex{
                 if confirmed{verified+=1;if !primary{reopened+=1;}}
                 let row=json!({"path":header,"projectedPath":format!("{}{}",destination,&header[source.len()..]),
                     "symbolId":type_id(&header),"location":loc(&f.context,dm::Location{column:start as u16,..location}),
-                    "primaryDeclaration":primary,"status":if confirmed{"active_absolute_header"}else{"review_only"},
+                    "sha256":source_hash,"primaryDeclaration":primary,"status":if confirmed{"active_absolute_header"}else{"review_only"},
                     "treePathAnnotation":tree_path,"typePathAnnotation":type_path,"requiresReview":true});
                 let size=row.to_string().len();
                 if rows.len()<MAX_ROWS&&size<=MAX_ROW_BYTES.saturating_sub(row_bytes){rows.push(row);row_bytes+=size;}
