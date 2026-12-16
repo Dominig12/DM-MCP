@@ -389,3 +389,7 @@ IMPLEMENTED (pending CI): regression verifies cross-parent relative-root refusal
 ## Preprocessor: bounded source-range origin evidence
 
 IMPLEMENTED (pending CI): added dm_get_source_origin with physical same-line ASCII range, source SHA-256, active macro use and definition overlaps, historical definition locations, diagnostic/coverage flags and bounded scanning. Tests distinguish two historical definitions of the same macro and a no-overlap source range. No claim of complete token provenance or automatic macro rewriting; tool count 116. Prior Build #130 Linux passed; Windows and BlueMoon were not yet complete when this work started.
+
+## Type Move: transaction source-origin evidence
+
+IMPLEMENTED (pending CI): before retaining a write-capable type-move receipt, query native source-origin evidence for every physical DM edit at the reviewed revision; match SHA-256 and exact source text. Observed macro overlaps block preparation. Unavailable or changed ranges block preparation; incomplete annotation scans with no reported overlaps remain explicitly counted and do not establish complete provenance. Regression assertions cover typed, mixed DM/DMM, parent-preserved and relative-root transaction fixtures. No expansion trace or new write authorization. Previous main c133771 Build #130 and BlueMoon compatibility both completed successfully.
