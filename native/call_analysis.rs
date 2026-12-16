@@ -892,6 +892,102 @@ impl ReverseIndex {
             "unresolvedSameNameSites":self.unresolved(proc_name).len(),
             "coverage":"Bounded reinspection of indexed callers with this static target. Bare identifier assignment labels are syntactic candidates, never edits. Virtual dispatch alternatives, dynamic calls, expanded arguments, macro locations and complete binding changes are not proven."})
     }
+    // Read-only permutation impact: never reorder expressions automatically.
+    // Evaluation order, defaults, implicit forwarding and dispatch require
+    // separate semantic proof before an editable plan can be produced.
+    fn signature_change(&mut self,ctx:&dm::Context,tree:&ObjectTree,p:ProcRef<'_>,q:&Value,offset:usize,limit:usize)->Result<Value,String>{
+        const MAX_CALLERS:usize=64;
+        let key=Key::of(p);
+        let params=&p.get().parameters;
+        if params.len()>MAX_BOUNDARY_ARGS{return Err("Signature parameter capacity exceeded".into());}
+        let input:Value=serde_json::from_str(q["code"].as_str().ok_or("Missing parameter permutation")?).map_err(|_|"Invalid parameter permutation")?;
+        let order:Vec<usize>=input.as_array().ok_or("Expected parameter index array")?.iter()
+            .map(|v|v.as_u64().and_then(|i|usize::try_from(i).ok()).ok_or("Invalid parameter index"))
+            .collect::<Result<_,_>>()?;
+        if order.len()!=params.len()||order.iter().copied().collect::<BTreeSet<_>>()!=(0..params.len()).collect(){
+            return Err("Supply every original parameter index exactly once".into());
+        }
+        let mut new_index=vec![0;params.len()];
+        for (i,&old) in order.iter().enumerate(){new_index[old]=i;}
+        let changed=order.iter().enumerate().any(|(i,&old)|i!=old);
+        let signature:Vec<_>=params.iter().enumerate().map(|(i,v)|json!({
+            "oldIndex":i,"newIndex":new_index[i],"name":v.name,"location":loc(ctx,v.location),
+            "typePath":v.var_type.type_path.iter().map(|s|s.to_string()).collect::<Vec<_>>(),
+            "hasDefault":v.default.is_some(),"hasInputConstraint":v.in_list.is_some()
+        })).collect();
+        let unique_names=params.iter().map(|v|v.name.as_str()).collect::<BTreeSet<_>>().len()==params.len();
+        self.ensure(tree)?;
+        let incoming=self.resolved(&key);
+        let mut caller_ids=BTreeSet::new();
+        let mut limited=incoming.len()>100_000;
+        for site in incoming.iter().take(100_000){
+            if !caller_ids.contains(&site.source)&&caller_ids.len()>=MAX_CALLERS{limited=true;break;}
+            caller_ids.insert(site.source);
+        }
+        let mut rows=Vec::new();let mut total=0usize;let mut bytes=0usize;let mut output_limited=false;
+        let mut status_counts=BTreeMap::<&str,usize>::new();
+        for id in caller_ids{
+            let source=&self.sources[id];
+            let Some(caller)=find(tree,source)else{limited=true;continue;};
+            let mut v=Visitor{tree,proc:caller,sites:Vec::new(),resource_literals:None,accesses:None,flow:None,
+                boundaries:Some(BoundaryCollector::default()),scopes:vec![BTreeMap::new()]};
+            for param in caller.get().parameters.iter(){
+                v.opt(param.default.as_ref());v.opt(param.in_list.as_ref());v.bind(&param.name,Some(&param.var_type));
+            }
+            if let Some(code)=&caller.get().code{v.block(code);}
+            let b=v.boundaries.take().expect("boundary collector");
+            limited|=b.truncated;
+            for (site,details) in b.rows{
+                if site.target.as_ref()!=Some(&key){continue;}
+                let args=details["arguments"].as_array().expect("boundary arguments");
+                let truncated=details["argumentsTruncated"]==true;
+                let mapping=details["mappingStatus"].as_str().unwrap_or("");
+                let mut named_indices=BTreeSet::new();
+                let all_named=!args.is_empty()&&args.iter().all(|arg|{
+                    let Some(indices)=arg["namedLabel"]["parameterIndices"].as_array()else{return false;};
+                    indices.len()==1&&indices[0].as_u64().is_some_and(|i|named_indices.insert(i))
+                });
+                let mut projected=Vec::new();
+                let mut holes=false;
+                let mut moved=false;
+                let status=if !changed{"unchanged_signature"}
+                    else if p.is_varargs()||!unique_names||truncated||matches!(mapping,"capacity"|"unmodeled_arguments"|"implicit_arguments"|"extra_arguments"){"unsupported_arguments"}
+                    else if all_named&&site.resolution=="exact"{"named_labels_unchanged_review"}
+                    else if mapping=="positional_candidate"{
+                        projected=args.iter().enumerate().map(|(i,_)|(new_index[i],i)).collect::<Vec<_>>();
+                        projected.sort_unstable();
+                        holes=projected.iter().enumerate().any(|(i,(slot,_))|i!=*slot);
+                        moved=projected.iter().enumerate().any(|(i,(_,old))|i!=*old);
+                        if holes{"omitted_argument_gap_review"}
+                        else if moved{"argument_order_review"}
+                        else{"positional_slots_unchanged_review"}
+                    }else{"opaque_or_mixed_arguments"};
+                *status_counts.entry(status).or_default()+=1;
+                let at=total;total+=1;
+                if at<offset||rows.len()>=limit||output_limited{continue;}
+                let row=json!({"call":site.value(ctx,source),"status":status,"boundary":details,
+                    "positionalProjection":if mapping=="positional_candidate"&&changed{Some(projected.iter().map(|(slot,old)|json!({"newSlot":slot,"oldArgumentIndex":old})).collect::<Vec<_>>())}else{None},
+                    "argumentOrderChanges":moved,"omittedSlotGap":holes,"requiresDispatchReview":site.resolution!="exact",
+                    "automaticEdit":false});
+                let size=row.to_string().len();
+                if bytes+size>80_000{output_limited=true;continue;}
+                bytes+=size;rows.push(row);
+            }
+        }
+        let virtual_calls=self.virtual_callers(ctx,tree,&key,0,1);
+        let start=offset.min(total);let end=start+rows.len();
+        Ok(json!({"status":"review_required","procedure":key.value(),"parameters":signature,
+            "newOrder":order,"orderChanged":changed,"varargs":p.is_varargs(),
+            "hasDefaultsOrConstraints":params.iter().any(|v|v.default.is_some()||v.in_list.is_some()),
+            "uniqueParameterNames":unique_names,"indexedIncomingSites":incoming.len(),
+            "unresolvedSameNameSites":self.unresolved(&key.name).len(),
+            "virtualCandidateSites":virtual_calls["total"],"virtualScanTruncated":virtual_calls["scanTruncated"],
+            "scanLimited":limited,"statusCounts":status_counts,
+            "calls":{"total":total,"offset":start,"nextOffset":if end<total&&end>start{Some(end)}else{None},
+                "oversizedItem":end==start&&start<total,"items":rows},
+            "complete":false,"writesPerformed":false,"safeToApply":false,
+            "coverage":"Bounded static incoming call inventory and candidate positional permutation. Named labels are syntactic evidence only. Default evaluation, argument side effects, overrides, virtual alternatives, args/arglist and dynamic calls require review. No source ranges or automatic edits."}))
+    }
     fn callers(&self,ctx:&dm::Context,key:&Key,include_unresolved:bool,offset:usize,limit:usize)->Value {
         let resolved=self.resolved(key);
         let unresolved=if include_unresolved{self.unresolved(&key.name)}else{&[]};
@@ -1063,6 +1159,7 @@ pub(super) fn query(ctx:&dm::Context,tree:&ObjectTree,q:&Value,offset:usize,limi
         "data_flow"=>data_flow(ctx,tree,proc,offset,limit),
         "interprocedural_flow"=>interprocedural(ctx,tree,proc,offset,limit),
         "procedure_summary"=>procedure_summary(ctx,tree,proc,offset,limit)?,
+        "signature_change"=>reverse.signature_change(ctx,tree,proc,q,offset,limit)?,
         "callees"=>json!({"procedure":key.value(),"coverage":coverage,"calls":page(sites(tree,proc).iter().map(|s|s.value(ctx,&key)).collect(),offset,limit)}),
         "callers"=>{
             reverse.ensure(tree)?;

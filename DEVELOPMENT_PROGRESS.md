@@ -107,3 +107,7 @@ IMPLEMENTED (pending CI): session-local semantic validation receipt bound to pla
 ## Pre-1.0 API policy
 
 Backward compatibility is not a requirement before 1.0.0. Prefer a single coherent contract over legacy compatibility paths. Rename application now always requires a current consistent semantic validation receipt; semantic checking is the default, with text-only inspection still available but unable to authorize writes. Positive one-file and multi-file fixtures exercise the required path, invalid and superseded receipt rejection, and persistent recovery. CI pending.
+
+## Change Signature: parameter permutation impact
+
+IMPLEMENTED (pending CI): revision-checked read-only parameter permutation preview, original and proposed indices, default/constraint presence, bounded reverse caller AST analysis, positional slot projections and named/opaque/omission evidence. Virtual and unresolved counts are explicit; no automatic edits or full safety claim. Regression covers permutation, default gap, positional reorder, named and opaque calls, invalid indices and pagination. Future work: signature family/default dependency analysis and safe source edit planning.

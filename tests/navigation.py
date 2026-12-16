@@ -390,6 +390,22 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert b2["returnDependency"]["omittedParameterIndices"]==[1],b2
         bpage=call("dm_get_interprocedural_flow",path="/",name="boundary_caller",offset=1,limit=1,expectedRevision=boundaries["revision"])
         assert bpage["calls"]["items"]==[second],bpage
+        signature=call("dm_prepare_signature_change",path="/",name="boundary_add",newOrder=[1,0],limit=100)
+        assert not signature["complete"] and not signature["safeToApply"] and not signature["writesPerformed"],signature
+        assert signature["orderChanged"] and signature["newOrder"]==[1,0],signature
+        assert [p["newIndex"] for p in signature["parameters"]]==[1,0],signature
+        assert signature["parameters"][1]["hasDefault"],signature
+        assert signature["statusCounts"]["argument_order_review"]>=1,signature
+        assert signature["statusCounts"]["omitted_argument_gap_review"]>=1,signature
+        assert signature["statusCounts"]["named_labels_unchanged_review"]>=1,signature
+        assert signature["statusCounts"]["opaque_or_mixed_arguments"]>=1,signature
+        assert all(not row["automaticEdit"] for row in signature["calls"]["items"]),signature
+        projection=next(row for row in signature["calls"]["items"] if row["status"]=="argument_order_review")
+        assert projection["positionalProjection"]==[{"newSlot":0,"oldArgumentIndex":1},{"newSlot":1,"oldArgumentIndex":0}],projection
+        signature_page=call("dm_prepare_signature_change",path="/",name="boundary_add",newOrder=[1,0],offset=1,limit=1,expectedRevision=signature["revision"])
+        assert signature_page["calls"]["items"]==signature["calls"]["items"][1:2],signature_page
+        invalid_signature=call("dm_prepare_signature_change",path="/",name="boundary_add",newOrder=[0,0])
+        assert "error" in invalid_signature,invalid_signature
         named=call("dm_get_interprocedural_flow",path="/",name="boundary_named")
         assert named["calls"]["items"][0]["boundary"]["mappingStatus"]=="opaque_arguments",named
         named_labels=[arg["namedLabel"] for arg in named["calls"]["items"][0]["boundary"]["arguments"]]
