@@ -144,6 +144,8 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         doc=call("dm_document_symbols",file="probe.dm",limit=100)
         assert doc["backend"]=="native" and any(v["name"]=="probe_run" for v in doc["items"]),doc
         assert any(v["name"]=="probe_value" for v in doc["items"]),doc
+        assert doc["lastAnnotationLoad"]["cacheHit"] is False and doc["lastAnnotationLoad"]["totalLoads"]==1,doc
+        assert doc["lastAnnotationLoad"]["branchMs"]>=0,doc
         doc_page=call("dm_document_symbols",file="probe.dm",limit=1)
         assert doc_page["revision"]==doc["revision"] and doc_page["nextOffset"]==1,doc_page
         doc_second=call("dm_document_symbols",file="probe.dm",limit=1,offset=doc_page["nextOffset"],expectedRevision=doc_page["revision"])
@@ -156,6 +158,8 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         definition=call("dm_get_definition",file="probe.dm",line=5,column=17)
         assert definition["items"][0]["name"]=="probe_value",definition
         assert definition["items"][0]["location"]["line"]==3,definition
+        assert definition["lastAnnotationLoad"]["cacheHit"] is True and definition["lastAnnotationLoad"]["branchMs"]==0,definition
+        assert definition["lastAnnotationLoad"]["totalLoads"]==1,definition
         macro=call("dm_get_definition",file="probe.dm",line=3,column=24)
         assert macro["items"][0]["kind"]=="macro" and macro["items"][0]["location"]["line"]==1,macro
         native_status=call("dm_index_status")
@@ -372,7 +376,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert batch_origin["returned"]==4 and not batch_origin["complete"] and batch_origin["revision"]==origin["revision"],batch_origin
         assert batch_origin["sha256"]==origin["sha256"],batch_origin
         for row,single in zip(batch_origin["items"],[origin,direct_origin,second_origin,origin]):
-            assert row=={k:v for k,v in single.items() if k not in ("file","revision","backend","locationFormat","parseErrors","partial")},(row,single)
+            assert row=={k:v for k,v in single.items() if k not in ("file","revision","backend","locationFormat","parseErrors","partial","lastAnnotationLoad")},(row,single)
         invalid_origin=call("dm_get_source_origins",file="probe.dm",ranges=[[3,24,25],[999999,1,2]],expectedRevision=origin["revision"])
         assert "error" in invalid_origin and "items" not in invalid_origin,invalid_origin
         stale_origin=call("dm_get_source_origins",file="probe.dm",ranges=[[3,24,25]],expectedRevision=origin["revision"]+1)

@@ -578,6 +578,7 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse
         result["locationFormat"]=json!("dm-one-based-point");
         result["parseErrors"]=json!(errors);
         result["partial"]=json!(errors>0||result["annotationDiagnostics"].as_u64().unwrap_or(0)>0);
+        result["lastAnnotationLoad"]=positions.last_load_metrics();
         return Ok(result);
     }
     if matches!(method,"native_document"|"native_definition"|"native_hover"|"native_implementations"|"native_references"|"native_rename_conflicts"|"native_source_origin"){
@@ -667,6 +668,7 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse
         result["locationFormat"]=json!("dm-one-based-point");
         result["parseErrors"]=json!(errors);
         result["partial"]=json!(errors>0||result["annotationDiagnostics"].as_u64().unwrap_or(0)>0);
+        result["lastAnnotationLoad"]=positions.last_load_metrics();
         return Ok(result);
     }
     if matches!(method,"native_symbols"|"native_type"){

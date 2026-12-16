@@ -56,6 +56,8 @@ pub(super) struct PositionIndex {
     access_index:super::call_analysis::VariableAccessIndex,
     semantic_references:SemanticReferenceIndex,
     annotation_loads:u64,
+    last_load_ms:f64,
+    last_cache_hit:bool,
 }
 fn source_location(ctx:&dm::Context,l:dm::Location)->Value{
     if l.is_builtins()||l.file==dm::FileId::UNKNOWN{Value::Null}else{loc(ctx,l)}
@@ -1086,6 +1088,9 @@ fn read_position_source(requested: &Path) -> Result<Vec<u8>, String> {
 }
 
 impl PositionIndex{
+    pub(super) fn last_load_metrics(&self)->Value{
+        json!({"cacheHit":self.last_cache_hit,"branchMs":self.last_load_ms,"totalLoads":self.annotation_loads})
+    }
     pub(super) fn restore_shards(&mut self, ctx: &dm::Context, tree: &ObjectTree, q: &Value) -> Result<Value, String> {
         let files = q["files"].as_array().filter(|files| (1..=MAX_SHARD_FILES).contains(&files.len()))
             .ok_or("Invalid restore file count")?;
@@ -1114,7 +1119,11 @@ impl PositionIndex{
 
     fn load<'a>(&'a mut self,ctx:&dm::Context,history:&DefineHistory,path:&str)->Result<&'a FileAnnotations,String>{
         let requested=Path::new(path).canonicalize().map_err(|e|e.to_string())?;
-        if self.cached.as_ref().is_some_and(|c|c.key==requested){return Ok(self.cached.as_ref().unwrap());}
+        if self.cached.as_ref().is_some_and(|c|c.key==requested){
+            self.last_cache_hit=true;
+            self.last_load_ms=0.0;
+            return Ok(self.cached.as_ref().unwrap());
+        }
         let known=observed_file(ctx,&requested)?;
         let file=ctx.files().get_id(&known).ok_or("Unknown source file ID")?;
         let bytes=read_position_source(&requested)?;
@@ -1122,6 +1131,7 @@ impl PositionIndex{
         // shared semantic diagnostics. Existing file IDs remain identical.
         let branch_ctx=ctx.clone();
         let before=branch_ctx.errors().len();
+        let branch_started=std::time::Instant::now();
         let mut pp=history.branch_at_file(file,&branch_ctx);
         let mut line_starts=vec![0];
         line_starts.extend(bytes.iter().enumerate().filter_map(|(i,b)|(*b==b'\n').then_some(i+1)));
@@ -1133,8 +1143,11 @@ impl PositionIndex{
         let branch_includes=preprocessing.iter().any(|(_,annotation)|matches!(annotation,Annotation::Include(_)));
         annotations.merge(preprocessing);
         drop(pp);
+        let branch_ms=branch_started.elapsed().as_secs_f64()*1000.0;
         let errors=branch_ctx.errors().len().saturating_sub(before);
         self.annotation_loads+=1;
+        self.last_cache_hit=false;
+        self.last_load_ms=branch_ms;
         self.cached=Some(FileAnnotations{file:id,context:branch_ctx,annotations,key:requested,errors,branch_includes,source:bytes,line_starts});
         Ok(self.cached.as_ref().unwrap())
     }

@@ -33,9 +33,12 @@ Existing commands:
 ```powershell
 python tests/benchmark_observations.py dist/app/dm-mcp.exe --runs 3 --output dist/observation-benchmark.json
 python tests/benchmark_incremental.py dist/app/dm-mcp.exe --runs 3 --output dist/benchmark-incremental.json
+python tests/benchmark_annotation_branch.py dist/app/dm-mcp.exe --runs 3 --output dist/annotation-branch-fixture.json
 ```
 
-BlueMoon uses `tests/bluemoon.py` plus `benchmark_incremental.py --root <clean-checkout> --dme tgstation.dme` after the CI pin is readable; keep fixture and pinned-project measurements separate.
+The annotation benchmark also accepts `--root`, `--dme`, `--type-path` and `--file` for a read-only project checkout. Native position responses expose `lastAnnotationLoad` (`cacheHit`, `branchMs`, `totalLoads`) for the load performed by the worker query that produced the response; values are advisory timing diagnostics, and a host graph-cache hit returns the original response metrics rather than a new measurement.
+
+BlueMoon uses `tests/bluemoon.py` (`--native-navigation`, `--reference-cache`) and `tests/benchmark_annotation_branch.py --root <clean-checkout> --dme tgstation.dme --type-path /datum/controller/subsystem`; `benchmark_incremental.py` currently uses its generated edit fixture, and `benchmark_observations.py --root` covers pinned observation. Keep fixture and pinned-project measurements separate.
 
 ## Experiment B: worker-side derived overlay prototype (bounded, no upstream API change)
 

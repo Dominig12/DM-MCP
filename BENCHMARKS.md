@@ -148,3 +148,37 @@ The three paired runs passed every clean-rebuild reference comparison. Medians:
 | Bulk source changes | rebuild_required | 171.9 | 176.2 | 66.8 | 188.4 | 2 / 2 |
 
 The same build passed `tests/benchmark_observations.py --runs 3` with exact equivalence: fresh median 406.2 ms (3 native parse starts) versus retained/pinned median 234.9 ms (1 parse start). These fixture timings do not establish BlueMoon or general throughput; see [the incremental Object Tree design and experiment](docs/incremental-object-tree-design.md) for the separation between reference-shard reuse and genuine incremental parsing.
+
+## Annotation-branch experiment (P0-2, local)
+
+Measured on Windows 11, Python 3.12.9, targeting `net10.0`; these are local observations, not CI results. The script measures a fresh full parse separately from a bounded `DefineHistory::branch_at_file` + `Parser::parse_annotations_only` pass and compares document/source-origin output semantically with a fresh host. It is derived annotation reuse, not incremental Object Tree parsing.
+
+```powershell
+python tests/benchmark_annotation_branch.py dist/app/dm-mcp.exe --runs 3 --output dist/annotation-branch-fixture.json
+python tests/benchmark_annotation_branch.py dist/app/dm-mcp.exe --root C:/.../BlueMoon-Station --dme tgstation.dme --type-path /datum/controller/subsystem --runs 2 --output dist/annotation-branch-bluemoon.json
+```
+
+Fixture, median of three runs (all fresh/warm semantic comparisons matched):
+
+| Metric | Result |
+| --- | ---: |
+| Full semantic worker startup + parse | 47.9 ms |
+| One-file annotation branch after full parse | 0.20 ms |
+| Document-symbol RPC after warm full parse | 14.1 ms |
+| Fresh-host document-symbol RPC (full parse + branch + RPC) | 119.2 ms |
+
+Pinned BlueMoon checkout `5114c946b581d1d3e13f455f44e52dd680d65fc8`, `code/controllers/subsystem.dm` (1,059 annotations, 89 document symbols, one annotation load per query), two warm-disk samples; all document/source-origin semantic comparisons matched:
+
+| Metric | Result (median) |
+| --- | ---: |
+| Full semantic worker startup + parse | 13,023.7 ms |
+| One-file annotation branch after full parse | 22.2 ms |
+| Document-symbol RPC after warm full parse | 41.0 ms |
+| Source-origin RPC with annotation cache hit | 3.9 ms |
+| Repeated document-symbol RPC (host graph cache hit) | 2.7 ms |
+| Fresh-host document-symbol RPC (full parse + branch + RPC) | 13,433.4 ms |
+| Worker peak RSS | 940.8 MiB |
+
+One earlier cold-disk BlueMoon sample spent 79.5 s on the first worker parse, versus 12.9–13.2 s in the warm-disk samples; the annotation branch remained ~20–25 ms. The cold outlier is retained in the raw run and is not used to claim a parse-speedup percentage.
+
+Pinned BlueMoon native navigation and unchanged-revision reference capture/restore (`tests/bluemoon.py --reference-cache`, local Windows) also matched the captured 265 uses / 151 candidate counts for `code/controllers/subsystem.dm` after restoration. Capture took 34.1 s (bundle 12,416,863 bytes, 1 shard) and restoration 22.8 s (worker startup/parse 13.2 s, restore 6.2 ms, 0 shard builds, 1 restored shard, persisted rows imported). These numbers measure derived reference reuse after a fresh parse, not incremental Object Tree updates or edit-time selective invalidation.

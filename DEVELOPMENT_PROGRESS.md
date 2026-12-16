@@ -1,5 +1,11 @@
 # Development progress
 
+## Annotation-branch timing and P0-2 BlueMoon capture — 2026-12-16
+
+IMPLEMENTED (LOCALLY_VERIFIED; CI pending): add native `lastAnnotationLoad` diagnostics (`cacheHit`, `branchMs`, `totalLoads`) around the bounded one-file `branch_at_file` + `parse_annotations_only` pass and add `tests/benchmark_annotation_branch.py` for fresh-host vs warm-worker semantic equivalence. Local fixture runs (3) matched exactly: median full worker parse 47.9 ms, annotation branch 0.20 ms, warm document RPC 14.1 ms. On the clean pinned BlueMoon checkout `5114c946b581d1d3e13f455f44e52dd680d65fc8`, two warm-disk samples matched exactly: median full parse 13,023.7 ms, annotation branch 22.2 ms for 1,059 annotations, warm document RPC 41.0 ms, fresh document RPC 13,433.4 ms; an earlier cold-disk first parse took 79.5 s and is retained separately. A local `tests/bluemoon.py --reference-cache` run also verified unchanged-revision capture/restore (12,416,863-byte bundle, 265 uses / 151 candidate counts retained, 0 rebuilds after restoration). These are derived annotation/reference reuse measurements, not incremental Object Tree parsing; raw commands and limits are in BENCHMARKS.md and docs/incremental-object-tree-design.md. No new MCP tools.
+
+Local validation passed: .NET Release build, NativeJsonFrames, all six MCP suites, observation equivalence (3 vs 1 native parses), fixture/BlueMoon annotation-branch equivalence, and BlueMoon reference capture/restoration. `tests/navigation.py` also asserts annotation branch miss on first document load and zero-cost cache hit on a later source-origin query in the same file. CI and an edit-time BlueMoon selective benchmark remain pending.
+
 ## Incremental Object Tree feasibility and local revalidation — 2026-12-16
 
 IMPLEMENTED (documentation/measurement batch; no runtime behavior change): add [docs/incremental-object-tree-design.md](docs/incremental-object-tree-design.md), separating retained-worker observation, verified reference-shard restoration, one-file annotation branching (`DefineHistory::branch_at_file` + `Parser::parse_annotations_only`) and genuine incremental Object Tree updates. The document records the pinned upstream mutability constraints and defines bounded experiments with conservative fallback and clean-rebuild equivalence gates; it does not claim incremental parsing exists.
