@@ -2146,7 +2146,63 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert restored["status"]=="rolled_back" and restored["restoredFiles"]==2,restored
         assert all((root/f).read_bytes()==v for f,v in relative_before.items())
         assert call("dm_refactor_recovery_discard",rollbackId=state["rollbackId"],acknowledgeDiscard=True)["status"]=="discarded"
-        print("Native navigation, reviewed rename, signature and type move application, multi-file recovery and single residency passed",flush=True)
+        # A corrupt persistent journal must produce explicit structured
+        # errors and must never be deleted or silently replaced.
+        assert call("dm_refactor_recovery_status")["status"]=="empty"
+        locks=list(Path(journal_dir).glob("dm-mcp-rename-*.json.lock"))
+        assert len(locks)==1,locks
+        journal_file=locks[0].with_suffix("")
+        journal_file.write_text("{not-json",encoding="utf-8")
+        corrupt=call("dm_refactor_recovery_status")
+        assert corrupt["status"]=="journal_unreadable_or_corrupt" and not corrupt["writesPerformed"],corrupt
+        current=call("dm_index_status")["revision"]
+        corrupt_rollback=call("dm_refactor_rollback",rollbackId="0"*32,expectedRevision=current,acknowledgeRollback=True)
+        assert corrupt_rollback["status"]=="precondition_failed" and not corrupt_rollback["writesPerformed"] and not corrupt_rollback["journalRemoved"],corrupt_rollback
+        assert "recovery_journal_unreadable_or_corrupt" in corrupt_rollback["detail"],corrupt_rollback
+        corrupt_discard=call("dm_refactor_recovery_discard",rollbackId="0"*32,acknowledgeDiscard=True)
+        assert corrupt_discard["status"]=="journal_unreadable_or_corrupt" and not corrupt_discard["journalRemoved"],corrupt_discard
+        assert journal_file.exists()
+        # Wrong JSON value kinds are also corruption, not a host exception.
+        journal_file.write_text(json.dumps({"sha256":"0"*64,"payload":5}),encoding="utf-8")
+        wrong_kind=call("dm_refactor_recovery_status")
+        assert wrong_kind["status"]=="journal_unreadable_or_corrupt",wrong_kind
+        assert journal_file.exists()
+        journal_file.unlink()
+        assert call("dm_refactor_recovery_status")["status"]=="empty"
+        # A bounded source-origin scan that reports incomplete coverage must
+        # fail closed: no overlap was observed, but no write receipt may be
+        # issued for a range on a physical line longer than the scanner's
+        # supported 2048-byte invocation line. This line is valid DM and the
+        # ordinary lines in the same plan would have passed.
+        long_line="    long_origin_value = long_origin_value + 1"+" "*2100
+        (root/"long_origin.dm").write_text(
+            "/proc/long_origin_probe()\n"
+            "    var/long_origin_value = 1\n"
+            f"{long_line}\n"
+            "    return long_origin_value\n",encoding="utf-8")
+        with (root/"probe.dme").open("a",encoding="utf-8") as dme:
+            dme.write('#include "long_origin.dm"\n')
+        time.sleep(.3)
+        call("dm_refresh_index")
+        long_plan=call("dm_prepare_rename_patch",file="long_origin.dm",line=2,column=10,newName="long_origin_renamed")
+        assert long_plan["status"]=="review_required",long_plan
+        plan=long_plan["plan"]
+        ids=[e["id"] for e in plan["edits"]]
+        assert len(ids)==4,plan
+        long_before=(root/"long_origin.dm").read_bytes()
+        long_validation=call("dm_validate_rename_patch",planId=plan["id"],editIds=ids)
+        evidence=long_validation["sourceOriginEvidence"]
+        assert evidence["failure"]=="source_origin_incomplete",evidence
+        assert evidence["observedOverlaps"]==0 and evidence["incompleteRanges"]>=1,evidence
+        assert evidence["failedRange"]["line"]==3,evidence
+        semantic=long_validation["semanticValidation"]
+        assert semantic["status"]=="source_origin_incomplete" and not semantic["eligible"],semantic
+        long_apply=call("dm_apply_rename_patch",planId=plan["id"],editIds=ids,
+            expectedAfterSha256=long_validation["files"][0]["afterSha256"],
+            acknowledgePartialRename=True,semanticValidationId=semantic["id"])
+        assert long_apply["status"]=="precondition_failed" and not long_apply["writesPerformed"],long_apply
+        assert (root/"long_origin.dm").read_bytes()==long_before
+        print("Native navigation, reviewed rename, signature and type move application, multi-file recovery, fail-closed origin and single residency passed",flush=True)
     finally:
         if p.poll() is None:
             p.stdin.close()

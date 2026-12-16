@@ -52,6 +52,7 @@ internal sealed class RenameRecoveryJournal(Workspace workspace)
                 if(buffer.Length+n>MaxBytes)throw new IOException("Recovery journal exceeds size limit.");
                 buffer.Write(chunk,0,n);
             }
+            RenameUndoReceipt? parsed;
             try
             {
                 using var doc=JsonDocument.Parse(buffer.ToArray(),new JsonDocumentOptions{MaxDepth=8});
@@ -60,28 +61,28 @@ internal sealed class RenameRecoveryJournal(Workspace workspace)
                 if(envelope.GetProperty("sha256").GetString()!=Hash(JsonSerializer.SerializeToUtf8Bytes(payload))||
                     payload.GetProperty("schema").GetInt32()!=2||!Paths.Equals(root,payload.GetProperty("root").GetString()))
                     throw new InvalidOperationException("Recovery journal checksum, schema or workspace mismatch.");
-                var receipt=payload.GetProperty("receipt").Deserialize<RenameUndoReceipt>();
-                if(receipt is null||!Guid.TryParseExact(receipt.id,"N",out _)||!Guid.TryParseExact(receipt.planId,"N",out _)||
-                    receipt.files is not {Length:>0 and <=MaxFiles})
-                    throw new InvalidOperationException("Invalid recovery receipt.");
-                var seen=new HashSet<string>(Paths);long total=0;
-                foreach(var entry in receipt.files)
-                {
-                    if(entry is null||string.IsNullOrWhiteSpace(entry.file)||Path.IsPathRooted(entry.file)||!seen.Add(entry.file)||
-                        entry.original is null||entry.original.Length>4*1024*1024||
-                        !ValidHash(entry.beforeSha256)||!ValidHash(entry.afterSha256)||
-                        entry.beforeSha256!=Hash(entry.original)||entry.beforeSha256==entry.afterSha256)
-                        throw new InvalidOperationException("Invalid recovery file entry.");
-                    total+=entry.original.Length;
-                    if(total>MaxOriginalBytes)throw new InvalidOperationException("Recovery originals exceed limit.");
-                    var full=RefactoringText.TransactionFile(workspace,entry.file,false);
-                    if(!Paths.Equals(Path.GetRelativePath(workspace.Root,full).Replace('\\','/'),entry.file))
-                        throw new InvalidOperationException("Invalid recovery source path.");
-                }
-                return receipt;
+                parsed=payload.GetProperty("receipt").Deserialize<RenameUndoReceipt>();
             }
-            catch(Exception e) when(e is JsonException or KeyNotFoundException or FormatException or ArgumentException)
+            catch(Exception e) when(e is JsonException or KeyNotFoundException or FormatException or ArgumentException or InvalidOperationException or NotSupportedException)
             {throw new InvalidOperationException("Invalid recovery journal.",e);}
+            if(parsed is null||!Guid.TryParseExact(parsed.id,"N",out _)||!Guid.TryParseExact(parsed.planId,"N",out _)||
+                parsed.files is not {Length:>0 and <=MaxFiles})
+                throw new InvalidOperationException("Invalid recovery receipt.");
+            var seen=new HashSet<string>(Paths);long total=0;
+            foreach(var entry in parsed.files)
+            {
+                if(entry is null||string.IsNullOrWhiteSpace(entry.file)||Path.IsPathRooted(entry.file)||!seen.Add(entry.file)||
+                    entry.original is null||entry.original.Length>4*1024*1024||
+                    !ValidHash(entry.beforeSha256)||!ValidHash(entry.afterSha256)||
+                    entry.beforeSha256!=Hash(entry.original)||entry.beforeSha256==entry.afterSha256)
+                    throw new InvalidOperationException("Invalid recovery file entry.");
+                total+=entry.original.Length;
+                if(total>MaxOriginalBytes)throw new InvalidOperationException("Recovery originals exceed limit.");
+                var full=RefactoringText.TransactionFile(workspace,entry.file,false);
+                if(!Paths.Equals(Path.GetRelativePath(workspace.Root,full).Replace('\\','/'),entry.file))
+                    throw new InvalidOperationException("Invalid recovery source path.");
+            }
+            return parsed;
         }
 
         internal async Task Save(RenameUndoReceipt receipt,CancellationToken token)

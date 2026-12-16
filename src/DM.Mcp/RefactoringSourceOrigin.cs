@@ -48,19 +48,40 @@ internal static class RefactoringSourceOrigin
                 {
                     var (range,index)=batch[i];
                     var origin=items[i];
-                    if(origin.GetProperty("sha256").GetString()!=range.sha256||
-                        origin.GetProperty("line").GetInt32()!=range.line||
-                        origin.GetProperty("startColumn").GetInt32()!=range.startColumn||
-                        origin.GetProperty("endColumnExclusive").GetInt32()!=range.endColumnExclusive||
-                        origin.GetProperty("sourceText").GetString()!=range.expectedText)
-                        return Result("source_origin_range_unavailable_or_changed",range);
-                    var status=origin.GetProperty("status").GetString()??"incomplete";
-                    var count=origin.GetProperty("macroOverlaps").GetArrayLength()+
-                        origin.GetProperty("macroArgumentOverlaps").GetArrayLength();
-                    rows[index]=new(range.file,range.line,range.startColumn,range.endColumnExclusive,status);
-                    if(status!="no_macro_overlap_observed")incomplete++;
-                    overlaps+=count;
-                    if(count>0)return Result("observed_macro_overlap",range,origin.Clone());
+                    try
+                    {
+                        if(origin.GetProperty("sha256").GetString()!=range.sha256||
+                            origin.GetProperty("line").GetInt32()!=range.line||
+                            origin.GetProperty("startColumn").GetInt32()!=range.startColumn||
+                            origin.GetProperty("endColumnExclusive").GetInt32()!=range.endColumnExclusive||
+                            origin.GetProperty("sourceText").GetString()!=range.expectedText)
+                            return Result("source_origin_range_unavailable_or_changed",range);
+                        var status=origin.GetProperty("status").GetString()??"incomplete";
+                        var macroOverlaps=origin.GetProperty("macroOverlaps");
+                        var argumentOverlaps=origin.GetProperty("macroArgumentOverlaps");
+                        if(macroOverlaps.ValueKind!=JsonValueKind.Array||argumentOverlaps.ValueKind!=JsonValueKind.Array)
+                            return Result("source_origin_response_invalid",range,origin.Clone());
+                        var macroCount=macroOverlaps.GetArrayLength();
+                        var count=macroCount+argumentOverlaps.GetArrayLength();
+                        var scanLimited=origin.GetProperty("scanLimited").GetBoolean();
+                        var invocationScanLimited=origin.GetProperty("invocationScanLimited").GetBoolean();
+                        var diagnostics=origin.GetProperty("annotationDiagnostics").GetInt32();
+                        rows[index]=new(range.file,range.line,range.startColumn,range.endColumnExclusive,status);
+                        if(status!="no_macro_overlap_observed")incomplete++;
+                        overlaps+=count;
+                        if(count>0)
+                            return Result(macroCount>0?"observed_macro_overlap":"observed_macro_argument_overlap",range,origin.Clone());
+                        // Absence of a reported overlap is only usable when the
+                        // bounded scan actually completed cleanly. A limited
+                        // scan or annotation diagnostic cannot authorize a
+                        // write-capable receipt.
+                        if(status!="no_macro_overlap_observed"||scanLimited||invocationScanLimited||diagnostics!=0)
+                            return Result("source_origin_incomplete",range,origin.Clone());
+                    }
+                    catch(Exception e) when(e is InvalidOperationException or KeyNotFoundException or JsonException)
+                    {
+                        return Result("source_origin_response_invalid",range,origin.Clone());
+                    }
                 }
             }
         }

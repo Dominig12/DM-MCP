@@ -20,16 +20,25 @@ internal static class RefactoringText
         var relative=Path.GetRelativePath(workspace.Root,full).Replace('\\','/');
         var comparer=OperatingSystem.IsWindows()?StringComparer.OrdinalIgnoreCase:StringComparer.Ordinal;
         if(!comparer.Equals(relative,file))throw new ArgumentException("Noncanonical transaction path.");
+        RejectLinkedPath(full);
         return full;
     }
     internal static Task<byte[]> Read(Workspace workspace,string file,CancellationToken token)
         =>ReadFile(workspace.FileInRoot(file,".dm"),token);
     internal static Task<byte[]> ReadTransaction(Workspace workspace,string file,CancellationToken token)
         =>ReadFile(TransactionFile(workspace,file),token);
-    private static async Task<byte[]> ReadFile(string full,CancellationToken token)
+    internal static void RejectLinkedPath(string full)
     {
         for(FileSystemInfo? item=new FileInfo(full);item is not null;item=item is FileInfo fi?fi.Directory:((DirectoryInfo)item).Parent)
-            if((item.Attributes&FileAttributes.ReparsePoint)!=0)throw new IOException("Linked source paths are unsupported.");
+        {
+            var exists=item is FileInfo file?file.Exists:((DirectoryInfo)item).Exists;
+            if(item.LinkTarget is not null||(exists&&(item.Attributes&FileAttributes.ReparsePoint)!=0))
+                throw new IOException("Linked source paths are unsupported.");
+        }
+    }
+    private static async Task<byte[]> ReadFile(string full,CancellationToken token)
+    {
+        RejectLinkedPath(full);
         await using var stream=new FileStream(full,FileMode.Open,FileAccess.Read,FileShare.Read,65536,true);
         if(stream.Length>MaxBytes)throw new IOException("Source exceeds 4 MiB limit.");
         using var buffer=new MemoryStream();

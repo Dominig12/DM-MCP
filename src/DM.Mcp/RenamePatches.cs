@@ -214,6 +214,11 @@ internal sealed class RenamePatches(Workspace workspace)
                 var outcome=application.outcome;
                 if(outcome.written==0&&!outcome.journalSaved)
                     return Report("precondition_failed",outcome.failure);
+                // Once a persistent receipt may exist, or any source was
+                // replaced, the old plan/receipt cannot be reused even if no
+                // file move was reached. A new plan requires a new semantic
+                // check and a fresh reviewed output hash.
+                latest=null;semanticReceipt=null;
                 // Any persisted receipt must be discoverable even if no source
                 // was replaced. Partial operations retain all original bytes.
                 return JsonSerializer.Serialize(new {status=outcome.written==writes.Count?"applied":outcome.written>0?"partially_applied":"precondition_failed",

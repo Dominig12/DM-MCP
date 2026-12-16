@@ -93,6 +93,10 @@ internal sealed class RefactoringTransaction(Workspace workspace)
                 {
                     ct.ThrowIfCancellationRequested();
                     if(!await Matches(ct)||!WriteEnabled||(written==0&&workspace.CurrentRevision!=revision))return false;
+                    // Revalidate canonical paths and linked ancestors
+                    // immediately before each replacement, not only while
+                    // staging the temporary bytes.
+                    if(!Paths.Equals(RefactoringText.TransactionFile(workspace,item.entry.file),item.full))return false;
                     ct.ThrowIfCancellationRequested();
                     File.Move(item.temp,item.full,true);
                     written++;
@@ -129,7 +133,15 @@ internal sealed class RefactoringTransaction(Workspace workspace)
         try
         {
             using var lease=journal.Open();
-            var receipt=lease is null?undo:await lease.Load(ct);
+            RenameUndoReceipt? receipt;
+            try{receipt=lease is null?undo:await lease.Load(ct);}
+            catch(Exception e) when(e is IOException or ArgumentException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                return JsonSerializer.Serialize(new {status="precondition_failed",
+                    detail="recovery_journal_unreadable_or_corrupt: "+e.Message,rollbackId,writesPerformed=false,
+                    journalRemoved=false,currentRevision=workspace.CurrentRevision,
+                    coverage="The recovery journal was not modified."});
+            }
             if(receipt is null||receipt.id!=rollbackId)
                 return JsonSerializer.Serialize(new {status="rollback_missing_or_replaced",writesPerformed=false});
             var first=receipt.files[0];
@@ -172,7 +184,14 @@ internal sealed class RefactoringTransaction(Workspace workspace)
         {
             using var lease=journal.Open();
             if(lease is null)return JsonSerializer.Serialize(new {status="disabled",persistent=false});
-            var receipt=await lease.Load(token);
+            RenameUndoReceipt? receipt;
+            try{receipt=await lease.Load(token);}
+            catch(Exception e) when(e is IOException or ArgumentException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                return JsonSerializer.Serialize(new {status="journal_unreadable_or_corrupt",detail=e.Message,
+                    persistent=true,writesPerformed=false,
+                    coverage="The configured recovery journal could not be validated. No automatic replacement or deletion was attempted; inspect the trusted external journal directory."});
+            }
             if(receipt is null)return JsonSerializer.Serialize(new {status="empty",persistent=true});
             var revision=workspace.CurrentRevision;
             var rows=new List<(RenameUndoFile entry,string status,string? hash,string? detail)>();
@@ -211,7 +230,14 @@ internal sealed class RefactoringTransaction(Workspace workspace)
         try
         {
             using var lease=journal.Open()??throw new InvalidOperationException("Recovery journal disabled.");
-            var receipt=await lease.Load(token);
+            RenameUndoReceipt? receipt;
+            try{receipt=await lease.Load(token);}
+            catch(Exception e) when(e is IOException or ArgumentException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                return JsonSerializer.Serialize(new {status="journal_unreadable_or_corrupt",detail=e.Message,
+                    rollbackId,journalRemoved=false,writesPerformed=false,
+                    coverage="The configured recovery journal could not be validated and was not deleted."});
+            }
             if(receipt is null||receipt.id!=rollbackId)
                 return JsonSerializer.Serialize(new {status="rollback_missing_or_replaced",journalRemoved=false,writesPerformed=false});
             token.ThrowIfCancellationRequested();
