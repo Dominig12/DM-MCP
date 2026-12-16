@@ -30,12 +30,12 @@ with tempfile.TemporaryDirectory() as temp:
                 result=self.q.get(timeout=320)
                 assert result is not None,"MCP exited"
                 if result.get("id")==self.seq:return result
-        def call(self,name,**args):
-            result=self.request("tools/call",dict(name=name,arguments=args))
+        def call(self,tool,**args):
+            result=self.request("tools/call",dict(name=tool,arguments=args))
             assert "result" in result and not result["result"].get("isError"),result
             return json.loads(result["result"]["content"][0]["text"])
-        def deny(self,name,**args):
-            result=self.request("tools/call",dict(name=name,arguments=args))
+        def deny(self,tool,**args):
+            result=self.request("tools/call",dict(name=tool,arguments=args))
             assert "error" in result or result["result"].get("isError"),result
         def __exit__(self,*args):
             if self.p.poll() is None:
