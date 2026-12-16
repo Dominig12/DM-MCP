@@ -234,7 +234,15 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> ApplyRenamePatch(string planId,int[] editIds,string expectedAfterSha256,bool acknowledgePartialRename=false,CancellationToken cancellationToken=default)
         =>workspace.RenamePatches.Apply(planId,editIds,expectedAfterSha256,acknowledgePartialRename,cancellationToken);
 
-    [McpServerTool(Name = "dm_rollback_rename_patch"), Description("Undo the latest successful single-file rename application in this MCP session. Requires write permission, explicit acknowledgement, rollbackId and current expectedRevision. Restores original bytes only if the destination still matches the applied SHA-256. Not crash recovery.")]
+    [McpServerTool(Name = "dm_refactor_recovery_status"), Description("Inspect the optional persistent single-file recovery journal and compare the current source hash to the original and applied hashes. No automatic source recovery.")]
+    public Task<string> RefactorRecoveryStatus(CancellationToken cancellationToken=default)
+        =>workspace.RenamePatches.RecoveryStatus(cancellationToken);
+
+    [McpServerTool(Name = "dm_refactor_recovery_discard"), Description("Explicitly discard the matching persistent recovery receipt, permanently removing its original byte backup. Requires refactoring write permission and acknowledgement. Does not edit sources.")]
+    public Task<string> RefactorRecoveryDiscard(string rollbackId,bool acknowledgeDiscard=false,CancellationToken cancellationToken=default)
+        =>workspace.RenamePatches.DiscardRecovery(rollbackId,acknowledgeDiscard,cancellationToken);
+
+    [McpServerTool(Name = "dm_rollback_rename_patch"), Description("Undo a single-file rename using the persistent receipt when configured, otherwise the latest successful application in this MCP session. Requires write permission, explicit acknowledgement, rollbackId and current expectedRevision. Restores original bytes only if the destination still matches the applied SHA-256. Persistent receipts remain until explicit discard.")]
     public Task<string> RollbackRenamePatch(string rollbackId,long expectedRevision,bool acknowledgeRollback=false,CancellationToken cancellationToken=default)
         =>workspace.RenamePatches.Rollback(rollbackId,expectedRevision,acknowledgeRollback,cancellationToken);
 

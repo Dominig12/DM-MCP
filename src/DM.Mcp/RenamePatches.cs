@@ -15,9 +15,8 @@ internal sealed class RenamePatches(Workspace workspace)
     private sealed record Plan(string id,long revision,string symbolId,string oldName,string newName,string originFile,string originSha256,
         Edit[] edits,JsonElement coverage,JsonElement collisionHints,int totalLocations,int omittedLocations);
     private Plan? latest;
-    // One bounded, session-local receipt. Not a crash recovery journal.
-    private sealed record UndoReceipt(string id,string planId,string file,string beforeSha256,string afterSha256,byte[] original);
-    private UndoReceipt? undo;
+    private readonly RenameRecoveryJournal journal=new(workspace);
+    private RenameUndoReceipt? undo;
 
     internal async Task<string> Prepare(string file,int line,int column,string newName,string[]? referenceFiles,long? expectedRevision,CancellationToken token)
     {
@@ -173,7 +172,11 @@ internal sealed class RenamePatches(Workspace workspace)
                 if(!apply)return Report("text_preconditions_verified",files:files);
                 if(staged is null||original is null||target is null||Hash(staged)!=expectedAfterSha256)
                     return Report("precondition_failed","reviewed_after_hash_mismatch");
-                var pendingUndo=new UndoReceipt(Guid.NewGuid().ToString("N"),plan.id,target,Hash(original),Hash(staged),original);
+                if(staged.Length>MaxBytes)return Report("precondition_failed","applied_file_exceeds_rollback_limit");
+                var pendingUndo=new RenameUndoReceipt(Guid.NewGuid().ToString("N"),plan.id,target,Hash(original),Hash(staged),original);
+                using var lease=journal.Open();
+                if(lease is not null&&await lease.Load(ct) is not null)
+                    return Report("precondition_failed","outstanding_recovery_journal");
                 // Acquire the workspace process/index gate only for the final
                 // precondition checks and replacement; avoid nested graph calls.
                 var receipt=await workspace.WithRefactorWriteGate(plan.revision,async writeToken=>{
@@ -198,6 +201,17 @@ internal sealed class RenamePatches(Workspace workspace)
                         if(workspace.CurrentRevision!=plan.revision||
                             Environment.GetEnvironmentVariable("DM_MCP_ALLOW_REFACTOR_WRITE")!="1")
                             return false;
+                        if(lease is not null)
+                        {
+                            // Persist original bytes before replacing source.
+                            // If interrupted, the journal remains discoverable.
+                            await lease.Save(pendingUndo,writeToken);
+                            foreach(var entry in expected)
+                                if(Hash(await Read(entry.Key,writeToken))!=entry.Value)return false;
+                            writeToken.ThrowIfCancellationRequested();
+                            if(workspace.CurrentRevision!=plan.revision||
+                                Environment.GetEnvironmentVariable("DM_MCP_ALLOW_REFACTOR_WRITE")!="1")return false;
+                        }
                         File.Move(temp,full,true);
                         // No cancellable or fallible post-write processing before
                         // invalidation and consuming the session-local plan.
@@ -214,7 +228,7 @@ internal sealed class RenamePatches(Workspace workspace)
                 if(!receipt)return Report("stale","final_write_preconditions_failed");
                 return JsonSerializer.Serialize(new {status="applied",planId=plan.id,plan.revision,currentRevision=workspace.CurrentRevision,
                     plan.symbolId,selectedEdits=editIds.Length,files,writesPerformed=true,safeToApply=false,
-                    rollbackId=pendingUndo.id,rollbackScope="latest_successful_application_in_this_session",
+                    rollbackId=pendingUndo.id,rollbackScope=lease is null?"latest_successful_application_in_this_session":"persistent_workspace_journal",
                     coverage="One reviewed file replaced by a staged same-directory rename. Not a complete semantic rename, multi-file transaction, external writer lock, or metadata preservation guarantee. Plan consumed; run diagnostics and tests."});
             }
             catch(Exception e) when(e is IOException or ArgumentException or UnauthorizedAccessException or InvalidOperationException)
@@ -235,17 +249,21 @@ internal sealed class RenamePatches(Workspace workspace)
         await control.WaitAsync(ct);
         try
         {
-            var receipt=undo;
+            using var lease=journal.Open();
+            var receipt=lease is null?undo:await lease.Load(ct);
             if(receipt is null||receipt.id!=rollbackId)
                 return JsonSerializer.Serialize(new {status="rollback_missing_or_replaced",writesPerformed=false});
             string Report(string status,bool written=false,string? detail=null)=>JsonSerializer.Serialize(new {
                 status,detail,rollbackId=receipt.id,receipt.planId,receipt.file,
                 receipt.beforeSha256,receipt.afterSha256,expectedRevision,currentRevision=workspace.CurrentRevision,
-                writesPerformed=written,coverage="Single-file session-local undo. Requires exact applied content hash. No crash recovery, semantic guarantee, or exclusion of external editors."
+                writesPerformed=written,persistent=lease is not null,journalRetained=lease is not null,
+                coverage="Single-file undo. Requires exact applied content hash. Persistent receipt is retained until explicit discard. No semantic guarantee or exclusion of external editors."
             });
             if(workspace.CurrentRevision!=expectedRevision)return Report("stale",detail:"workspace_revision_changed");
             try
             {
+                if(lease is not null&&Hash(await Read(receipt.file,ct))==receipt.beforeSha256&&workspace.CurrentRevision==expectedRevision)
+                    return Report("already_original");
                 var restored=await workspace.WithRefactorWriteGate(expectedRevision,async writeToken=>{
                     var full=workspace.FileInRoot(receipt.file,".dm");
                     if(Hash(await Read(receipt.file,writeToken))!=receipt.afterSha256)return false;
@@ -278,6 +296,55 @@ internal sealed class RenamePatches(Workspace workspace)
             }
             catch(Exception e) when(e is IOException or ArgumentException or UnauthorizedAccessException or InvalidOperationException)
             {return Report("precondition_failed",detail:e.Message);}
+        }
+        finally{control.Release();}
+    }
+
+    internal async Task<string> RecoveryStatus(CancellationToken token)
+    {
+        await control.WaitAsync(token);
+        try
+        {
+            using var lease=journal.Open();
+            if(lease is null)return JsonSerializer.Serialize(new {status="disabled",persistent=false});
+            var receipt=await lease.Load(token);
+            if(receipt is null)return JsonSerializer.Serialize(new {status="empty",persistent=true});
+            var revision=workspace.CurrentRevision;
+            string status;
+            string? observed=null,detail=null;
+            try
+            {
+                observed=Hash(await Read(receipt.file,token));
+                status=revision!=workspace.CurrentRevision?"changed_during_inspection":
+                    observed==receipt.beforeSha256?"original_present":
+                    observed==receipt.afterSha256?"applied_present":"content_conflict";
+            }
+            catch(Exception e) when(e is IOException or ArgumentException or UnauthorizedAccessException or InvalidOperationException)
+            {status="observation_unavailable";detail=e.Message;}
+            return JsonSerializer.Serialize(new {status,detail,persistent=true,rollbackId=receipt.id,receipt.planId,receipt.file,
+                receipt.beforeSha256,receipt.afterSha256,observedSha256=observed,currentRevision=workspace.CurrentRevision,
+                originalBytes=receipt.original.Length,writesPerformed=false,
+                coverage="Current file hash compared to persisted write-ahead receipt. Original present can mean not applied or already restored. No automatic recovery."});
+        }
+        finally{control.Release();}
+    }
+
+    internal async Task<string> DiscardRecovery(string rollbackId,bool acknowledgeDiscard,CancellationToken token)
+    {
+        if(Environment.GetEnvironmentVariable("DM_MCP_ALLOW_REFACTOR_WRITE")!="1")
+            throw new InvalidOperationException("Refactoring writes disabled.");
+        if(!acknowledgeDiscard)throw new ArgumentException("Explicit acknowledgement of permanent journal removal required.");
+        await control.WaitAsync(token);
+        try
+        {
+            using var lease=journal.Open()??throw new InvalidOperationException("Recovery journal disabled.");
+            var receipt=await lease.Load(token);
+            if(receipt is null||receipt.id!=rollbackId)
+                return JsonSerializer.Serialize(new {status="rollback_missing_or_replaced",journalRemoved=false,writesPerformed=false});
+            token.ThrowIfCancellationRequested();
+            lease.Discard();
+            undo=null;
+            return JsonSerializer.Serialize(new {status="discarded",rollbackId,journalRemoved=true,writesPerformed=false});
         }
         finally{control.Release();}
     }

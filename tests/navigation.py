@@ -1,7 +1,7 @@
 import json, os, queue, subprocess, sys, tempfile, threading
 from pathlib import Path
 exe=str(Path(sys.argv[1]).resolve())
-with tempfile.TemporaryDirectory() as temp:
+with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as journal_dir:
     root=Path(temp)
     (root/"probe.dme").write_text('#include "probe.dm"\n#include "other.dm"\n',encoding="utf-8")
     (root/"probe.dm").write_text('#define PROBE_MACRO 42\n/datum/probe\n    var/probe_value = PROBE_MACRO\n    proc/probe_run()\n        return probe_value\n/datum/probe/child_a\n    var/child_a_value = 1\n/datum/probe/child_b\n    var/child_b_value = 2\n/datum/probe/child_a/probe_run()\n    return ..()\n/datum/probe/proc/invoke_probe()\n    return src.probe_run()\n#undef PROBE_MACRO\n#define PROBE_MACRO 99\n/datum/probe/child_b/child_b_value = PROBE_MACRO\n/datum/probe/proc/scope_probe(amount)\n    var/local_value = amount\n    local_value += amount\n    return local_value\n/datum/probe/proc/other_scope(amount)\n    var/local_value = amount\n    return local_value\n/datum/probe/proc/type_probe()\n    return /datum/probe\n',encoding="utf-8")
@@ -21,14 +21,15 @@ with tempfile.TemporaryDirectory() as temp:
     (root/"inactive.dm").write_text('// deliberately not included\n',encoding="utf-8")
     env=dict(os.environ,DM_MCP_ROOT=str(root),DM_MCP_TOOL_GROUPS="all")
     env["DM_MCP_ALLOW_REFACTOR_WRITE"]="1"
+    env["DM_MCP_REFACTOR_JOURNAL_DIR"]=journal_dir
     for key in ("DM_MCP_CONFIG","DM_MCP_DME","DM_MCP_NAVIGATION_BACKEND","DM_MCP_SEMANTIC_RESIDENCY"):env.pop(key,None)
     p=subprocess.Popen([exe],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,encoding="utf-8",env=env)
     q=queue.Queue()
-    def reader():
+    def reader(process,out):
         try:
-            for line in p.stdout:q.put(json.loads(line))
-        finally:q.put(None)
-    threading.Thread(target=reader,daemon=True).start()
+            for line in process.stdout:out.put(json.loads(line))
+        finally:out.put(None)
+    threading.Thread(target=reader,args=(p,q),daemon=True).start()
     seq=0
     def request(method,params=None):
         global seq
@@ -501,6 +502,19 @@ with tempfile.TemporaryDirectory() as temp:
         # The undo receipt must not overwrite subsequent edits. Refresh the
         # observed revision explicitly after each fixture write.
         receipt=applied["rollbackId"]
+        assert applied["rollbackScope"]=="persistent_workspace_journal",applied
+        state=call("dm_refactor_recovery_status")
+        assert state["status"]=="applied_present" and state["rollbackId"]==receipt,state
+        assert state["originalBytes"]==len(original),state
+        # Restart the host; the receipt must survive loss of process memory.
+        p.stdin.close();p.wait(timeout=10)
+        p=subprocess.Popen([exe],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,encoding="utf-8",env=env)
+        q=queue.Queue()
+        threading.Thread(target=reader,args=(p,q),daemon=True).start()
+        request("initialize",dict(protocolVersion="2025-03-26",capabilities={},clientInfo=dict(name="recovery",version="1")))
+        p.stdin.write(json.dumps(dict(jsonrpc="2.0",method="notifications/initialized"))+"\n");p.stdin.flush()
+        state=call("dm_refactor_recovery_status")
+        assert state["status"]=="applied_present" and state["rollbackId"]==receipt,state
         applied_bytes=(root/"probe.dm").read_bytes()
         (root/"probe.dm").write_bytes(applied_bytes+b"\n// external change\n")
         import time
@@ -515,6 +529,11 @@ with tempfile.TemporaryDirectory() as temp:
         rolled=call("dm_rollback_rename_patch",rollbackId=receipt,expectedRevision=current,acknowledgeRollback=True)
         assert rolled["status"]=="rolled_back" and rolled["writesPerformed"],rolled
         assert (root/"probe.dm").read_bytes()==original
+        state=call("dm_refactor_recovery_status")
+        assert state["status"]=="original_present" and state["rollbackId"]==receipt,state
+        assert call("dm_refactor_recovery_discard",rollbackId="wrong",acknowledgeDiscard=True)["status"]=="rollback_missing_or_replaced"
+        assert call("dm_refactor_recovery_discard",rollbackId=receipt,acknowledgeDiscard=True)["status"]=="discarded"
+        assert call("dm_refactor_recovery_status")["status"]=="empty"
         assert call("dm_rollback_rename_patch",rollbackId=receipt,expectedRevision=rolled["currentRevision"],acknowledgeRollback=True)["status"]=="rollback_missing_or_replaced"
         print("Native navigation, reviewed patch application, rollback and single residency passed",flush=True)
     finally:

@@ -59,3 +59,7 @@ IMPLEMENTED (pending CI): explicit write opt-in, reviewed output hash and partia
 ## Guarded single-file undo
 
 IMPLEMENTED (pending CI): retain the original bytes of the latest successful single-file application (4 MiB maximum), return a rollback ID, require explicit write permission/acknowledgement and current revision, recheck applied content hash before staged replacement, consume receipt and invalidate index. Integration tests exercise rejection after external edits, exact original byte recovery, consumed receipt and permission denial. Session-local only; persistent recovery and multi-file transactions remain open.
+
+## Persistent single-file recovery receipt
+
+IMPLEMENTED (pending CI): opt-in external write-ahead journal, bounded original bytes and checksum, cooperative workspace lock, explicit status/discard, no silent replacement. Rollback reads the receipt after restart, verifies applied content and retains the receipt until discard. Navigation fixture restarts the host and tests conflict refusal, restored bytes and explicit discard. No multi-file transaction or power-loss durability guarantee.
