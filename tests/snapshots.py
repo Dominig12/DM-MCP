@@ -378,6 +378,8 @@ with tempfile.TemporaryDirectory() as temp:
         comparison=fresh["freshReplacementComparison"]
         assert comparison["status"]=="compared" and comparison["observedProjectionEqual"],comparison
         assert not comparison["semanticReuseAllowed"] and not fresh["semanticReuseAllowed"],fresh
+        combined=next(row for row in comparison["combinedCandidateImpact"]["items"] if row["file"]=="consumer.dm")
+        assert combined["previousCandidate"]==combined["currentCandidate"] and combined["previousCandidate"]["candidateUseAnnotations"]==1,combined
     # Change graph edges and usage counts without replacing the saved baseline.
     (root/"wrapper.dm").write_text("#define IMPACT_MIDDLE IMPACT_LEAF\n#define IMPACT_ROOT IMPACT_LEAF\n#define IMPACT_NEW IMPACT_LEAF\n",encoding="utf-8")
     (root/"consumer.dm").write_text("/datum/impact_probe\n    var/value = IMPACT_ROOT\n    var/second = IMPACT_ROOT\n    var/third = IMPACT_NEW\n",encoding="utf-8")
