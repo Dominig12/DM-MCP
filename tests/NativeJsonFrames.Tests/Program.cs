@@ -1,0 +1,62 @@
+using System.Text;
+using System.Text.Json;
+
+static void Check(bool condition,string message)
+{
+    if(!condition)throw new Exception(message);
+}
+static async Task Reject<T>(Func<Task> action) where T:Exception
+{
+    try{await action();}
+    catch(T){return;}
+    throw new Exception("Expected "+typeof(T).Name);
+}
+static byte[] Bytes(string text)=>Encoding.UTF8.GetBytes(text);
+var first="{\"text\":\"Привет 🌹\\nline\"}";
+var second="{\"number\":42}";
+using var output=new MemoryStream();
+using var input=new ChunkedStream(Bytes(first+"\r\n"+second+"\n"),3);
+var frames=new NativeJsonFrames(input,output,128);
+var a=await frames.Read(default);
+var b=await frames.Read(default);
+Check(a.GetProperty("text").GetString()=="Привет 🌹\nline","UTF-8 split or escaped newline corrupted");
+Check(b.GetProperty("number").GetInt32()==42,"Second frame lost");
+await Reject<EndOfStreamException>(async()=>{await frames.Read(default);});
+await frames.Write(new {message="Привет 🌹"},default);
+var written=output.ToArray();
+Check(written[^1]==(byte)'\n',"No LF terminator");
+using(var doc=JsonDocument.Parse(written.AsMemory(0,written.Length-1)))
+    Check(doc.RootElement.GetProperty("message").GetString()=="Привет 🌹","Wrong request JSON");
+var traffic=JsonSerializer.SerializeToElement(frames.Traffic());
+Check(traffic.GetProperty("queryCount").GetInt64()==1,"Query count");
+Check(traffic.GetProperty("requestBytes").GetInt64()==written.Length-1,"Request bytes");
+Check(traffic.GetProperty("responseBytes").GetInt64()==Bytes(first+"\r"+second).Length,"Response bytes");
+
+using var bufferedInput=new MemoryStream(Bytes("{\"x\":1}\n{\"x\":2}\n"));
+var buffered=new NativeJsonFrames(bufferedInput,Stream.Null);
+var old=await buffered.Read(default);
+Check((await buffered.Read(default)).GetProperty("x").GetInt32()==2,"Buffered second frame lost");
+Check(old.GetProperty("x").GetInt32()==1,"Returned document lost ownership");
+using var exactInput=new ChunkedStream(Bytes("\"123456\"\n"),2);
+var exact=new NativeJsonFrames(exactInput,Stream.Null,8);
+Check((await exact.Read(default)).GetString()=="123456","Exact limit rejected");
+using var overInput=new ChunkedStream(Bytes("\"1234567\"\n"),2);
+await Reject<InvalidDataException>(async()=>{await new NativeJsonFrames(overInput,Stream.Null,8).Read(default);});
+using var partialInput=new MemoryStream(Bytes("{}"));
+await Reject<EndOfStreamException>(async()=>{await new NativeJsonFrames(partialInput,Stream.Null).Read(default);});
+using var malformedInput=new MemoryStream(Bytes("{oops}\n"));
+await Reject<JsonException>(async()=>{await new NativeJsonFrames(malformedInput,Stream.Null).Read(default);});
+using var writeLimit=new MemoryStream();
+await Reject<InvalidDataException>(()=>new NativeJsonFrames(Stream.Null,writeLimit,8).Write("1234567",default));
+Check(writeLimit.Length==0,"Oversized request partially written");
+using var canceled=new CancellationTokenSource();
+canceled.Cancel();
+await Reject<OperationCanceledException>(async()=>{await buffered.Read(canceled.Token);});
+await Reject<OperationCanceledException>(()=>buffered.Write(new {},canceled.Token));
+Console.WriteLine("Native JSON frame regression checks passed.");
+
+sealed class ChunkedStream(byte[] data,int chunk):MemoryStream(data)
+{
+    public override ValueTask<int> ReadAsync(Memory<byte> buffer,CancellationToken cancellationToken=default)
+        =>base.ReadAsync(buffer[..Math.Min(chunk,buffer.Length)],cancellationToken);
+}
