@@ -394,11 +394,8 @@ public sealed class Workspace : IDisposable
                     expectedDeclarations=expectedEdits?.declarations,expectedPreprocessor=expectedEdits?.preprocessor},timeout.Token);
                 editFingerprintMs=Stopwatch.GetElapsedTime(fingerprintStarted).TotalMilliseconds;
                 if(projection.TryGetProperty("error",out var projectionError))
-                {
-                    if(projectionError.GetString()!="Unknown graph method")
-                        throw new InvalidOperationException(projectionError.GetString());
-                }
-                else editFingerprints=projection.GetProperty("result").Clone();
+                    throw new InvalidOperationException(projectionError.GetString());
+                editFingerprints=projection.GetProperty("result").Clone();
             }
             var dependencyParts=new List<JsonElement>();
             double? dependencyMs=null;
@@ -408,11 +405,8 @@ public sealed class Workspace : IDisposable
                 var dependencies=await fresh.Query(new {method="semantic_dependencies",path="/",files=shardFiles},timeout.Token);
                 dependencyMs=Stopwatch.GetElapsedTime(dependencyStarted).TotalMilliseconds;
                 if(dependencies.TryGetProperty("error",out var dependencyError))
-                {
-                    if(dependencyError.GetString()!="Unknown graph method")
-                        throw new InvalidOperationException(dependencyError.GetString());
-                }
-                else dependencyParts.Add(dependencies.GetProperty("result").Clone());
+                    throw new InvalidOperationException(dependencyError.GetString());
+                dependencyParts.Add(dependencies.GetProperty("result").Clone());
             }
             // Export from the SAME fresh worker as the dependency observation,
             // inside the hash bracket. No second parse or resident graph.
