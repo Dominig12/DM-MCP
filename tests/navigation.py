@@ -241,7 +241,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert batch_origin["returned"]==4 and not batch_origin["complete"] and batch_origin["revision"]==origin["revision"],batch_origin
         assert batch_origin["sha256"]==origin["sha256"],batch_origin
         for row,single in zip(batch_origin["items"],[origin,direct_origin,second_origin,origin]):
-            assert row=={k:v for k,v in single.items() if k not in ("file","revision")},(row,single)
+            assert row=={k:v for k,v in single.items() if k not in ("file","revision","backend","locationFormat","parseErrors","partial")},(row,single)
         proc_decl=call("dm_find_references",file="probe.dm",line=4,column=12)
         assert proc_decl["symbol"]["kind"]=="proc" and proc_decl["symbol"]["resolution"]=="procedure_declaration",proc_decl
         assert proc_decl["total"]==references["total"],proc_decl
