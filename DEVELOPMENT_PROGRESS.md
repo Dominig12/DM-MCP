@@ -99,3 +99,7 @@ IMPLEMENTED (pending CI): opt-in bounded temporary source copy, two sequential n
 ## Projected declaration identity and bounded reference watches
 
 IMPLEMENTED (pending CI): project versioned SymbolIds and same-line declaration columns through selected edits, compare selected tokens to intended identity, and re-probe up to 100 omitted exact plan locations and existing capture candidates. Separate mismatch/unknown/omitted counters and incomplete states. Regression extends partial field rename to require declaration mismatch and omitted-location evidence. No general AST equivalence or mandatory apply gate.
+
+## Semantic apply gate
+
+IMPLEMENTED (pending CI): session-local semantic validation receipt bound to plan, revision, selected edit set, output hashes, source/config manifest, DME and native worker hash. Optional ID on both apply APIs; operator opt-in mandatory policy. Recheck fingerprint under the write gate before journal/replacement, refuse inconsistent or mismatched receipts, invalidate after replacement/new plan/new check. Existing partial mode retained without receipt unless strict policy enabled; rollback unaffected. Regression covers inconsistent and wrong receipts and changed selection, not yet successful strict-mode application. No full equivalence or external writer exclusion.

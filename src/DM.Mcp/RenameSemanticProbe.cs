@@ -128,6 +128,22 @@ internal static class RenameSemanticProbe
         }
         return sources.OrderBy(s=>s.file,StringComparer.Ordinal).ToArray();
     }
+    private static async Task<string> WorkerHash(string executable,CancellationToken token)
+    {
+        await using var stream=new FileStream(executable,FileMode.Open,FileAccess.Read,FileShare.Read,65536,true);
+        return Convert.ToHexStringLower(await SHA256.HashDataAsync(stream,token));
+    }
+    private static string Fingerprint(Source[] sources,string dme,string executable,string workerHash)
+        =>Hash(JsonSerializer.SerializeToUtf8Bytes(new {schema=1,sources,dme,executable,workerHash}));
+    // Called inside the cooperating workspace write gate, without acquiring it again.
+    internal static async Task<bool> MatchesFingerprint(Workspace workspace,string fingerprint,CancellationToken token)
+    {
+        var executable=workspace.Tool("dm-mcp-tree","DM_MCP_TREE");
+        if(!Path.IsPathFullyQualified(executable)||!File.Exists(executable))return false;
+        var dme=Relative(workspace.Root,workspace.Dme());
+        var sources=await Scan(workspace.Root,null,token);
+        return Fingerprint(sources,dme,executable,await WorkerHash(executable,token))==fingerprint;
+    }
     private static async Task<Observation> Parse(Workspace workspace,string executable,string copy,string dme,Edit[] edits,Watch[] watches,bool after,CancellationToken token)
     {
         var psi=workspace.StartInfo(executable,[Path.Combine(copy,dme)]);
@@ -190,6 +206,7 @@ internal static class RenameSemanticProbe
                 temporary=Directory.CreateTempSubdirectory("dm-mcp-rename-");
                 var copy=temporary.FullName;
                 if(Inside(workspace.Root,copy)){report=Report("unsupported","Temporary directory is inside the workspace.");return true;}
+                var analyzerHash=await WorkerHash(executable,ct);
                 var sources=await Scan(workspace.Root,copy,ct);
                 var manifest=sources.ToDictionary(s=>s.file,Paths);
                 if(expected.Any(e=>!manifest.TryGetValue(e.Key,out var source)||source.sha256!=e.Value))
@@ -228,7 +245,8 @@ internal static class RenameSemanticProbe
                     await File.WriteAllBytesAsync(Path.Combine(copy,e.Key),e.Value,ct);
                 var modified=await Parse(workspace,executable,copy,dme,edits,watchArray,true,ct);
                 var final=await Scan(workspace.Root,null,ct);
-                if(workspace.CurrentRevision!=revision||!sources.SequenceEqual(final))
+                if(workspace.CurrentRevision!=revision||!sources.SequenceEqual(final)||
+                    !Paths.Equals(dme,Relative(workspace.Root,workspace.Dme()))||analyzerHash!=await WorkerHash(executable,ct))
                 {report=Report("stale","Workspace sources changed during isolated validation.");return true;}
                 var baselineById=baseline.bindings.ToDictionary(b=>b.id);
                 var modifiedById=modified.bindings.ToDictionary(b=>b.id);
@@ -263,7 +281,7 @@ internal static class RenameSemanticProbe
                     mismatches>0||groups>1||declarationMismatches>0||watchMismatches>0?"binding_mismatch_observed":
                     modified.annotationErrors>0||projectedTarget is null||unknownWatches>0||omittedWatches>0?"incomplete":"selected_bindings_consistent";
                 report=new {status,complete=false,workspaceWritesPerformed=false,sourceFiles=sources.Length,
-                    sourceBytes=sources.Sum(s=>s.bytes),baseline=new {baseline.fatal,baseline.errors,baseline.annotationErrors,observedInputs=baseline.inputs.Length,baseline.external,baseline.unresolved},
+                    sourceBytes=sources.Sum(s=>s.bytes),inputFingerprint=Fingerprint(sources,dme,executable,analyzerHash),baseline=new {baseline.fatal,baseline.errors,baseline.annotationErrors,observedInputs=baseline.inputs.Length,baseline.external,baseline.unresolved},
                     modified=new {modified.fatal,modified.errors,modified.annotationErrors,observedInputs=modified.inputs.Length,modified.external,modified.unresolved},
                     inputsMatch,inputsCovered,bindingMismatches=mismatches,afterBindingGroups=groups,items=comparisons,
                     projectedTargetSymbolId=projectedTarget,declarationMismatches,

@@ -22,6 +22,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
     (root/"inactive.dm").write_text('// deliberately not included\n',encoding="utf-8")
     env=dict(os.environ,DM_MCP_ROOT=str(root),DM_MCP_TOOL_GROUPS="all")
     env["DM_MCP_ALLOW_REFACTOR_WRITE"]="1"
+    env.pop("DM_MCP_REQUIRE_SEMANTIC_REFACTOR",None)
     env["DM_MCP_REFACTOR_JOURNAL_DIR"]=journal_dir
     for key in ("DM_MCP_CONFIG","DM_MCP_DME","DM_MCP_NAVIGATION_BACKEND","DM_MCP_SEMANTIC_RESIDENCY"):env.pop(key,None)
     p=subprocess.Popen([exe],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,encoding="utf-8",env=env)
@@ -519,6 +520,19 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         watches=semantic["watchedReferences"]
         assert watches["total"]>=1 and any(w["reason"]=="unselected_plan_location" and w["beforeMatchesExpected"] for w in watches["items"]),watches
         assert watches["mismatches"]>=1,watches
+        validation=isolated["semanticValidation"]
+        assert validation["id"] and not validation["eligible"],validation
+        gate_args=dict(planId=plan["id"],editIds=[chosen[0]["id"]],
+            expectedAfterSha256=dry["files"][0]["afterSha256"],acknowledgePartialRename=True)
+        refused=call("dm_apply_rename_patch",**gate_args,semanticValidationId=validation["id"])
+        assert refused["status"]=="precondition_failed" and refused["detail"]=="semantic_validation_not_consistent" and not refused["writesPerformed"],refused
+        wrong_receipt=call("dm_apply_rename_patch",**gate_args,semanticValidationId="wrong")
+        assert wrong_receipt["status"]=="precondition_failed" and wrong_receipt["detail"]=="semantic_validation_missing_or_mismatched",wrong_receipt
+        different_ids=[e["id"] for e in plan["edits"] if e["file"]=="probe.dm"]
+        assert different_ids,plan
+        refused=call("dm_apply_rename_patch",planId=plan["id"],editIds=different_ids,
+            expectedAfterSha256="0"*64,acknowledgePartialRename=True,semanticValidationId=validation["id"])
+        assert refused["detail"]=="semantic_validation_missing_or_mismatched" and not refused["writesPerformed"],refused
         assert before_rename==((root/"probe.dm").read_bytes(),(root/"other.dm").read_bytes())
         import hashlib
         data=before_rename[1]

@@ -230,13 +230,13 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> PrepareRenamePatch(string file,int line,int column,string newName,string[]? referenceFiles=null,long? expectedRevision=null,CancellationToken cancellationToken=default)
         =>workspace.RenamePatches.Prepare(file,line,column,newName,referenceFiles,expectedRevision,cancellationToken);
 
-    [McpServerTool(Name = "dm_apply_rename_patch"), Description("Apply explicitly reviewed edit IDs to one source file only. Requires DM_MCP_ALLOW_REFACTOR_WRITE=1, acknowledgePartialRename=true, and expectedAfterSha256 from dry-run validation. Rechecks all plan hashes and revision before staged replacement. Consumes plan on success. Not a complete semantic rename or multi-file transaction.")]
-    public Task<string> ApplyRenamePatch(string planId,int[] editIds,string expectedAfterSha256,bool acknowledgePartialRename=false,CancellationToken cancellationToken=default)
-        =>workspace.RenamePatches.Apply(planId,editIds,expectedAfterSha256,acknowledgePartialRename,cancellationToken);
+    [McpServerTool(Name = "dm_apply_rename_patch"), Description("Apply explicitly reviewed edit IDs to one source file only. Requires DM_MCP_ALLOW_REFACTOR_WRITE=1, acknowledgePartialRename=true, and expectedAfterSha256 from dry-run validation. Rechecks all plan hashes and revision before staged replacement. Optional semanticValidationId binds the latest consistent semantic check; required when DM_MCP_REQUIRE_SEMANTIC_REFACTOR=1. Consumes plan on success. Not a complete semantic rename or multi-file transaction.")]
+    public Task<string> ApplyRenamePatch(string planId,int[] editIds,string expectedAfterSha256,bool acknowledgePartialRename=false,string? semanticValidationId=null,CancellationToken cancellationToken=default)
+        =>workspace.RenamePatches.Apply(planId,editIds,expectedAfterSha256,acknowledgePartialRename,cancellationToken,semanticValidationId);
 
-    [McpServerTool(Name = "dm_apply_rename_transaction"), Description("Apply reviewed edits spanning 2..8 files with required persistent recovery journal. Supply exact file-to-afterSha256 mapping from dry run. Requires explicit write permission and partial-coverage acknowledgement. File-by-file replacement may be interrupted; inspect journal and explicitly roll back. Not atomic across files.")]
-    public Task<string> ApplyRenameTransaction(string planId,int[] editIds,Dictionary<string,string> expectedAfterHashes,bool acknowledgePartialRename=false,CancellationToken cancellationToken=default)
-        =>workspace.RenamePatches.ApplyTransaction(planId,editIds,expectedAfterHashes,acknowledgePartialRename,cancellationToken);
+    [McpServerTool(Name = "dm_apply_rename_transaction"), Description("Apply reviewed edits spanning 2..8 files with required persistent recovery journal. Supply exact file-to-afterSha256 mapping from dry run. Requires explicit write permission and partial-coverage acknowledgement. Optional semanticValidationId is required in strict semantic mode. File-by-file replacement may be interrupted; inspect journal and explicitly roll back. Not atomic across files.")]
+    public Task<string> ApplyRenameTransaction(string planId,int[] editIds,Dictionary<string,string> expectedAfterHashes,bool acknowledgePartialRename=false,string? semanticValidationId=null,CancellationToken cancellationToken=default)
+        =>workspace.RenamePatches.ApplyTransaction(planId,editIds,expectedAfterHashes,acknowledgePartialRename,cancellationToken,semanticValidationId);
 
     [McpServerTool(Name = "dm_refactor_recovery_status"), Description("Inspect the optional persistent recovery journal and compare each current source hash to the original and applied hashes. No automatic source recovery.")]
     public Task<string> RefactorRecoveryStatus(CancellationToken cancellationToken=default)
@@ -250,7 +250,7 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> RollbackRenamePatch(string rollbackId,long expectedRevision,bool acknowledgeRollback=false,CancellationToken cancellationToken=default)
         =>workspace.RenamePatches.Rollback(rollbackId,expectedRevision,acknowledgeRollback,cancellationToken);
 
-    [McpServerTool(Name = "dm_validate_rename_patch"), Description("Dry-run explicitly selected candidate edit IDs from the latest rename plan. Recheck revision, hashes, token ranges and non-overlap; compute resulting SHA-256. Optional semanticCheck performs two fresh native parses of a bounded temporary source copy and probes selected token identities plus bounded omitted-plan and capture-candidate references. No workspace writes, full semantic equivalence or application authorization.")]
+    [McpServerTool(Name = "dm_validate_rename_patch"), Description("Dry-run explicitly selected candidate edit IDs from the latest rename plan. Recheck revision, hashes, token ranges and non-overlap; compute resulting SHA-256. Optional semanticCheck performs two fresh native parses of a bounded temporary source copy and probes selected token identities plus bounded omitted-plan and capture-candidate references. Returns a session-local semanticValidation ID when semanticCheck=true; a consistent result is eligible for the optional application gate, not independent write authorization or proof of full equivalence.")]
     public Task<string> ValidateRenamePatch(string planId,int[] editIds,bool semanticCheck=false,CancellationToken cancellationToken=default)
         =>workspace.RenamePatches.Validate(planId,editIds,cancellationToken,semanticCheck);
 

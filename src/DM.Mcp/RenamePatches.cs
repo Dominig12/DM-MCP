@@ -15,6 +15,10 @@ internal sealed class RenamePatches(Workspace workspace)
     private sealed record Plan(string id,long revision,string symbolId,string oldName,string newName,string originFile,string originSha256,
         Edit[] edits,JsonElement coverage,JsonElement collisionHints,JsonElement scopeConflicts,int totalLocations,int omittedLocations);
     private Plan? latest;
+    private sealed record SemanticReceipt(string id,string planId,long revision,int[] editIds,
+        Dictionary<string,string> afterHashes,string status,string? inputFingerprint);
+    private SemanticReceipt? semanticReceipt;
+    private static bool RequireSemanticValidation=>Environment.GetEnvironmentVariable("DM_MCP_REQUIRE_SEMANTIC_REFACTOR")=="1";
     private readonly RenameRecoveryJournal journal=new(workspace);
     private RenameUndoReceipt? undo;
     private sealed record WriteEntry(string file,string beforeSha256,byte[] bytes);
@@ -53,6 +57,7 @@ internal sealed class RenamePatches(Workspace workspace)
                 newName,origin.GetProperty("file").GetString()!,origin.GetProperty("sha256").GetString()!,
                 edits.ToArray(),preview.GetProperty("nativeCoverage").Clone(),preview.GetProperty("collisionHints").Clone(),
                 preview.GetProperty("scopeConflicts").Clone(),total,Math.Max(0,total-edits.Count));
+            semanticReceipt=null;
             return JsonSerializer.Serialize(new {status="review_required",plan=latest,safeToApply=false,writesPerformed=false,
                 coverage="One bounded native rename preview; omitted locations and unsearched references may exist. Global name collision hints are not a scope proof. IDs are session-local and a new successful plan replaces the previous one."});
         }
@@ -99,17 +104,17 @@ internal sealed class RenamePatches(Workspace workspace)
     internal Task<string> Validate(string planId,int[] editIds,CancellationToken token,bool semanticCheck=false)
         =>Process(planId,editIds,null,null,false,token,semanticCheck);
 
-    internal Task<string> Apply(string planId,int[] editIds,string expectedAfterSha256,bool acknowledgePartialRename,CancellationToken token)
+    internal Task<string> Apply(string planId,int[] editIds,string expectedAfterSha256,bool acknowledgePartialRename,CancellationToken token,string? semanticValidationId=null)
     {
         if(Environment.GetEnvironmentVariable("DM_MCP_ALLOW_REFACTOR_WRITE")!="1")
             throw new InvalidOperationException("Refactoring writes disabled. Set DM_MCP_ALLOW_REFACTOR_WRITE=1 explicitly.");
         if(!acknowledgePartialRename)throw new ArgumentException("Explicit acknowledgement of partial rename coverage is required.");
         if(expectedAfterSha256 is null||expectedAfterSha256.Length!=64||expectedAfterSha256.Any(c=>!char.IsAsciiHexDigit(c)))
             throw new ArgumentException("Supply the expected afterSha256 from the reviewed dry run.");
-        return Process(planId,editIds,expectedAfterSha256.ToLowerInvariant(),null,true,token);
+        return Process(planId,editIds,expectedAfterSha256.ToLowerInvariant(),null,true,token,semanticValidationId:semanticValidationId);
     }
 
-    internal Task<string> ApplyTransaction(string planId,int[] editIds,Dictionary<string,string> expectedAfterHashes,bool acknowledgePartialRename,CancellationToken token)
+    internal Task<string> ApplyTransaction(string planId,int[] editIds,Dictionary<string,string> expectedAfterHashes,bool acknowledgePartialRename,CancellationToken token,string? semanticValidationId=null)
     {
         if(!WriteEnabled)throw new InvalidOperationException("Refactoring writes disabled.");
         if(!acknowledgePartialRename)throw new ArgumentException("Explicit acknowledgement of partial rename coverage is required.");
@@ -118,10 +123,10 @@ internal sealed class RenamePatches(Workspace workspace)
             expectedAfterHashes.Any(e=>string.IsNullOrWhiteSpace(e.Key)||e.Value is null||e.Value.Length!=64||e.Value.Any(c=>!char.IsAsciiHexDigit(c))))
             throw new ArgumentException("Supply the exact file-to-afterSha256 mapping from the reviewed dry run (2..8 files).");
         var hashes=expectedAfterHashes.ToDictionary(e=>e.Key,e=>e.Value.ToLowerInvariant(),Paths);
-        return Process(planId,editIds,null,hashes,true,token);
+        return Process(planId,editIds,null,hashes,true,token,semanticValidationId:semanticValidationId);
     }
 
-    private async Task<string> Process(string planId,int[] editIds,string? expectedAfterSha256,Dictionary<string,string>? expectedAfterHashes,bool apply,CancellationToken token,bool semanticCheck=false)
+    private async Task<string> Process(string planId,int[] editIds,string? expectedAfterSha256,Dictionary<string,string>? expectedAfterHashes,bool apply,CancellationToken token,bool semanticCheck=false,string? semanticValidationId=null)
     {
         if(editIds is null||editIds.Length is <1 or >MaxEdits||editIds.Distinct().Count()!=editIds.Length)
             throw new ArgumentException("Select one to 100 distinct edit IDs.");
@@ -138,7 +143,9 @@ internal sealed class RenamePatches(Workspace workspace)
             string Report(string status,string? detail=null,object? files=null,object? semantic=null)=>JsonSerializer.Serialize(new {
                 status,detail,planId=plan.id,plan.revision,currentRevision=workspace.CurrentRevision,plan.symbolId,
                 selectedEdits=editIds.Length,files,safeToApply=false,writesPerformed=false,
-                semanticWriteBlocked,plan.scopeConflicts,semantic,
+                semanticWriteBlocked,plan.scopeConflicts,semantic,semanticValidationRequired=RequireSemanticValidation,
+                semanticValidation=semanticCheck&&semanticReceipt?.planId==plan.id?new {semanticReceipt.id,semanticReceipt.status,
+                    eligible=semanticReceipt.status=="selected_bindings_consistent"&&semanticReceipt.inputFingerprint is not null}:null,
                 coverage="Text validation is separate from semantic conflict evidence. Reported blockers prevent writes; absence of blockers does not prove semantic completeness or exclude concurrent external writes."});
             var selected=plan.edits.Where(e=>editIds.Contains(e.id)).ToArray();
             if(selected.Length!=editIds.Length)throw new ArgumentException("Unknown edit ID in current plan.");
@@ -151,6 +158,18 @@ internal sealed class RenamePatches(Workspace workspace)
             if(apply&&semanticWriteBlocked)
                 return Report("precondition_failed",plan.scopeConflicts.TryGetProperty("kind",out var conflictKind)&&conflictKind.GetString()=="parameter"
                     ?"same_procedure_parameter_conflict":"same_owner_member_conflict");
+            SemanticReceipt? checkedReceipt=null;
+            if(semanticCheck)semanticReceipt=null;
+            if(apply&&(RequireSemanticValidation||semanticValidationId is not null))
+            {
+                if(string.IsNullOrWhiteSpace(semanticValidationId))return Report("precondition_failed","semantic_validation_required");
+                checkedReceipt=semanticReceipt;
+                if(checkedReceipt is null||checkedReceipt.id!=semanticValidationId||checkedReceipt.planId!=plan.id||
+                    checkedReceipt.revision!=plan.revision||!checkedReceipt.editIds.SequenceEqual(editIds.OrderBy(id=>id)))
+                    return Report("precondition_failed","semantic_validation_missing_or_mismatched");
+                if(checkedReceipt.status!="selected_bindings_consistent"||checkedReceipt.inputFingerprint is null)
+                    return Report("precondition_failed","semantic_validation_not_consistent");
+            }
             try
             {
                 var expected=new Dictionary<string,string>(Paths){{plan.originFile,plan.originSha256}};
@@ -213,14 +232,22 @@ internal sealed class RenamePatches(Workspace workspace)
                         .Select(e=>new RenameSemanticProbe.Edit(e.id,e.file,e.line,e.startColumn,e.endColumnExclusive,e.newText.Length)).ToArray();
                     var semantic=await RenameSemanticProbe.Check(workspace,plan.revision,plan.symbolId,plan.newName,expected,proposed,probes,unselected,plan.scopeConflicts,ct);
                     if(workspace.CurrentRevision!=plan.revision)return Report("stale","workspace_revision_changed");
+                    var evidence=JsonSerializer.SerializeToElement(semantic);
+                    var semanticStatus=evidence.GetProperty("status").GetString()??"incomplete";
+                    var fingerprint=evidence.TryGetProperty("inputFingerprint",out var fp)&&fp.ValueKind==JsonValueKind.String?fp.GetString():null;
+                    semanticReceipt=new(Guid.NewGuid().ToString("N"),plan.id,plan.revision,editIds.OrderBy(id=>id).ToArray(),
+                        proposed.ToDictionary(e=>e.Key,e=>Hash(e.Value),Paths),semanticStatus,fingerprint);
                     return Report("text_preconditions_verified",files:files,semantic:semantic);
                 }
+                if(checkedReceipt is not null&&(checkedReceipt.afterHashes.Count!=writes.Count||
+                    writes.Any(w=>!checkedReceipt.afterHashes.TryGetValue(w.file,out var h)||h!=Hash(w.bytes))))
+                    return Report("precondition_failed","semantic_validation_output_mismatch");
                 var pendingUndo=new RenameUndoReceipt(Guid.NewGuid().ToString("N"),plan.id,originals.ToArray());
                 using var lease=journal.Open();
                 if(lease is null&&writes.Count!=1)throw new InvalidOperationException("Multi-file application requires persistent recovery.");
                 if(lease is not null&&await lease.Load(ct) is not null)
                     return Report("precondition_failed","outstanding_recovery_journal");
-                var outcome=await ReplaceBatch(plan.revision,expected,writes,lease,pendingUndo,ct);
+                var outcome=await ReplaceBatch(plan.revision,expected,writes,lease,pendingUndo,ct,checkedReceipt?.inputFingerprint);
                 if(outcome.written==0&&!outcome.journalSaved)
                     return Report("precondition_failed",outcome.failure);
                 // Any persisted receipt must be discoverable even if no source
@@ -229,6 +256,7 @@ internal sealed class RenamePatches(Workspace workspace)
                     detail=outcome.failure,planId=plan.id,plan.revision,currentRevision=workspace.CurrentRevision,
                     plan.symbolId,selectedEdits=editIds.Length,files,writesPerformed=outcome.written>0,safeToApply=false,
                     replacedFiles=outcome.written,journalRetained=outcome.journalSaved,
+                    semanticValidationId=checkedReceipt?.id,semanticValidationUsed=checkedReceipt is not null,
                     rollbackId=pendingUndo.id,rollbackScope=lease is null?"latest_successful_application_in_this_session":"persistent_workspace_journal",
                     coverage="Staged file-by-file replacements, not an atomic tree transaction. Persistent receipts preserve originals for interrupted multi-file operations. No complete semantic rename or external writer exclusion."});
             }
@@ -243,7 +271,7 @@ internal sealed class RenamePatches(Workspace workspace)
     // known file hashes before every move instead of ignoring revision drift
     // silently. This is not a filesystem-wide transaction.
     private async Task<WriteOutcome> ReplaceBatch(long revision,Dictionary<string,string> expected,
-        List<WriteEntry> writes,RenameRecoveryJournal.Lease? lease,RenameUndoReceipt? save,CancellationToken token)
+        List<WriteEntry> writes,RenameRecoveryJournal.Lease? lease,RenameUndoReceipt? save,CancellationToken token,string? semanticFingerprint=null)
     {
         int written=0;bool journalSaved=false;string? failure=null;
         var temps=new List<(WriteEntry entry,string full,string temp)>();
@@ -270,6 +298,8 @@ internal sealed class RenamePatches(Workspace workspace)
                     }
                     if(!OperatingSystem.IsWindows())File.SetUnixFileMode(temp,File.GetUnixFileMode(full));
                 }
+                if(semanticFingerprint is not null&&!await RenameSemanticProbe.MatchesFingerprint(workspace,semanticFingerprint,ct))
+                {failure="semantic_validation_inputs_changed";semanticReceipt=null;return false;}
                 if(!await Matches(ct)||workspace.CurrentRevision!=revision||!WriteEnabled)return false;
                 if(lease is not null&&save is not null)
                 {
@@ -284,13 +314,14 @@ internal sealed class RenamePatches(Workspace workspace)
                     File.Move(item.temp,item.full,true);
                     written++;
                     latest=null;
+                    semanticReceipt=null;
                     undo=save;
                     workspace.Invalidate();
                     observed[item.entry.file]=Hash(item.entry.bytes);
                 }
                 return true;
             },token);
-            if(!completed)failure="final_write_preconditions_failed";
+            if(!completed)failure??="final_write_preconditions_failed";
         }
         catch(OperationCanceledException) when(written>0||journalSaved)
         {failure="interrupted_after_recovery_prepared";}
