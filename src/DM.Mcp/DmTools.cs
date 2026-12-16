@@ -171,7 +171,7 @@ public sealed class DmTools(Workspace workspace)
         return includeSourceRanges?await TypeMoveSourceRanges.Enrich(workspace,preview,true,cancellationToken):preview;
     }
 
-    [McpServerTool(Name = "dm_prepare_type_move_text_plan"), Description("Stage a bounded partial type-move dry run from internally verified declaration, expression and simple typed field/parameter ranges. Aggregates up to four pages per inventory, including folded constant evidence, deduplicates edits and calculates output hashes with the shared text engine. Optional semanticCheck trials the partial candidate set in an isolated copy and compares type paths, parent edges and member inventories. No plan ID, semantic authorization, maps or source writes.")]
+    [McpServerTool(Name = "dm_prepare_type_move_text_plan"), Description("Stage a bounded partial type-move dry run from internally verified declaration, expression, simple typed field/parameter and explicit parent_type ranges. Aggregates up to four pages per inventory, including folded constant evidence, deduplicates edits and calculates output hashes with the shared text engine. Optional semanticCheck trials the partial candidate set in an isolated copy and compares type paths, parent edges and member inventories. No plan ID, semantic authorization, maps or source writes.")]
     public async Task<string> PrepareTypeMoveTextPlan(string path,string destinationPath,long? expectedRevision=null,bool semanticCheck=false,CancellationToken cancellationToken=default)
     {
         var preview=await TypeMoveTextPlan.Build(workspace,path,destinationPath,expectedRevision,cancellationToken);

@@ -227,3 +227,7 @@ IMPLEMENTED (pending CI): TypeMoveTextPlan stages verified typed field/parameter
 ## Type Move: explicit parent_type migration candidates
 
 IMPLEMENTED (pending CI): typed dependency inventory includes an own source-backed parent_type expression when its actual direct parent moves. Exact single-line literal parent assignment plus independent native type identity/role produces a physical candidate, staged by the same multi-page plan. Existing fixture checks external inheritance dependency projection and presence in staged edits; isolated mismatch reports check no external parent edge drift when modified parse succeeds. Implicit parent selection, computed assignments and repeated type headers remain review-only. No writes or receipt. Third commit in dev integration batch.
+
+## Batched dev integration
+
+The persistent dev branch contains three implementation commits (69d54b6, d9e9c5d, 7856ddc) and this contract/documentation reconciliation. Main is integrated only at batch boundaries via a non-forced fast-forward lease; both existing CI workflows trigger on main. At review, f9dfc7e workflows had failed at native resource compilation; serialization repair included in the batch. No local execution or CI success is claimed for the new batch. Both branches retain the same history after successful integration.
