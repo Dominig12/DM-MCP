@@ -318,6 +318,11 @@ with tempfile.TemporaryDirectory() as temp:
     (root/"consumer.dm").write_text("/datum/impact_probe\n    var/value = IMPACT_ROOT\n",encoding="utf-8")
     env["DM_MCP_ROOT"]=str(root)
     with Host() as h:
+        saved_impact=h.call("dm_snapshot_capture")["snapshot"]
+        projection=saved_impact["replacementCandidates"]
+        assert projection["definitions"]>=3 and projection["uses"]>=1 and projection["edges"]>=2,projection
+        assert len(projection["fingerprint"])==64,projection
+    with Host() as h:
         baseline=h.call("dm_get_macro_dependencies",name="IMPACT_LEAF",direction="incoming")
         revision=baseline["revision"]
         started=h.call("dm_index_status")["graphStarts"]
@@ -337,4 +342,32 @@ with tempfile.TemporaryDirectory() as temp:
         assert row["candidateUseAnnotations"]==1 and row["witness"]==["IMPACT_LEAF","IMPACT_MIDDLE","IMPACT_ROOT"],row
         assert all(not edge["targetDefinitionResolved"] for edge in row["witnessEdges"]),row
         assert h.call("dm_index_status")["graphStarts"]==started,impact
+    with Host() as h:
+        assert h.call("dm_index_status")["graphStarts"]==0
+        diff=h.call("dm_snapshot_compare",expectedSnapshot=saved_impact["id"])
+        candidate=diff["replacementCandidateImpact"]
+        assert candidate["rootMacroNames"]==1 and candidate["candidateDependentNames"]==2,candidate
+        assert not candidate["complete"] and not candidate["semanticReuseAllowed"] and not diff["semanticReuseAllowed"],diff
+        row=next(row for row in candidate["files"]["items"] if row["file"]=="consumer.dm")
+        assert row["candidateUseAnnotations"]==1 and row["witness"]==["IMPACT_LEAF","IMPACT_MIDDLE","IMPACT_ROOT"],row
+        assert h.call("dm_index_status")["graphStarts"]==0,diff
+        snapshot_path=next(path for path in storage.glob("dm-mcp-*.json")
+            if json.loads(path.read_bytes())["root"]==str(root))
+        raw=snapshot_path.read_bytes()
+        tampered=json.loads(raw)
+        tampered["replacementCandidates"]["edges"][0]["to"]="ALTERED_MACRO"
+        snapshot_path.write_text(json.dumps(tampered),encoding="utf-8")
+        try:
+            h.deny("dm_snapshot_compare")
+        finally:
+            snapshot_path.write_bytes(raw)
+        legacy=json.loads(raw)
+        del legacy["replacementCandidates"]
+        del legacy["replacementCandidateFingerprint"]
+        snapshot_path.write_text(json.dumps(legacy),encoding="utf-8")
+        try:
+            legacy_diff=h.call("dm_snapshot_compare")
+            assert legacy_diff["replacementCandidateImpact"] is None and not legacy_diff["semanticReuseAllowed"],legacy_diff
+        finally:
+            snapshot_path.write_bytes(raw)
     print("Persistent snapshot, semantic dependency and cross-process invalidation checks passed",flush=True)
