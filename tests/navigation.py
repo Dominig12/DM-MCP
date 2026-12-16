@@ -409,6 +409,27 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         rename=call("dm_prepare_rename",file="probe.dm",line=5,column=17,newName="probe_value_new",referenceFiles=["other.dm"])
         assert rename["backend"]=="native" and rename["resolved"] and not rename["safeToApply"] and not rename["writesPerformed"],rename
         assert rename["nativeCoverage"]["referenceTotal"]==2,rename
+        assert rename["scopeConflicts"]["status"]=="no_member_conflicts_observed" and not rename["scopeConflicts"]["complete"],rename
+        inherited_conflict=call("dm_prepare_rename",file="probe.dm",line=5,column=17,newName="child_a_value",referenceFiles=["other.dm"])
+        scope=inherited_conflict["scopeConflicts"]
+        assert scope["status"]=="review_required" and scope["blockingConflicts"]==0,scope
+        assert any(row["relation"]=="descendant" and row["owner"]=="/datum/probe/child_a" and row["name"]=="child_a_value" for row in scope["items"]),scope
+        source_lines=(root/"probe.dm").read_text(encoding="utf-8").splitlines()
+        proc_line=next(i for i,v in enumerate(source_lines,1) if "return src.probe_run()" in v)
+        proc_col=source_lines[proc_line-1].index("probe_run")+2
+        proc_conflict=call("dm_prepare_rename",file="probe.dm",line=proc_line,column=proc_col,newName="invoke_probe")
+        scope=proc_conflict["scopeConflicts"]
+        assert scope["status"]=="blocking_conflict" and scope["blockingConflicts"]==1,scope
+        assert any(row["relation"]=="same_owner" and row["name"]=="invoke_probe" and row["blocking"] for row in scope["items"]),scope
+        assert any(row["relation"]=="descendant" and row["reason"]=="old_procedure_family" for row in scope["items"]),scope
+        blocked=call("dm_prepare_rename_patch",file="probe.dm",line=proc_line,column=proc_col,newName="invoke_probe")["plan"]
+        assert blocked["scopeConflicts"]["blockingConflicts"]==1,blocked
+        blocked_ids=[e["id"] for e in blocked["edits"] if e["file"]=="probe.dm"]
+        assert blocked_ids,blocked
+        blocked_dry=call("dm_validate_rename_patch",planId=blocked["id"],editIds=blocked_ids)
+        assert blocked_dry["status"]=="text_preconditions_verified",blocked_dry
+        blocked_apply=call("dm_apply_rename_patch",planId=blocked["id"],editIds=blocked_ids,expectedAfterSha256=blocked_dry["files"][0]["afterSha256"],acknowledgePartialRename=True)
+        assert blocked_apply["status"]=="precondition_failed" and blocked_apply["detail"]=="same_owner_member_conflict" and not blocked_apply["writesPerformed"],blocked_apply
         exact=[v for v in rename["locations"]["items"] if v["status"]=="exact_token_candidate"]
         assert any(v["file"]=="probe.dm" and v["line"]==5 for v in exact),rename
         assert any(v["file"]=="other.dm" and v["line"]==2 for v in exact),rename

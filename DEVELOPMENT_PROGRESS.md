@@ -50,7 +50,7 @@ CI_VERIFIED (ee6a0e1; [build/test/release](https://github.com/Dominig12/DM-MCP/a
 
 ## Reviewed rename patch planning
 
-IMPLEMENTED (pending CI): session-local immutable native SymbolId plan, exact-token candidates, explicit edit selection and dry-run validation of original file hashes, ranges and non-overlap with resulting SHA-256 values. No source writes, no automatic application and no complete semantic rename guarantee. Added integration assertions for independently calculated result hash, no writes, wrong plan ID and revision invalidation.
+CI_VERIFIED (ddf84be; [build/test/release](https://github.com/Dominig12/DM-MCP/actions/runs/49729678983), [BlueMoon](https://github.com/Dominig12/DM-MCP/actions/runs/49729679154)): session-local immutable native SymbolId plan, exact-token candidates, explicit edit selection and dry-run validation of original file hashes, ranges and non-overlap with resulting SHA-256 values. No source writes, no automatic application and no complete semantic rename guarantee. Added integration assertions for independently calculated result hash, no writes, wrong plan ID and revision invalidation.
 
 ## Authorized single-file rename application
 
@@ -67,3 +67,7 @@ IMPLEMENTED (pending CI): opt-in external write-ahead journal, bounded original 
 ## Recoverable multi-file rename transactions
 
 IMPLEMENTED (pending CI): schema 2 journal with schema 1 compatibility, mandatory persistent originals for two to eight reviewed files, exact per-file output hash guards, bounded staging and file-by-file replacement, per-file recovery states and guarded partial rollback. Integration tests exercise multi-file success, wrong reviewed hash rejection, simulated mixed state and conflict refusal. Not atomic across files; real interruption and power-loss behavior not verified.
+
+## Member-scope rename conflicts
+
+IMPLEMENTED (pending CI): native exact-name same-kind member conflict evidence anchored to actual declaration owner and inheritance. Same-owner existing member blocks write operations; ancestor/descendant names and old procedure family are review evidence. Bounded scans and explicit unsupported lexical/macro/dynamic scope coverage. Regression tests cover descendant conflict, same-owner procedure collision and refusal to apply a text-valid conflicting plan. No complete rename safety proof.

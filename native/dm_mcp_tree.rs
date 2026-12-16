@@ -60,6 +60,110 @@ fn member(ctx: &dm::Context, ty: TypeRef<'_>, name: &str, proc_kind: bool) -> Op
             "location":loc(ctx,v.value.location)}))
     }
 }
+ // Exact-name member conflicts on actual inheritance edges, not lexical
+// path prefixes. This is evidence for review, not a complete rename proof.
+fn rename_member_conflicts(ctx:&dm::Context,tree:&ObjectTree,target:&Value,new_name:&str)->Result<Value,String>{
+    const MAX_TYPES:usize=100_000;
+    const MAX_WORK:usize=2_000_000;
+    const MAX_ROWS:usize=100;
+    let kind=target["kind"].as_str().unwrap_or("");
+    let old_name=target["name"].as_str().unwrap_or("");
+    if new_name.is_empty()||new_name.len()>128||!new_name.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'){
+        return Err("Invalid rename identifier".into());
+    }
+    let unsupported=|reason:&str|json!({"status":"unsupported","reason":reason,"blockingConflicts":0,
+        "total":0,"items":[],"complete":false,"lexicalScopesChecked":false});
+    if !matches!(kind,"var"|"proc"){return Ok(unsupported("Only field and procedure members are covered."));}
+    let path=target["owner"].as_str().unwrap_or("/");
+    let Some(mut declaring)=tree.find(if path=="/"{""}else{path}) else{return Ok(unsupported("Unknown member owner."));};
+    if kind=="var"{
+        // Position resolution may point at an inherited value assignment.
+        // Anchor conflict analysis to the actual original declaration.
+        let point=&target["declarationLocation"];
+        if point.is_null(){return Ok(unsupported("No source-backed field declaration."));}
+        let mut found=false;
+        for _ in 0..128{
+            if declaring.vars.get(old_name).and_then(|v|v.declaration.as_ref()).is_some_and(|d|loc(ctx,d.location)==*point){
+                found=true;break;
+            }
+            let Some(parent)=declaring.parent_type() else{break;};
+            declaring=parent;
+        }
+        if !found{return Ok(unsupported("Field declaration owner could not be verified."));}
+    }
+    let declaring_path=declaring.path.as_str();
+    let mut ancestors=HashSet::new();
+    let mut current=Some(declaring);
+    let mut ancestry_limited=false;
+    for _ in 0..128{
+        let Some(t)=current else{break;};
+        if !ancestors.insert(t.path.clone()){ancestry_limited=true;break;}
+        current=t.parent_type();
+    }
+    if current.is_some(){ancestry_limited=true;}
+    let proc_kind=kind=="proc";
+    let mut rows=Vec::new();let mut total=0usize;let mut blocking=0usize;
+    let mut related_old=0usize;let mut inspected=0usize;let mut work=0usize;
+    let mut limited=ancestry_limited;
+    let mut row_bytes=0usize;
+    // Inspect the declaration owner directly even if a large-project scan is
+    // capped; this preserves blocking evidence independently of row limits.
+    let mut add=|mut row:Value,relation:&str,reason:&str,block:bool|{
+        total+=1;if block{blocking+=1;}
+        row["relation"]=json!(relation);row["reason"]=json!(reason);row["blocking"]=json!(block);
+        let size=row.to_string().len();
+        if rows.len()<MAX_ROWS&&row_bytes+size<=40_000{row_bytes+=size;rows.push(row);}
+    };
+    if let Some(row)=member(ctx,declaring,new_name,proc_kind){
+        add(row,"same_owner","existing_member_name",true);
+    }
+    if proc_kind{
+        if let Some(p)=declaring.procs.get(old_name){
+            if p.value.len()>1{
+                if let Some(row)=member(ctx,declaring,old_name,true){
+                    related_old+=1;add(row,"same_owner","multiple_old_procedure_definitions",false);
+                }
+            }
+        }
+    }
+    for ty in tree.iter_types(){
+        inspected+=1;
+        if inspected>MAX_TYPES||work>=MAX_WORK{limited=true;break;}
+        if ty.path==declaring_path{continue;}
+        let has_new=if proc_kind{ty.procs.contains_key(new_name)}else{ty.vars.contains_key(new_name)};
+        let has_old=proc_kind&&ty.procs.contains_key(old_name);
+        if !has_new&&!has_old{continue;}
+        let relation=if ancestors.contains(&ty.path){"ancestor"}else{
+            let mut cursor=ty.parent_type();let mut descendant=false;
+            for _ in 0..128{
+                let Some(t)=cursor else{break;};
+                if work>=MAX_WORK{limited=true;break;}
+                work+=1;
+                if t.path==declaring_path{descendant=true;cursor=None;break;}
+                cursor=t.parent_type();
+            }
+            if cursor.is_some(){limited=true;}
+            if !descendant{continue;}
+            "descendant"
+        };
+        if has_new{
+            if let Some(row)=member(ctx,ty,new_name,proc_kind){add(row,relation,"existing_member_name",false);}
+        }
+        if has_old{
+            if let Some(row)=member(ctx,ty,old_name,true){
+                related_old+=1;add(row,relation,"old_procedure_family",false);
+            }
+        }
+    }
+    let omitted=total.saturating_sub(rows.len());
+    Ok(json!({"status":if blocking>0{"blocking_conflict"}else if total>0{"review_required"}else if limited{"incomplete"}else{"no_member_conflicts_observed"},
+        "owner":if declaring.is_root(){"/"}else{declaring_path},"kind":kind,"oldName":old_name,"newName":new_name,
+        "blockingConflicts":blocking,"relatedOldProcedureMembers":related_old,"total":total,"items":rows,"omitted":omitted,
+        "typesInspected":inspected.min(MAX_TYPES),"inheritanceSteps":work,"scanLimited":limited,
+        "complete":false,"lexicalScopesChecked":false,
+        "coverage":"Exact same-kind member names on declaration owner and semantic ancestors/descendants. Same-owner existing member blocks application. Ancestor/descendant names and old procedure family require review. Local/parameter shadowing, macro expansion, dynamic dispatch and changed reference binding are not checked."}))
+}
+
 fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse: &mut call_analysis::ReverseIndex, pp: &preprocessor_index::PreprocessorIndex, diagnostics: &mut diagnostics::Diagnostics, fatal: bool, resources: &mut resource_index::ResourceIndex, history: Option<&dm::preprocessor::DefineHistory>, positions: &mut position_index::PositionIndex) -> Result<Value,String> {
     let method=q["method"].as_str().ok_or("Missing method")?;
     if method=="diagnostics" {
@@ -92,10 +196,18 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse
         result["partial"]=json!(errors>0||result["annotationDiagnostics"].as_u64().unwrap_or(0)>0);
         return Ok(result);
     }
-    if matches!(method,"native_document"|"native_definition"|"native_hover"|"native_implementations"|"native_references"){
+    if matches!(method,"native_document"|"native_definition"|"native_hover"|"native_implementations"|"native_references"|"native_rename_conflicts"){
         let offset=q["offset"].as_u64().unwrap_or(0).min(u32::MAX as u64) as usize;
         let limit=q["limit"].as_u64().unwrap_or(30).clamp(1,100) as usize;
         let mut result=positions.query(ctx,tree,history.ok_or("No preprocessor history")?,q,offset,limit)?;
+        if method=="native_rename_conflicts"{
+            let options:Value=serde_json::from_str(q["name"].as_str().unwrap_or("{}")).map_err(|e|e.to_string())?;
+            let target=result["items"].as_array().and_then(|a|a.first()).cloned().unwrap_or(Value::Null);
+            let mut evidence=rename_member_conflicts(ctx,tree,&target,options["newName"].as_str().ok_or("Missing new name")?)?;
+            evidence["symbolId"]=target["symbolId"].clone();
+            evidence["annotationDiagnostics"]=result["annotationDiagnostics"].clone();
+            result=evidence;
+        }
         if matches!(method,"native_implementations"|"native_references"){
             let target=result["items"].as_array().and_then(|a|a.first()).cloned();
             let mut answer=json!({"status":result["status"],"symbol":target,"total":0,"offset":0,"items":[],

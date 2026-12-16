@@ -336,7 +336,7 @@ public sealed class Workspace : IDisposable
                 if (current != Interlocked.Read(ref revision)) continue;
                 if (answer.TryGetProperty("error", out var error))
                     return JsonSerializer.Serialize(new { error = error.GetString(), revision = current });
-                if (method is "diagnostics" or "var_context" or "var_list" or "resource_refs" or "resource_types" or "resource_names" or "pp_dependencies" or "pp_membership" or "runtime_procs" or "procedure_inventory" or "profile_coverage" or "native_symbols" or "native_type" or "native_document" or "native_definition" or "native_hover" or "native_implementations" or "native_references" or "native_reference_shard" or "data_flow" or "control_flow" or "reaching_definitions" or "dominators" or "ssa" or "interprocedural_flow" or "procedure_summary")
+                if (method is "diagnostics" or "var_context" or "var_list" or "resource_refs" or "resource_types" or "resource_names" or "pp_dependencies" or "pp_membership" or "runtime_procs" or "procedure_inventory" or "profile_coverage" or "native_symbols" or "native_type" or "native_document" or "native_definition" or "native_hover" or "native_implementations" or "native_references" or "native_rename_conflicts" or "native_reference_shard" or "data_flow" or "control_flow" or "reaching_definitions" or "dominators" or "ssa" or "interprocedural_flow" or "procedure_summary")
                 {
                     var data = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(answer.GetProperty("result").GetRawText())!;
                     data["revision"] = JsonSerializer.SerializeToElement(current);
@@ -671,8 +671,16 @@ public sealed class Workspace : IDisposable
         if(references.TryGetProperty("error",out _))return references.GetRawText();
         var symbols=await Query("native_symbols","",newName);
         if(symbols.TryGetProperty("error",out _))return symbols.GetRawText();
+        JsonElement scopeConflicts;
+        if(references.TryGetProperty("symbol",out var symbol)&&symbol.ValueKind==JsonValueKind.Object&&
+            symbol.TryGetProperty("symbolId",out var identity)&&identity.ValueKind==JsonValueKind.String)
+        {
+            scopeConflicts=await Query("native_rename_conflicts",full,JsonSerializer.Serialize(new {line,column=start+1,newName,expectedSymbolId=identity.GetString()}));
+            if(scopeConflicts.TryGetProperty("error",out _))return scopeConflicts.GetRawText();
+        }
+        else scopeConflicts=JsonSerializer.SerializeToElement(new {status="unsupported",blockingConflicts=0,complete=false,lexicalScopesChecked=false});
         var result=planner.BuildNative(source,new RenamePreview.Point(new Uri(full).AbsoluteUri,line-1,start),
-            oldName,newName,references,symbols,offset,limit,current);
+            oldName,newName,references,symbols,scopeConflicts,offset,limit,current);
         if(CurrentRevision!=current)
             return JsonSerializer.Serialize(new {error="Workspace changed during rename preview; retry.",revision=CurrentRevision});
         return result;

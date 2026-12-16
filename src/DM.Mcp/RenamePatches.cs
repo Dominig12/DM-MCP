@@ -13,7 +13,7 @@ internal sealed class RenamePatches(Workspace workspace)
     private sealed record Edit(int id,string file,string sha256,int line,int startColumn,int endColumnExclusive,
         string expectedText,string newText,string[] roles,string confidence,string reason);
     private sealed record Plan(string id,long revision,string symbolId,string oldName,string newName,string originFile,string originSha256,
-        Edit[] edits,JsonElement coverage,JsonElement collisionHints,int totalLocations,int omittedLocations);
+        Edit[] edits,JsonElement coverage,JsonElement collisionHints,JsonElement scopeConflicts,int totalLocations,int omittedLocations);
     private Plan? latest;
     private readonly RenameRecoveryJournal journal=new(workspace);
     private RenameUndoReceipt? undo;
@@ -52,7 +52,7 @@ internal sealed class RenamePatches(Workspace workspace)
             latest=new(Guid.NewGuid().ToString("N"),revision,symbol.GetString()!,preview.GetProperty("oldName").GetString()!,
                 newName,origin.GetProperty("file").GetString()!,origin.GetProperty("sha256").GetString()!,
                 edits.ToArray(),preview.GetProperty("nativeCoverage").Clone(),preview.GetProperty("collisionHints").Clone(),
-                total,Math.Max(0,total-edits.Count));
+                preview.GetProperty("scopeConflicts").Clone(),total,Math.Max(0,total-edits.Count));
             return JsonSerializer.Serialize(new {status="review_required",plan=latest,safeToApply=false,writesPerformed=false,
                 coverage="One bounded native rename preview; omitted locations and unsearched references may exist. Global name collision hints are not a scope proof. IDs are session-local and a new successful plan replaces the previous one."});
         }
@@ -146,6 +146,8 @@ internal sealed class RenamePatches(Workspace workspace)
             if(expectedAfterHashes is not null&&(selectedFiles.Count<2||!selectedFiles.SetEquals(expectedAfterHashes.Keys)))
                 throw new ArgumentException("Reviewed hash mapping must exactly match selected files.");
             if(workspace.CurrentRevision!=plan.revision)return Report("stale","workspace_revision_changed");
+            if(apply&&plan.scopeConflicts.GetProperty("blockingConflicts").GetInt32()>0)
+                return Report("precondition_failed","same_owner_member_conflict");
             try
             {
                 var expected=new Dictionary<string,string>(Paths){{plan.originFile,plan.originSha256}};

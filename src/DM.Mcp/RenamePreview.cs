@@ -157,7 +157,7 @@ internal sealed class RenamePreview(Workspace workspace)
         catch(ArgumentException){return null;}
     }
     internal string BuildNative(Source originSource,Point origin,string oldName,string newName,
-        JsonElement references,JsonElement symbols,int offset,int limit,long revision)
+        JsonElement references,JsonElement symbols,JsonElement scopeConflicts,int offset,int limit,long revision)
     {
         var definitions=new List<object>();
         var uses=new List<object>();
@@ -179,6 +179,7 @@ internal sealed class RenamePreview(Workspace workspace)
         var data=JsonSerializer.Deserialize<Dictionary<string,JsonElement>>(result)!;
         data["symbolId"]=resolved&&symbol.TryGetProperty("symbolId",out var identity)&&identity.ValueKind==JsonValueKind.String
             ?identity.Clone():JsonSerializer.SerializeToElement<string?>(null);
+        data["scopeConflicts"]=scopeConflicts.Clone();
         data["nativeCoverage"]=JsonSerializer.SerializeToElement(new {
             referenceTotal=references.TryGetProperty("total",out var total)?total.GetInt32():0,
             referenceCandidates=uses.Count,
