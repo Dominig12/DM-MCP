@@ -313,3 +313,7 @@ IMPLEMENTED (pending CI): native map fingerprints use tagged pure literal tree s
 ## DMM Type Move: combined map projection
 
 IMPLEMENTED (pending CI): complete prefab and override inventories from the same semantic revision and map SHA-256 are reconciled into one byte-preserving trial; native baseline projects both roles. Tests expect one prefab row and four override rows / six physical edits in one map, unchanged original. Build #122 failed because dmm-tools-cli lacked a direct SHA-256 dependency; corrected the pinned manifest and lockfile patch in f3e2362.
+
+## Type Move: project map discovery and unified candidate manifest
+
+IMPLEMENTED (pending CI): includeMaps opt-in on existing text-plan tool discovers bounded DMM files via shared source snapshot, trials each complete combined map inventory, collects physical byte edits and unified DM/DMM file hashes. Rechecks full observed manifest after analysis. Unverified maps remain explicit; no write authorization or joint semantic proof. Regression checks two affected maps and nine physical map edits with unchanged workspace bytes.

@@ -762,6 +762,14 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert combined_trial["baseline"]["projectedPrefabs"]==1 and combined_trial["baseline"]["projectedOverrideValues"]==3,combined_trial
         assert not combined_trial["differences"] and not combined_trial["workspaceWritesPerformed"],combined_trial
         assert (root/"type_move_overrides.dmm").read_bytes()==original_overrides,combined_trial
+        project_move=call("dm_prepare_type_move_text_plan",path="/datum/type_move_source",destinationPath="/datum/type_move_destination_parent/moved",expectedRevision=move["revision"],includeMaps=True)
+        project=project_move["projectPlan"]
+        assert project["status"]=="bounded_project_candidates" and project["affectedMaps"]==2 and project["mapEditCount"]==9,project
+        assert project["mapsInspected"] and not project["jointSemanticCheck"] and not project["safeToApply"],project
+        project_files={f["file"]:f for f in project["files"]}
+        assert project_files["type_move.dmm"]["beforeSha256"]==map_move["sha256"],project
+        assert project_files["type_move_overrides.dmm"]["afterSha256"]==combined_trial["afterSha256"],project
+        assert (root/"type_move.dmm").read_bytes()==map_bytes and (root/"type_move_overrides.dmm").read_bytes()==original_overrides,project
         assert not overrides["complete"] and not overrides["writesPerformed"] and not overrides["safeToApply"],overrides
         override_page=call("dm_get_type_move_map_references",file="type_move_overrides.dmm",path="/datum/type_move_source",destinationPath="/datum/type_move_destination_parent/moved",offset=1,limit=1,expectedRevision=overrides["revision"],expectedSha256=overrides["sha256"],overrideValues=True)
         assert override_page["references"]["items"]==override_rows[1:2],override_page

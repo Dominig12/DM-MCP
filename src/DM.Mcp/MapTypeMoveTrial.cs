@@ -6,7 +6,7 @@ using static SemanticSourceSnapshot;
 // in the current DME. Prefab and override trials remain independent.
 internal static class MapTypeMoveTrial
 {
-    private sealed record Edit(int startByte,int endByteExclusive,string expectedText,string newText,string sha256);
+    internal sealed record Edit(int startByte,int endByteExclusive,string expectedText,string newText,string sha256);
     internal static object Review(string reason)=>new {status="review_only",reason,complete=false,safeToApply=false,workspaceWritesPerformed=false};
     private static bool Complete(JsonElement map,JsonElement ranges,out int total)
     {
@@ -117,7 +117,7 @@ internal static class MapTypeMoveTrial
                 differences.Add("projectedOverrideValueCount");
             return new {status=differences.Count==0?"observed_map_shape_consistent":"map_shape_mismatch_observed",
                 beforeSha256=hash,afterSha256=changedHash,workerSha256=workerHash,edits=edits.Count,inventoryRows=total+overrideTotal,combined,prefabRows=overrideValues?0:total,overrideRows=combined?overrideTotal:overrideValues?total:0,
-                beforeBytes=original.Length,afterBytes=changed.Length,differences,baseline,actual,
+                beforeBytes=original.Length,afterBytes=changed.Length,physicalEdits=edits.OrderBy(e=>e.startByte),differences,baseline,actual,
                 overridesMigrated=(overrideValues||combined)&&differences.Count==0,complete=false,safeToApply=false,workspaceWritesPerformed=false,
                 coverage=combined?"Combined isolated map projection of prefab paths and supported override literal shapes. Preserves dictionary order and grid; no moved-DME validation.":
                     overrideValues?"Isolated override-only projection of supported literal path trees, unchanged outer prefab dictionary/order and grid. Other parsed values compared by display. No moved-DME validation.":
