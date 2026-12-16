@@ -1652,7 +1652,7 @@ impl PositionIndex{
 
     // Evidence only: the branch preprocessor annotates observed macro
     // use/definition spans but does not expose a complete expansion trace.
-    fn source_origin(f:&FileAnnotations,point:&Value,sha256:&str)->Result<Value,String>{
+    fn source_origin(f:&FileAnnotations,point:&Value,sha256:&str,pp:&super::preprocessor_index::PreprocessorIndex)->Result<Value,String>{
         let line=point["line"].as_u64().filter(|n|*n>0&&*n<=u32::MAX as u64).ok_or("Invalid line")? as u32;
         let start=point["startColumn"].as_u64().filter(|n|*n>0&&*n<=u16::MAX as u64).ok_or("Invalid startColumn")? as u16;
         let end=point["endColumnExclusive"].as_u64().filter(|n|*n>start as u64&&*n<=u16::MAX as u64).ok_or("Invalid endColumnExclusive")? as u16;
@@ -1703,13 +1703,20 @@ impl PositionIndex{
                 if span.start.file!=f.file||span.start.line!=line||span.start.column==0{continue;}
                 let name_start=span.start.column as usize-1;
                 let Some((call_end,args))=Self::macro_argument_ranges(physical,name_start,name.as_str()) else{continue;};
+                let argument_count=args.len();
+                // The pinned preprocessor splits on commas at parenthesis
+                // depth zero, not bracket depth. Do not equate our more
+                // general physical bracket candidates with its slots.
+                let slot_grammar_matches=!physical.as_bytes()[name_start..call_end].iter().any(|b|matches!(*b,b'['|b']'));
                 for (argument_index,(a,z)) in args.into_iter().enumerate(){
                     if a>=z||a>=end as usize-1||z<=start as usize-1{continue;}
                     let row=json!({"name":name,"definition":source_location(&f.context,*definition_location),
                         "kind":"physical_macro_argument_candidate","argumentIndex":argument_index,
                         "invocationStartColumn":name_start+1,"invocationEndColumnExclusive":call_end+1,
                         "argumentStartColumn":a+1,"argumentEndColumnExclusive":z+1,
-                        "argumentText":&physical[a..z],"expansionVerified":false});
+                        "argumentText":&physical[a..z],"expansionVerified":false,
+                        "parameterEvidence":pp.argument_parameter_evidence(name.as_str(),*definition_location,
+                            argument_index,argument_count,slot_grammar_matches)});
                     if argument_overlaps.contains(&row){continue;}
                     let size=row.to_string().len();
                     if argument_overlaps.len()>=16||invocation_bytes+size>16384{invocation_limited=true;break;}
@@ -1727,10 +1734,10 @@ impl PositionIndex{
             "invocationAnnotationsInspected":invocation_inspected,
             "annotationDiagnostics":f.errors,"branchIncludes":f.branch_includes,
             "complete":false,"preprocessorOriginVerified":false,"safeToApply":false,
-            "coverage":"Bounded active macro annotation overlaps and physical same-line argument candidates. No verified function-like macro identity, expansion token mapping, inactive branch coverage, or proof of direct physical token origin."}))
+            "coverage":"Bounded active macro annotation overlaps and physical same-line argument candidates. Historical definition/parameter candidates are reported when exact location and supported slot grammar match. No expansion token mapping, inactive branch coverage, or proof of direct physical token origin."}))
     }
 
-    pub(super) fn query(&mut self,ctx:&dm::Context,tree:&ObjectTree,history:&DefineHistory,q:&Value,offset:usize,limit:usize)->Result<Value,String>{
+    pub(super) fn query(&mut self,ctx:&dm::Context,tree:&ObjectTree,history:&DefineHistory,q:&Value,offset:usize,limit:usize,pp:&super::preprocessor_index::PreprocessorIndex)->Result<Value,String>{
         let path=q["path"].as_str().ok_or("Missing source file")?;
         let f=self.load(ctx,history,path)?;
         let ctx=&f.context;
@@ -1770,7 +1777,7 @@ impl PositionIndex{
                 let mut items=Vec::with_capacity(ranges.len());
                 let mut bytes=0usize;
                 for range in ranges{
-                    let row=Self::source_origin(f,range,&sha256)?;
+                    let row=Self::source_origin(f,range,&sha256,pp)?;
                     bytes+=row.to_string().len();
                     if bytes>256*1024{return Err("Source origin batch exceeds response budget".into());}
                     items.push(row);
@@ -1778,7 +1785,7 @@ impl PositionIndex{
                 return Ok(json!({"file":path,"sha256":sha256,"items":items,
                     "returned":items.len(),"annotationDiagnostics":f.errors,"complete":false,"preprocessorOriginVerified":false,"safeToApply":false}));
             }
-            let mut result=Self::source_origin(f,&point,&sha256)?;
+            let mut result=Self::source_origin(f,&point,&sha256,pp)?;
             result["file"]=json!(path);
             return Ok(result);
         }
