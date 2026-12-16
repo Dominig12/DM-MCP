@@ -747,13 +747,13 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         import time
         time.sleep(.3)
         current=call("dm_index_status")["revision"]
-        denied=call("dm_rollback_rename_patch",rollbackId=receipt,expectedRevision=current,acknowledgeRollback=True)
+        denied=call("dm_refactor_rollback",rollbackId=receipt,expectedRevision=current,acknowledgeRollback=True)
         assert denied["status"]=="precondition_failed" and not denied["writesPerformed"],denied
         assert (root/"probe.dm").read_bytes()==applied_bytes+b"\n// external change\n"
         (root/"probe.dm").write_bytes(applied_bytes)
         time.sleep(.3)
         current=call("dm_index_status")["revision"]
-        rolled=call("dm_rollback_rename_patch",rollbackId=receipt,expectedRevision=current,acknowledgeRollback=True)
+        rolled=call("dm_refactor_rollback",rollbackId=receipt,expectedRevision=current,acknowledgeRollback=True)
         assert rolled["status"]=="rolled_back" and rolled["writesPerformed"],rolled
         assert (root/"probe.dm").read_bytes()==original
         state=call("dm_refactor_recovery_status")
@@ -761,7 +761,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert call("dm_refactor_recovery_discard",rollbackId="wrong",acknowledgeDiscard=True)["status"]=="rollback_missing_or_replaced"
         assert call("dm_refactor_recovery_discard",rollbackId=receipt,acknowledgeDiscard=True)["status"]=="discarded"
         assert call("dm_refactor_recovery_status")["status"]=="empty"
-        assert call("dm_rollback_rename_patch",rollbackId=receipt,expectedRevision=rolled["currentRevision"],acknowledgeRollback=True)["status"]=="rollback_missing_or_replaced"
+        assert call("dm_refactor_rollback",rollbackId=receipt,expectedRevision=rolled["currentRevision"],acknowledgeRollback=True)["status"]=="rollback_missing_or_replaced"
         # Restore the initial inheritance relationship so the reviewed plan
         # contains references in both files. Use a mixed state to exercise
         # recovery from interrupted file-by-file application.
@@ -794,18 +794,45 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         time.sleep(.3)
         conflict=call("dm_refactor_recovery_status")
         assert conflict["status"]=="content_conflict",conflict
-        rejected=call("dm_rollback_rename_patch",rollbackId=transaction["rollbackId"],expectedRevision=conflict["currentRevision"],acknowledgeRollback=True)
+        rejected=call("dm_refactor_rollback",rollbackId=transaction["rollbackId"],expectedRevision=conflict["currentRevision"],acknowledgeRollback=True)
         assert rejected["status"]=="precondition_failed" and not rejected["writesPerformed"],rejected
         assert hashlib.sha256((root/"probe.dm").read_bytes()).hexdigest()==hashes["probe.dm"]
         (root/"other.dm").write_bytes(before["other.dm"])
         time.sleep(.3)
         mixed=call("dm_refactor_recovery_status")
-        restored=call("dm_rollback_rename_patch",rollbackId=transaction["rollbackId"],expectedRevision=mixed["currentRevision"],acknowledgeRollback=True)
+        restored=call("dm_refactor_rollback",rollbackId=transaction["rollbackId"],expectedRevision=mixed["currentRevision"],acknowledgeRollback=True)
         assert restored["status"]=="rolled_back" and restored["restoredFiles"]==1,restored
         assert all((root/f).read_bytes()==v for f,v in before.items())
         assert call("dm_refactor_recovery_status")["status"]=="original_present"
         assert call("dm_refactor_recovery_discard",rollbackId=transaction["rollbackId"],acknowledgeDiscard=True)["status"]=="discarded"
-        print("Native navigation, reviewed patch application, multi-file recovery and single residency passed",flush=True)
+        # Whole-signature application uses the same persistent recovery engine.
+        signature_original=(root/"other.dm").read_bytes()
+        prepared=call("dm_prepare_signature_patch",path="/",name="signature_text_target",newOrder=[1,0])
+        assert prepared["status"]=="review_required" and not prepared["writesPerformed"],prepared
+        first_signature_plan=prepared["plan"]
+        prepared=call("dm_prepare_signature_patch",path="/",name="signature_text_target",newOrder=[1,0])
+        plan=prepared["plan"]
+        hashes={f["file"]:f["afterSha256"] for f in plan["files"]}
+        apply_args=dict(planId=plan["id"],semanticValidationId=plan["semanticValidationId"],expectedAfterHashes=hashes,acknowledgeCoverage=True)
+        replaced=call("dm_apply_signature_patch",**dict(apply_args,planId=first_signature_plan["id"],semanticValidationId=first_signature_plan["semanticValidationId"]))
+        assert replaced["status"]=="plan_missing_or_replaced" and not replaced["writesPerformed"],replaced
+        denied=call("dm_apply_signature_patch",**dict(apply_args,semanticValidationId="wrong"))
+        assert denied["detail"]=="semantic_validation_missing_or_mismatched" and not denied["writesPerformed"],denied
+        denied=call("dm_apply_signature_patch",**dict(apply_args,expectedAfterHashes={f:"0"*64 for f in hashes}))
+        assert denied["detail"]=="reviewed_after_hash_mismatch" and not denied["writesPerformed"],denied
+        assert (root/"other.dm").read_bytes()==signature_original
+        signature_applied=call("dm_apply_signature_patch",**apply_args)
+        assert signature_applied["status"]=="applied" and signature_applied["semanticValidationUsed"],signature_applied
+        assert all(hashlib.sha256((root/f).read_bytes()).hexdigest()==h for f,h in hashes.items())
+        assert b"signature_text_target(b, a)" in (root/"other.dm").read_bytes()
+        assert b"signature_text_target(20, 10)" in (root/"other.dm").read_bytes()
+        assert call("dm_apply_signature_patch",**apply_args)["status"]=="plan_missing_or_replaced"
+        state=call("dm_refactor_recovery_status")
+        assert state["status"]=="applied_present" and state["rollbackId"]==signature_applied["rollbackId"],state
+        rolled=call("dm_refactor_rollback",rollbackId=state["rollbackId"],expectedRevision=state["currentRevision"],acknowledgeRollback=True)
+        assert rolled["status"]=="rolled_back" and (root/"other.dm").read_bytes()==signature_original,rolled
+        assert call("dm_refactor_recovery_discard",rollbackId=state["rollbackId"],acknowledgeDiscard=True)["status"]=="discarded"
+        print("Native navigation, reviewed rename and signature application, multi-file recovery and single residency passed",flush=True)
     finally:
         if p.poll() is None:
             p.stdin.close()

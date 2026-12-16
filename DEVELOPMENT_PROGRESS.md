@@ -151,3 +151,7 @@ IMPLEMENTED (pending CI): shared SemanticSourceSnapshot capture/fingerprint prim
 ## Signature validator CI repair and literal correspondence
 
 75e552c passed both workflows (49743437890 / 49743437974). d93a36c Linux build failed CS4007 at SequenceEqual(await Scan(...)); split the asynchronous snapshot read from comparison. Strengthened signature validation with direct AST integer/float/null literal identities, per-name argument mapping comparisons across parsed copies and parameter declaration location checks. Added assertions for literal identities and preserved literal mapping. Pending CI; no signature application API yet.
+
+## Signature application API (restricted subset)
+
+IMPLEMENTED (pending CI): workspace-scoped latest immutable signature plan and semantic receipt, mandatory isolated probe in preparation, exact whole-plan apply with shared transaction engine, explicit coverage acknowledgement, output hash and final input fingerprint guards. New plans replace previous signature receipts; any source replacement invalidates pending plans. Renamed rollback MCP endpoint to generic dm_refactor_rollback (pre-1.0, no legacy alias). Regression covers replaced plan, wrong receipt/hash, actual application, consumption, persistent recovery and rollback. Linux 1d75b8d passed; Windows/BlueMoon pending at observation. General arity changes, dynamic/virtual calls, complex parameters and nonliteral arguments remain analysis-only.

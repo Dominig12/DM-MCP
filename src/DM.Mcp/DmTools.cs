@@ -173,6 +173,14 @@ public sealed class DmTools(Workspace workspace)
         return semanticCheck?await SignatureSemanticProbe.Enrich(workspace,preview,cancellationToken):preview;
     }
 
+    [McpServerTool(Name = "dm_prepare_signature_patch"), Description("Create the latest immutable session-local whole-signature migration plan after mandatory isolated semantic validation. Only supported bare-parameter global permutations and exact numeric/null literal positional callers. No source writes. Returns plan ID, semanticValidationId and reviewed file hashes; unsupported/incomplete cases produce no plan.")]
+    public Task<string> PrepareSignaturePatch(string path,string name,int[] newOrder,int? definitionIndex=null,long? expectedRevision=null,CancellationToken cancellationToken=default)
+        =>workspace.SignaturePatches.Prepare(path,name,newOrder,definitionIndex,expectedRevision,cancellationToken);
+
+    [McpServerTool(Name = "dm_apply_signature_patch"), Description("Apply all edits of the latest semantically validated signature plan together. Requires DM_MCP_ALLOW_REFACTOR_WRITE=1, acknowledgeCoverage=true, matching plan/semantic IDs and exact reviewed file hashes. Rechecks source and worker fingerprint inside shared write gate. Multiple files require persistent recovery. Not atomic across files or a runtime equivalence proof.")]
+    public Task<string> ApplySignaturePatch(string planId,string semanticValidationId,Dictionary<string,string> expectedAfterHashes,bool acknowledgeCoverage=false,CancellationToken cancellationToken=default)
+        =>workspace.SignaturePatches.Apply(planId,semanticValidationId,expectedAfterHashes,acknowledgeCoverage,cancellationToken);
+
     [McpServerTool(Name = "dm_get_interprocedural_flow"), Description("Inspect bounded outgoing call argument-to-parameter candidates and direct single-return parameter expression dependencies in statically selected callees. Dynamic targets, opaque/named/expanded arguments and unsupported return bodies are explicit. One-hop syntactic evidence, not transitive or runtime data flow. Pass expectedRevision for pages.")]
     public Task<string> InterproceduralFlow(string path,string name,int? definitionIndex=null,int offset=0,int limit=30,long? expectedRevision=null,CancellationToken cancellationToken=default)
         => workspace.Graph("interprocedural_flow",path,name,false,offset,limit,cancellationToken,definitionIndex,expectedRevision:expectedRevision);
@@ -255,9 +263,9 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> RefactorRecoveryDiscard(string rollbackId,bool acknowledgeDiscard=false,CancellationToken cancellationToken=default)
         =>workspace.RenamePatches.DiscardRecovery(rollbackId,acknowledgeDiscard,cancellationToken);
 
-    [McpServerTool(Name = "dm_rollback_rename_patch"), Description("Undo a reviewed rename using the persistent receipt when configured, otherwise the latest successful single-file application in this MCP session. Requires write permission, explicit acknowledgement, rollbackId and current expectedRevision. Restores original bytes only if the destination still matches the applied SHA-256. Persistent receipts remain until explicit discard.")]
-    public Task<string> RollbackRenamePatch(string rollbackId,long expectedRevision,bool acknowledgeRollback=false,CancellationToken cancellationToken=default)
-        =>workspace.RenamePatches.Rollback(rollbackId,expectedRevision,acknowledgeRollback,cancellationToken);
+    [McpServerTool(Name = "dm_refactor_rollback"), Description("Undo a reviewed refactoring (rename or signature change) using the persistent receipt when configured, otherwise the latest successful single-file application in this MCP session. Requires write permission, explicit acknowledgement, rollbackId and current expectedRevision. Restores original bytes only if the destination still matches the applied SHA-256. Persistent receipts remain until explicit discard.")]
+    public Task<string> RefactorRollback(string rollbackId,long expectedRevision,bool acknowledgeRollback=false,CancellationToken cancellationToken=default)
+        =>workspace.RefactoringTransaction.Rollback(rollbackId,expectedRevision,acknowledgeRollback,cancellationToken);
 
     [McpServerTool(Name = "dm_validate_rename_patch"), Description("Dry-run explicitly selected candidate edit IDs from the latest rename plan. Recheck revision, hashes, token ranges and non-overlap; compute resulting SHA-256. Optional semanticCheck performs two fresh native parses of a bounded temporary source copy and probes selected token identities plus bounded omitted-plan and capture-candidate references. Returns a session-local semanticValidation ID when semanticCheck=true; a consistent result is required for application, not independent write authorization or proof of full equivalence.")]
     public Task<string> ValidateRenamePatch(string planId,int[] editIds,bool semanticCheck=true,CancellationToken cancellationToken=default)
