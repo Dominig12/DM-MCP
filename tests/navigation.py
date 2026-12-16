@@ -54,6 +54,8 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         fixture.write("/datum/type_move_explicit_same\n    parent_type = /datum\n    var/move_explicit_marker = 1\n")
     with (root/"other.dm").open("a",encoding="utf-8") as fixture:
         fixture.write("#define ORIGIN_WRAP(a,b) ((a)+(b)+(b))\n/proc/origin_argument_probe()\n    return ORIGIN_WRAP(11, (22+3))\n#undef ORIGIN_WRAP\n#define ORIGIN_WRAP(left,right) ((left)+(left)+(right))\n/proc/origin_argument_redefined()\n    return ORIGIN_WRAP(44,55)\n#define ORIGIN_STRINGIFY(x) #x\n#define ORIGIN_PASTE(x,y) x ## y\n")
+    with (root/"other.dm").open("a",encoding="utf-8") as fixture:
+        fixture.write("#define ORIGIN_GRAPH_LEAF 7\n#define ORIGIN_GRAPH_MIDDLE ORIGIN_GRAPH_LEAF\n#define ORIGIN_GRAPH_ROOT(x) (ORIGIN_GRAPH_MIDDLE+(x))\n#define ORIGIN_GRAPH_SHADOW(ORIGIN_GRAPH_LEAF) ORIGIN_GRAPH_LEAF\n#define ORIGIN_GRAPH_CYCLE_A ORIGIN_GRAPH_CYCLE_B\n#define ORIGIN_GRAPH_CYCLE_B ORIGIN_GRAPH_CYCLE_A\n")
     # Deliberately test both physical newline encodings on each OS, not
     # only Python's platform default. Preserve all other fixture bytes.
     other_path=root/"other.dm"
@@ -269,6 +271,19 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert stringify["parameterUsage"][0]["stringifyAdjacent"]==1 and not stringify["parameterUsageScanLimited"],stringify
         paste=call("dm_get_macro",name="ORIGIN_PASTE")["definitions"]["items"][0]
         assert [p["tokenPasteAdjacent"] for p in paste["parameterUsage"]]==[1,1],paste
+        graph=call("dm_get_macro_dependencies",name="ORIGIN_GRAPH_ROOT",maxDepth=2,limit=1)
+        assert not graph["expansionVerified"] and graph["dependencies"]["total"]==2,graph
+        assert graph["dependencies"]["items"][0]["witness"]==["ORIGIN_GRAPH_ROOT","ORIGIN_GRAPH_MIDDLE"],graph
+        graph_page=call("dm_get_macro_dependencies",name="ORIGIN_GRAPH_ROOT",maxDepth=2,limit=1,offset=1,expectedRevision=graph["revision"])
+        assert graph_page["dependencies"]["items"][0]["witness"]==["ORIGIN_GRAPH_ROOT","ORIGIN_GRAPH_MIDDLE","ORIGIN_GRAPH_LEAF"],graph_page
+        shallow=call("dm_get_macro_dependencies",name="ORIGIN_GRAPH_ROOT",maxDepth=1)
+        assert shallow["depthBoundary"] and shallow["dependencies"]["total"]==1,shallow
+        reverse_graph=call("dm_get_macro_dependencies",name="ORIGIN_GRAPH_LEAF",direction="incoming",maxDepth=2)
+        assert {row["name"] for row in reverse_graph["dependencies"]["items"]}=={"ORIGIN_GRAPH_MIDDLE","ORIGIN_GRAPH_ROOT"},reverse_graph
+        cycle=call("dm_get_macro_dependencies",name="ORIGIN_GRAPH_CYCLE_A",maxDepth=2)
+        assert cycle["rootCycleWitness"]==["ORIGIN_GRAPH_CYCLE_A","ORIGIN_GRAPH_CYCLE_B","ORIGIN_GRAPH_CYCLE_A"] and not cycle["expansionVerified"],cycle
+        stale_graph=call("dm_get_macro_dependencies",name="ORIGIN_GRAPH_ROOT",expectedRevision=graph["revision"]+1)
+        assert "error" in stale_graph,stale_graph
         first_argument_col=invocation_text.index("11")+1
         first_argument_origin=call("dm_get_source_origin",file="other.dm",line=invocation_line,startColumn=first_argument_col,endColumnExclusive=first_argument_col+2,expectedRevision=origin["revision"])
         assert any(row["name"]=="ORIGIN_WRAP" and row["argumentIndex"]==0 and row["argumentText"]=="11" for row in first_argument_origin["macroArgumentOverlaps"]),first_argument_origin
