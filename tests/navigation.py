@@ -237,6 +237,11 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert second_origin["macroOverlaps"][0]["definition"]!=origin["macroOverlaps"][0]["definition"],second_origin
         direct_origin=call("dm_get_source_origin",file="probe.dm",line=2,startColumn=1,endColumnExclusive=7,expectedRevision=origin["revision"])
         assert direct_origin["status"]=="no_macro_overlap_observed" and not direct_origin["macroOverlaps"] and not direct_origin["complete"],direct_origin
+        batch_origin=call("dm_get_source_origins",file="probe.dm",ranges=[[3,24,25],[2,1,7],[second_macro_line,second_macro_col,second_macro_col+1],[3,24,25]],expectedRevision=origin["revision"])
+        assert batch_origin["returned"]==4 and not batch_origin["complete"] and batch_origin["revision"]==origin["revision"],batch_origin
+        assert batch_origin["sha256"]==origin["sha256"],batch_origin
+        for row,single in zip(batch_origin["items"],[origin,direct_origin,second_origin,origin]):
+            assert row=={k:v for k,v in single.items() if k not in ("file","revision")},(row,single)
         proc_decl=call("dm_find_references",file="probe.dm",line=4,column=12)
         assert proc_decl["symbol"]["kind"]=="proc" and proc_decl["symbol"]["resolution"]=="procedure_declaration",proc_decl
         assert proc_decl["total"]==references["total"],proc_decl
@@ -1314,7 +1319,9 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         origin_evidence=typed_move["sourceOriginEvidence"]
         assert origin_evidence["checkedRanges"]==len(typed_plan["dmEdits"]) and origin_evidence["observedOverlaps"]==0,origin_evidence
         assert not origin_evidence["complete"] and not origin_evidence["preprocessorOriginVerified"],origin_evidence
+        assert 1<=origin_evidence["requests"]<=origin_evidence["checkedRanges"],origin_evidence
         assert [(row["file"],row["line"],row["startColumn"],row["endColumnExclusive"]) for row in origin_evidence["items"]]==[(row["file"],row["line"],row["startColumn"],row["endColumnExclusive"]) for row in typed_plan["dmEdits"]],origin_evidence
+        assert origin_evidence["requests"]<origin_evidence["checkedRanges"],origin_evidence
         typed_hashes={f["file"]:f["afterSha256"] for f in typed_plan["files"]}
         typed_originals={f:(root/f).read_bytes() for f in typed_hashes}
         unrelated_map=root/"type_move_transaction.dmm"
@@ -1336,6 +1343,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         origin_evidence=prepared_move["sourceOriginEvidence"]
         assert origin_evidence["checkedRanges"]==len(move_plan["dmEdits"]) and origin_evidence["observedOverlaps"]==0,origin_evidence
         assert not origin_evidence["complete"] and not origin_evidence["preprocessorOriginVerified"],origin_evidence
+        assert 1<=origin_evidence["requests"]<=origin_evidence["checkedRanges"],origin_evidence
         assert [(row["file"],row["line"],row["startColumn"],row["endColumnExclusive"]) for row in origin_evidence["items"]]==[(row["file"],row["line"],row["startColumn"],row["endColumnExclusive"]) for row in move_plan["dmEdits"]],origin_evidence
         move_hashes={f["file"]:f["afterSha256"] for f in move_plan["files"]}
         move_originals={f:(root/f).read_bytes() for f in move_hashes}
@@ -1385,6 +1393,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         origin_evidence=parent_move["sourceOriginEvidence"]
         assert origin_evidence["checkedRanges"]==len(parent_plan["dmEdits"]) and origin_evidence["observedOverlaps"]==0,origin_evidence
         assert not origin_evidence["complete"] and not origin_evidence["preprocessorOriginVerified"],origin_evidence
+        assert 1<=origin_evidence["requests"]<=origin_evidence["checkedRanges"],origin_evidence
         assert [(row["file"],row["line"],row["startColumn"],row["endColumnExclusive"]) for row in origin_evidence["items"]]==[(row["file"],row["line"],row["startColumn"],row["endColumnExclusive"]) for row in parent_plan["dmEdits"]],origin_evidence
         assert parent_plan["variant"]=="parent_preserved" and len(parent_plan["parentInsertions"])==1,parent_plan
         assert parent_move["semantic"]["inheritanceTrial"]["projectMaps"]["status"]=="observed_joint_shape_consistent",parent_move
@@ -1414,6 +1423,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         origin_evidence=relative_move["sourceOriginEvidence"]
         assert origin_evidence["checkedRanges"]==len(relative_plan["dmEdits"]) and origin_evidence["observedOverlaps"]==0,origin_evidence
         assert not origin_evidence["complete"] and not origin_evidence["preprocessorOriginVerified"],origin_evidence
+        assert 1<=origin_evidence["requests"]<=origin_evidence["checkedRanges"],origin_evidence
         assert [(row["file"],row["line"],row["startColumn"],row["endColumnExclusive"]) for row in origin_evidence["items"]]==[(row["file"],row["line"],row["startColumn"],row["endColumnExclusive"]) for row in relative_plan["dmEdits"]],origin_evidence
         assert relative_plan["variant"]=="path_only" and len(relative_plan["dmEdits"])==1 and len(relative_plan["mapEdits"])==2,relative_plan
         relative_hashes={f["file"]:f["afterSha256"] for f in relative_plan["files"]}
