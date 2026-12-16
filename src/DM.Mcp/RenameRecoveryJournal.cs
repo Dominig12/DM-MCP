@@ -81,7 +81,7 @@ internal sealed class RenameRecoveryJournal(Workspace workspace)
                         throw new InvalidOperationException("Invalid recovery file entry.");
                     total+=entry.original.Length;
                     if(total>MaxOriginalBytes)throw new InvalidOperationException("Recovery originals exceed limit.");
-                    var full=workspace.FileInRoot(entry.file,".dm",false);
+                    var full=RefactoringText.TransactionFile(workspace,entry.file,false);
                     if(!Paths.Equals(Path.GetRelativePath(workspace.Root,full).Replace('\\','/'),entry.file))
                         throw new InvalidOperationException("Invalid recovery source path.");
                 }

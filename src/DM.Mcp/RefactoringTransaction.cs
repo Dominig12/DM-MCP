@@ -17,7 +17,7 @@ internal sealed class RefactoringTransaction(Workspace workspace)
     internal sealed record Application(WriteOutcome outcome,string rollbackId,bool persistent);
     internal static bool WriteEnabled=>Environment.GetEnvironmentVariable("DM_MCP_ALLOW_REFACTOR_WRITE")=="1";
     internal bool PersistentRecovery=>journal.Enabled;
-    private Task<byte[]> Read(string file,CancellationToken token)=>RefactoringText.Read(workspace,file,token);
+    private Task<byte[]> Read(string file,CancellationToken token)=>RefactoringText.ReadTransaction(workspace,file,token);
     private static string Hash(byte[] bytes)=>RefactoringText.Hash(bytes);
 
     // Semantic validation is mandatory for every forward application.
@@ -70,7 +70,7 @@ internal sealed class RefactoringTransaction(Workspace workspace)
             var completed=await workspace.WithRefactorWriteGate(revision,async ct=>{
                 foreach(var entry in writes)
                 {
-                    var full=workspace.FileInRoot(entry.file,".dm");
+                    var full=RefactoringText.TransactionFile(workspace,entry.file);
                     var temp=Path.Combine(Path.GetDirectoryName(full)!,".dm-mcp-"+Guid.NewGuid().ToString("N")+".tmp");
                     await using(var stream=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None,65536,true))
                     {

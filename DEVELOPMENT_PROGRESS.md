@@ -321,3 +321,7 @@ IMPLEMENTED (pending CI): includeMaps opt-in on existing text-plan tool discover
 ## Type Move: joint isolated DM + DMM evidence
 
 IMPLEMENTED (pending CI): map edits are reapplied inside the same source snapshot as DM edits, with exact manifest, worker and map hashes; original and transformed map shapes are reparsed and compared again. Modified DME type tree validates every projected edited map target. Joint status requires path-only DM shape consistency; inheritance trial remains independent. Added positive fixture with two map edits alongside same-parent DM relocation, checks unchanged original bytes. Shared bounded byte staging extracted from MapTypeMoveTrial.
+
+## Type Move: mixed-file transaction foundation
+
+IMPLEMENTED (pending CI): shared transaction and persistent recovery path validation now allow canonical workspace-relative DM and DMM files, with existing size, hash, link and extension restrictions retained. Existing DM-only source readers remain restricted. No new public write endpoint in this commit.

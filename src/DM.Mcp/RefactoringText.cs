@@ -9,9 +9,25 @@ internal static class RefactoringText
     private static readonly UTF8Encoding Utf8=new(false,true);
     internal sealed record TextEdit(int line,int startColumn,int endColumnExclusive,
         string expectedText,string newText,bool identifierOnly=false);
-    internal static async Task<byte[]> Read(Workspace workspace,string file,CancellationToken token)
+    // Transaction paths are deliberately restricted to source and map files.
+    // Other refactoring callers retain their DM-only Read entry point.
+    internal static string TransactionFile(Workspace workspace,string file,bool requireExisting=true)
     {
-        var full=workspace.FileInRoot(file,".dm");
+        var extension=Path.GetExtension(file).ToLowerInvariant();
+        if(extension is not (".dm" or ".dmm"))throw new ArgumentException("Expected a DM or DMM transaction file.");
+        if(Path.IsPathRooted(file))throw new ArgumentException("Expected a workspace-relative transaction file.");
+        var full=workspace.FileInRoot(file,extension,requireExisting);
+        var relative=Path.GetRelativePath(workspace.Root,full).Replace('\\','/');
+        var comparer=OperatingSystem.IsWindows()?StringComparer.OrdinalIgnoreCase:StringComparer.Ordinal;
+        if(!comparer.Equals(relative,file))throw new ArgumentException("Noncanonical transaction path.");
+        return full;
+    }
+    internal static Task<byte[]> Read(Workspace workspace,string file,CancellationToken token)
+        =>ReadFile(workspace.FileInRoot(file,".dm"),token);
+    internal static Task<byte[]> ReadTransaction(Workspace workspace,string file,CancellationToken token)
+        =>ReadFile(TransactionFile(workspace,file),token);
+    private static async Task<byte[]> ReadFile(string full,CancellationToken token)
+    {
         for(FileSystemInfo? item=new FileInfo(full);item is not null;item=item is FileInfo fi?fi.Directory:((DirectoryInfo)item).Parent)
             if((item.Attributes&FileAttributes.ReparsePoint)!=0)throw new IOException("Linked source paths are unsupported.");
         await using var stream=new FileStream(full,FileMode.Open,FileAccess.Read,FileShare.Read,65536,true);
