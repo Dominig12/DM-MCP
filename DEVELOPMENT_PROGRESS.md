@@ -239,3 +239,7 @@ The persistent dev branch contains three implementation commits (69d54b6, d9e9c5
 ## Type Move: local declarations and explicit return types
 
 IMPLEMENTED (pending CI): narrow physical range grammar for standalone typed local declarations and bare procedure headers with explicit absolute return type suffix. Rechecks native local/procedure declaration role, same file/line, declared type, and name (plus procedure owner for return types); returns declaration identity as evidence. Uses existing bounded staging and isolated shape trial. Regression expects local and return ranges to stage in the same-parent migration fixture, with adjusted multi-page counts. No loop/catch/multiline/complex syntax support or authorization. 3ed5cc2 CI was in progress at observation.
+
+## Type Move: combined parameter and return declarations
+
+IMPLEMENTED (pending CI): the simple bare-parameter range grammar accepts an independently bounded absolute return type suffix. A combined procedure header now yields two non-overlapping edits with the original leading-slash conventions preserved. The same-parent isolated fixture expects both edits and retains the shape correspondence check. Defaults, complex headers and macro origin remain unsupported. Previous integration CI was still building; this batch remains on dev to avoid superseding it.

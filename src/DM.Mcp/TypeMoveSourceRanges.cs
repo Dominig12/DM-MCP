@@ -75,11 +75,12 @@ internal static class TypeMoveSourceRanges
             int pathStart=start+prefix.Length;
             return new(new(pathStart+1,pathStart+oldPath.Length+1),pathStart+oldPath.Length+2,oldPath,newPath);
         }
-        // Only a single-line simple procedure header, with bare slots and
-        // no nested expressions, defaults, constraints or return suffix.
+        // A single-line simple procedure header with bare slots and an
+        // optional explicit absolute return suffix. Each range is proven
+        // independently; a shared line is not a shared edit.
         int open=line.IndexOf('(',start),close=line.LastIndexOf(')');
         if(open<=start||close<=open||line.IndexOf('(',open+1)>=0||line.IndexOf(')',open+1)!=close||
-            !line.AsSpan(close+1).Trim().IsEmpty)return null;
+            !SimpleReturnSuffix(line,close))return null;
         var header=line[start..open].TrimEnd();
         var procName=row.GetProperty("name").GetString()!;
         if(header!=procName&&header!="proc/"+procName&&header!="verb/"+procName&&
@@ -128,6 +129,16 @@ internal static class TypeMoveSourceRanges
         if(suffix.Contains(','))return null;
         int pathStart=start+3;
         return new(new(pathStart+1,pathStart+oldPath.Length+1),pathStart+oldPath.Length+2,oldPath,newPath);
+    }
+    private static bool SimpleReturnSuffix(string line,int close)
+    {
+        if(line.AsSpan(close+1).Trim().IsEmpty)return true;
+        if(!char.IsWhiteSpace(line[close+1]))return false;
+        var suffix=line[(close+1)..].Trim();
+        if(suffix.Length<4||!suffix.StartsWith("as",StringComparison.Ordinal)||!char.IsWhiteSpace(suffix[2]))return false;
+        var path=suffix[2..].TrimStart();
+        return path.StartsWith('/')&&path[1..].Split('/').All(segment=>
+            segment.Length>0&&(char.IsAsciiLetter(segment[0])||segment[0]=='_')&&segment.All(Identifier));
     }
     private static TypedRange? LocateReturn(string line,string oldPath,string newPath,JsonElement row)
     {
