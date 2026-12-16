@@ -227,6 +227,57 @@ impl PreprocessorIndex {
     }
     // Historical edit-impact evidence is deliberately separate from the
     // resolved definition/use edges. Missing edges must never permit reuse.
+    // Optional bounded projection for diagnostic snapshots only.
+    fn replacement_snapshot(&self,ctx:&dm::Context)->Value{
+        let mut bytes=0usize;
+        let mut limited=self.replacement_scan_limited;
+        let mut file_keys=BTreeMap::new();
+        let mut definitions=BTreeSet::<(String,String)>::new();
+        let mut uses=BTreeMap::<(String,String),usize>::new();
+        let mut edges=Vec::new();
+        let mut inspected=0usize;
+        'definitions: for (name,defs) in &self.macros{
+            for d in defs{
+                if inspected>=100_000{limited=true;break 'definitions;}
+                inspected+=1;
+                if d.location.file==dm::FileId::UNKNOWN||d.location.is_builtins(){continue;}
+                let file=file_keys.entry(d.location.file).or_insert_with(||path_key(&ctx.file_path(d.location.file)));
+                let key=(name.clone(),file.clone());
+                if definitions.contains(&key){continue;}
+                let cost=json!([name,file]).to_string().len()+1;
+                if bytes+cost>768*1024{limited=true;break 'definitions;}
+                bytes+=cost;definitions.insert(key);
+            }
+        }
+        let mut use_bytes=0usize;
+        let mut inspected_uses=0usize;
+        'uses: for (name,rows) in &self.uses{
+            for u in rows{
+                if inspected_uses>=100_000{limited=true;break 'uses;}
+                inspected_uses+=1;
+                if u.location.file==dm::FileId::UNKNOWN||u.location.is_builtins(){limited=true;continue;}
+                let file=file_keys.entry(u.location.file).or_insert_with(||path_key(&ctx.file_path(u.location.file)));
+                let key=(name.clone(),file.clone());
+                if let Some(count)=uses.get_mut(&key){*count+=1;continue;}
+                let cost=json!([name,file,100000]).to_string().len()+1;
+                if use_bytes+cost>768*1024{limited=true;break 'uses;}
+                use_bytes+=cost;uses.insert(key,1);
+            }
+        }
+        let mut edge_bytes=0usize;
+        'edges: for (from,targets) in &self.replacement_edges{
+            for to in targets{
+                let row=json!([from,to]);
+                let cost=row.to_string().len()+1;
+                if edge_bytes+cost>512*1024{limited=true;break 'edges;}
+                edge_bytes+=cost;edges.push(row);
+            }
+        }
+        json!({"version":1,"scanLimited":limited,"complete":false,
+            "definitions":definitions,"uses":uses.into_iter().map(|((name,file),sites)|json!([name,file,sites])).collect::<Vec<_>>(),
+            "edges":edges})
+    }
+
     fn replacement_edit_impact(&self,ctx:&dm::Context,roots:&BTreeSet<String>,offset:usize,limit:usize)->Value{
         let mut file_keys=BTreeMap::new();
         let mut seeds=BTreeSet::<String>::new();
@@ -443,7 +494,7 @@ impl PreprocessorIndex {
                         if macros.len()>100_000{return Err("Snapshot macro edge limit exceeded".into());}
                     }
                 }
-                let result=if q["compact"].as_bool()==Some(true){
+                let mut result=if q["compact"].as_bool()==Some(true){
                     // Intern paths across both edge lists. BlueMoon can
                     // repeat the same absolute path tens of thousands of times.
                     let mut paths=Vec::new();
@@ -459,6 +510,12 @@ impl PreprocessorIndex {
                         "macroUses":macros.into_iter().map(|((from,to),sites)|json!({"from":from,"to":to,"sites":sites})).collect::<Vec<_>>(),
                         "unknownMacroLocations":unknown})
                 };
+                if q["replacementCandidates"].as_bool()==Some(true){
+                    result["replacementCandidates"]=self.replacement_snapshot(ctx);
+                    if result.to_string().len()>8*1024*1024{
+                        result["replacementCandidates"]=json!({"version":1,"scanLimited":true,"complete":false,"definitions":[],"uses":[],"edges":[]});
+                    }
+                }
                 if result.to_string().len()>8*1024*1024{return Err("Snapshot dependency export exceeds 8 MiB".into());}
                 result
             }
