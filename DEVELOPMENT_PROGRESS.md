@@ -139,3 +139,7 @@ IMPLEMENTED (pending CI): extracted source reads/hash/UTF-8 exact-range staging 
 ## Shared refactoring transaction engine
 
 IMPLEMENTED (pending CI): extracted workspace-scoped transaction lock, guarded writes, recovery state/status/discard and rollback into RefactoringTransaction. Rename delegates using mandatory semantic fingerprint verifier, shared plan invalidation event and staged-byte/recovery receipt cross-checks. Existing rename integration tests exercise single-file and multi-file writes, restart recovery and mixed rollback; no unchecked forward-write tool or signature application yet. Linux source range CI b974bda passed; Windows/BlueMoon pending at observation.
+
+## CI repair: shared refactoring staging and transaction
+
+Source-range commit b974bda passed Windows/Linux build and integration tests (49742495139) and BlueMoon compatibility (49742495242). Shared transaction CI 49743184748 failed at C# compilation with CS0136 (shadowed fingerprint local) and CS0266 (object assigned to JsonElement dictionary). Renamed the verified apply fingerprint variable and explicitly serialized signature text-plan output into JsonElement. Recheck required; signature application remains disabled pending the signature-specific semantic validator.

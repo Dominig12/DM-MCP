@@ -189,11 +189,11 @@ internal sealed class RenamePatches(Workspace workspace)
                 var pendingUndo=new RenameUndoReceipt(Guid.NewGuid().ToString("N"),plan.id,originals.ToArray());
                 // The receipt was checked above; the shared engine never
                 // accepts a forward write without a verifier.
-                if(checkedReceipt?.inputFingerprint is not string fingerprint)
+                if(checkedReceipt?.inputFingerprint is not string verifiedFingerprint)
                     return Report("precondition_failed","semantic_validation_required");
                 var application=await workspace.RefactoringTransaction.ApplyLocked(plan.revision,expected,writes,pendingUndo,
                     async cancellation=>{
-                        var matches=await RenameSemanticProbe.MatchesFingerprint(workspace,fingerprint,cancellation);
+                        var matches=await RenameSemanticProbe.MatchesFingerprint(workspace,verifiedFingerprint,cancellation);
                         if(!matches)semanticReceipt=null;
                         return matches;
                     },ct);
