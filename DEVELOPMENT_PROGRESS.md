@@ -34,12 +34,16 @@ CI_VERIFIED (959a56f; [build/test/release](https://github.com/Dominig12/DM-MCP/a
 
 ## Build artifact observation
 
-IMPLEMENTED (pending CI): opt-in direct compiler source/DMB hash observations and session-local build identity; status checks current contents. No claim of full input provenance or runtime-loaded artifact identity. Added real BYOND integration scenario and no-record check. Project-native pipeline artifact selection remains unsupported.
+CI_VERIFIED (ca7212a; [build/test/release](https://github.com/Dominig12/DM-MCP/actions/runs/49666756858), [BlueMoon](https://github.com/Dominig12/DM-MCP/actions/runs/49666756835)): opt-in direct compiler source/DMB hash observations and session-local build identity; status checks current contents. No claim of full input provenance or runtime-loaded artifact identity. Added real BYOND integration scenario and no-record check. Project-native pipeline artifact selection remains unsupported.
 
 ## Runtime build correlation
 
-IMPLEMENTED (pending CI): optional expectedBuildId on managed starts/restarts, guarded by current source and artifact hashes under the build service lock. Session status and incident/semantic reports retain pre-launch evidence, not a proof of loaded bytes. Real BYOND tests cover changed sources/artifacts, wrong path, preserved restart guard and untracked starts. No new tool declarations.
+CI_VERIFIED (ca7212a; [build/test/release](https://github.com/Dominig12/DM-MCP/actions/runs/49666756858), [BlueMoon](https://github.com/Dominig12/DM-MCP/actions/runs/49666756835)): optional expectedBuildId on managed starts/restarts, guarded by current source and artifact hashes under the build service lock. Session status and incident/semantic reports retain pre-launch evidence, not a proof of loaded bytes. Real BYOND tests cover changed sources/artifacts, wrong path, preserved restart guard and untracked starts. No new tool declarations.
 
 ## CI stabilization
 
-IMPLEMENTED (pending CI): fix controlled runtime smoke ordering across stdout/stderr and classify observed revision drift during build-artifact inspection as a retryable changed_during_inspection result, including failure detail. Linux failure [49664122027](https://github.com/Dominig12/DM-MCP/actions/runs/49664122027) and real BYOND smoke failure [49665112005](https://github.com/Dominig12/DM-MCP/actions/runs/49665112005). BlueMoon project compilation itself succeeded with 0 errors and 0 warnings. The tests still require exact changed-source and artifact-match assertions; no launch guard is relaxed.
+CI_VERIFIED (ca7212a; [build/test/release](https://github.com/Dominig12/DM-MCP/actions/runs/49666756858), [BlueMoon](https://github.com/Dominig12/DM-MCP/actions/runs/49666756835)): fix controlled runtime smoke ordering across stdout/stderr and classify observed revision drift during build-artifact inspection as a retryable changed_during_inspection result, including failure detail. Linux failure [49664122027](https://github.com/Dominig12/DM-MCP/actions/runs/49664122027) and real BYOND smoke failure [49665112005](https://github.com/Dominig12/DM-MCP/actions/runs/49665112005). BlueMoon project compilation itself succeeded with 0 errors and 0 warnings. The tests still require exact changed-source and artifact-match assertions; no launch guard is relaxed.
+
+## Configured project test workflow
+
+IMPLEMENTED (pending CI): separate operator-selected external test-profile configuration, explicit permission, named fixed executable and arguments, bounded process execution, observed revision checks and integration after successful static/build stages. Tests cover success, nonzero exit, timeout, stale revision, unknown profile, permission denial and skipped execution after static errors. No project-specific command is auto-discovered and no test assertion coverage is inferred from exit code.

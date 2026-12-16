@@ -469,10 +469,17 @@ public sealed class DmTools(Workspace workspace)
     public string BuildInfo(string profile = "auto")
         => JsonSerializer.Serialize(ProjectBuild.Plan(workspace, profile));
 
-    [McpServerTool(Name = "dm_validate_changes"), Description("Validate the current DM revision with parser or DreamChecker diagnostics, optional revision-journal and historical dependency context, and optional authorized compilation. One overall timeout; bounded evidence. Does not launch DreamDaemon or run tests. Compilation requires DM_MCP_ALLOW_BUILD=1; observed revision changes invalidate the report.")]
+    [McpServerTool(Name = "dm_test_info"), Description("List explicitly configured project test profiles and execution permission. No commands are executed or discovered from the workspace.")]
+    public string TestInfo()=>workspace.Tests.Info();
+
+    [McpServerTool(Name = "dm_run_tests"), Description("Run one operator-configured named test profile with fixed executable and arguments. Requires DM_MCP_ALLOW_TESTS=1. Bounded timeout and output, observed revision guard. No shell command supplied by the caller.")]
+    public Task<string> RunTests(string profile,long? expectedRevision=null,CancellationToken cancellationToken=default)
+        =>workspace.Tests.Run(profile,expectedRevision,cancellationToken);
+
+    [McpServerTool(Name = "dm_validate_changes"), Description("Validate the current DM revision with parser or DreamChecker diagnostics, optional revision-journal and historical dependency context, and optional authorized compilation and configured test profile. One overall timeout; bounded evidence. No implicit DreamDaemon launch. Compilation requires DM_MCP_ALLOW_BUILD=1; tests require DM_MCP_ALLOW_TESTS=1; observed revision changes invalidate the report.")]
     public Task<string> ValidateChanges(string mode="check",long? afterRevision=null,long? expectedRevision=null,
-        bool compile=false,string profile="auto",int limit=30,int timeoutSeconds=600,bool trackArtifact=false,CancellationToken cancellationToken=default)
-        =>ChangeValidation.Run(workspace,mode,afterRevision,expectedRevision,compile,profile,limit,timeoutSeconds,trackArtifact,cancellationToken);
+        bool compile=false,string profile="auto",int limit=30,int timeoutSeconds=600,bool trackArtifact=false,string? testProfile=null,CancellationToken cancellationToken=default)
+        =>ChangeValidation.Run(workspace,mode,afterRevision,expectedRevision,compile,profile,limit,timeoutSeconds,trackArtifact,testProfile,cancellationToken);
 
     [McpServerTool(Name = "dm_build_artifact_status"), Description("Compare the latest explicitly tracked direct DreamMaker build's DMB bytes and selected workspace source hashes against current contents. Session-local evidence only, not a complete compiler input attestation.")]
     public Task<string> BuildArtifactStatus(string? expectedBuildId=null,CancellationToken cancellationToken=default)

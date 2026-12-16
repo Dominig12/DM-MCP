@@ -18,7 +18,7 @@ with tempfile.TemporaryDirectory() as temp:
     else:
         artifact.write_text('import sys,time\nprint("DM_MCP_RUNTIME_READY",flush=True)\nfor i in range(4100): print("fill",file=sys.stderr,flush=True)\nprint("x"*3000,file=sys.stderr,flush=True)\nprint("runtime error: probe failure",file=sys.stderr,flush=True)\nprint("proc name: runtime_probe (/datum/proc/runtime_probe)",file=sys.stderr,flush=True)\nprint("source file: probe.dm,2",file=sys.stderr,flush=True)\nprint("call stack:",file=sys.stderr,flush=True)\nprint("/datum/proc/runtime_probe()",file=sys.stderr,flush=True)\nprint("DM_MCP_INCIDENT_DONE",file=sys.stderr,flush=True)\nprint("DM_MCP_FILL_DONE",flush=True)\nwhile True: time.sleep(0.1)\n', encoding="utf-8")
     env=dict(os.environ,DM_MCP_ROOT=str(root),DM_MCP_ALLOW_RUNTIME="1")
-    for key in ("DM_MCP_CONFIG","DM_MCP_DME","DM_MCP_ALLOW_TRUSTED_RUNTIME","DM_MCP_DREAMDAEMON"):
+    for key in ("DM_MCP_CONFIG","DM_MCP_DME","DM_MCP_ALLOW_TRUSTED_RUNTIME","DM_MCP_DREAMDAEMON","DM_MCP_ALLOW_TESTS","DM_MCP_TEST_CONFIG"):
         env.pop(key,None)
     if not real: env["DM_MCP_DREAMDAEMON"]=sys.executable
     else: env["DM_MCP_ALLOW_BUILD"]="1"
@@ -58,6 +58,8 @@ with tempfile.TemporaryDirectory() as temp:
         request("initialize",dict(protocolVersion="2025-03-26",capabilities={},clientInfo=dict(name="runtime-smoke",version="1")))
         p.stdin.write(json.dumps(dict(jsonrpc="2.0",method="notifications/initialized"))+"\n");p.stdin.flush()
         assert call("dm_build_artifact_status")["status"]=="no_observed_build"
+        assert not call("dm_test_info")["enabled"]
+        deny("dm_run_tests",profile="anything")
         deny("dm_runtime_start",file="probe.dmb",expectedBuildId="unknown")
         assert call("dm_runtime_status")["state"]=="idle"
         build_id=None

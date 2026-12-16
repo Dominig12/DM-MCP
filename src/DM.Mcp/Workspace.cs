@@ -11,6 +11,7 @@ public sealed class Workspace : IDisposable
     internal SourceSnapshots Snapshots { get; }
     internal ReferenceShardStore ShardStore { get; }
     internal BuildArtifacts Builds { get; }
+    internal ProjectTests Tests { get; }
     internal RuntimeManager Runtime { get; }
     internal DebugManager Debugger { get; }
     private readonly object revisionLock = new();
@@ -53,6 +54,7 @@ public sealed class Workspace : IDisposable
         Snapshots = new SourceSnapshots(this);
         ShardStore = new ReferenceShardStore(this);
         Builds = new BuildArtifacts(this);
+        Tests = new ProjectTests(this);
         Runtime = new RuntimeManager(this);
         Debugger = new DebugManager(this);
         watcher = new FileSystemWatcher(Root) {

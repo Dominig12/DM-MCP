@@ -10,11 +10,14 @@ internal static class ChangeValidation
     }
 
     internal static async Task<string> Run(Workspace workspace,string mode,long? afterRevision,long? expectedRevision,
-        bool compile,string profile,int limit,int timeoutSeconds,bool trackArtifact,CancellationToken token)
+        bool compile,string profile,int limit,int timeoutSeconds,bool trackArtifact,string? testProfile,CancellationToken token)
     {
         if(mode is not ("parse" or "check"))throw new ArgumentException("Expected parse or check diagnostic mode.");
         if(limit is <1 or >100)throw new ArgumentOutOfRangeException(nameof(limit),"Expected 1..100.");
         if(timeoutSeconds is <1 or >1800)throw new ArgumentOutOfRangeException(nameof(timeoutSeconds),"Expected 1..1800 seconds.");
+        // Validate execution permissions and profile names before starting
+        // any diagnostics, compilation or configured test process.
+        var selectedTest=testProfile is null?null:workspace.Tests.Select(testProfile);
         BuildPlan? plan=null;
         if(compile)
         {
@@ -28,7 +31,7 @@ internal static class ChangeValidation
         var started=Stopwatch.GetTimestamp();
         var revision=workspace.CurrentRevision;
         if(afterRevision is <0||afterRevision>revision)throw new ArgumentException("Invalid afterRevision.");
-        JsonElement? journal=null,historical=null,diagnostics=null,compilation=null;
+        JsonElement? journal=null,historical=null,diagnostics=null,compilation=null,testResult=null;
         string compileStatus=compile?"not_started":"not_requested";
         bool Current()=>workspace.CurrentRevision==revision;
         string Report(string status,string? reason=null)
@@ -37,8 +40,9 @@ internal static class ChangeValidation
                 elapsedMs=Stopwatch.GetElapsedTime(started).TotalMilliseconds,
                 journal,historicalImpact=historical,diagnostics,
                 compilation=new {requested=compile,status=compileStatus,profile=plan?.profile,backend=plan?.backend,result=compilation},
+                projectTests=new {requested=selectedTest is not null,profile=testProfile,status=testResult?.GetProperty("status").GetString()??(selectedTest is null?"not_requested":"not_run"),result=testResult},
                 runtimeTestsRun=false,
-                coverage="One observed host revision, project-wide diagnostic summary and one bounded diagnostic page. Optional journal is a filesystem event page, not a content diff. Historical impact is pre-edit include/macro evidence, not complete dependency coverage. Compilation is optional and may write build artifacts; runtime tests are not run. Revision checks are not a transactional filesystem snapshot."
+                coverage="One observed host revision, project-wide diagnostic summary and one bounded diagnostic page. Optional journal is a filesystem event page, not a content diff. Historical impact is pre-edit include/macro evidence, not complete dependency coverage. Compilation and operator-configured tests are optional and may write files. Test results are process exit evidence, not parsed assertions or proof of runtime execution; no implicit DreamDaemon launch. Revision checks are not a transactional filesystem snapshot."
             });
         if(expectedRevision.HasValue&&expectedRevision.Value!=revision)return Report("stale","expected_revision_mismatch");
         if(afterRevision.HasValue)
@@ -85,6 +89,14 @@ internal static class ChangeValidation
             compileStatus=exit==0?"passed":"failed";
             if(!Current())return Report("stale","workspace_changed_during_compile");
             if(exit!=0)return Report("failed","compilation_failed");
+        }
+        if(selectedTest is not null)
+        {
+            testResult=Read(await workspace.Tests.Run(selectedTest,revision,ct));
+            var testStatus=testResult.Value.GetProperty("status").GetString();
+            if(!Current()||testStatus=="stale")return Report("stale","workspace_changed_during_tests");
+            if(testStatus=="failed")return Report("failed","project_tests_failed");
+            if(testStatus!="passed")return Report("incomplete","project_tests_incomplete");
         }
         return Current()?Report("passed"):Report("stale","workspace_changed");
     }

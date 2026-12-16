@@ -17,6 +17,13 @@ config_file.write_text(json.dumps(dict(root="fixture", dme="probe.dme", maxIndex
 env = dict(os.environ, DM_MCP_CONFIG=str(config_file), DM_MCP_INDEX_MAX_AGE_SECONDS="600", DM_MCP_TOOL_GROUPS="all", DM_MCP_NAVIGATION_BACKEND="lsp", DM_MCP_SEMANTIC_RESIDENCY="dual")
 for key in ("DM_MCP_ROOT","DM_MCP_DME","DM_MCP_EDIT_SETTLE_MS","DM_MCP_BUILD_PROFILE","DM_MCP_ALLOW_BUILD","DM_MCP_ALLOW_RUNTIME","DM_MCP_ALLOW_TRUSTED_RUNTIME","DM_MCP_ALLOW_DEBUG","DM_MCP_DEBUG_PORT"):
     env.pop(key, None)
+test_config=Path(temp.name)/"test-profiles.json"
+test_config.write_text(json.dumps({"profiles":[
+    {"name":"pass","executable":str(Path(sys.executable).absolute()),"arguments":["-c","print('DM_MCP_TEST_PASSED')"],"timeoutSeconds":20},
+    {"name":"fail","executable":str(Path(sys.executable).absolute()),"arguments":["-c","import sys; sys.exit(7)"],"timeoutSeconds":20},
+    {"name":"timeout","executable":str(Path(sys.executable).absolute()),"arguments":["-c","import time; time.sleep(60)"],"timeoutSeconds":1}
+]}),encoding="utf-8")
+env.update(DM_MCP_TEST_CONFIG=str(test_config),DM_MCP_ALLOW_TESTS="1")
 p = subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8", env=env)
 q = queue.Queue()
 def reader():
@@ -466,6 +473,23 @@ try:
     assert validation["status"]==("passed" if clean["summary"]["error"]==0 else "failed"),validation
     assert validation["diagnostics"]["summary"]==clean["summary"] and validation["revision"]==clean["revision"],validation
     assert validation["compilation"]["status"]=="not_requested" and not validation["runtimeTestsRun"],validation
+    test_info=call(245,"dm_test_info",{})
+    assert test_info["enabled"] and test_info["configured"] and {v["name"] for v in test_info["profiles"]}=={"pass","fail","timeout"},test_info
+    assert "executable" not in test_info["profiles"][0],test_info
+    passed=call(246,"dm_run_tests",dict(profile="pass",expectedRevision=clean["revision"]))
+    assert passed["status"]=="passed" and "DM_MCP_TEST_PASSED" in passed["output"]["stdout"],passed
+    failed=call(247,"dm_run_tests",dict(profile="fail"))
+    assert failed["status"]=="failed" and failed["output"]["exitCode"]==7,failed
+    timed=call(248,"dm_run_tests",dict(profile="timeout"))
+    assert timed["status"]=="timed_out",timed
+    unknown=request(249,"tools/call",dict(name="dm_run_tests",arguments=dict(profile="not-configured")))
+    assert unknown.get("isError"),unknown
+    stale_test=call(250,"dm_run_tests",dict(profile="pass",expectedRevision=clean["revision"]+1))
+    assert stale_test["status"]=="stale" and stale_test["output"] is None,stale_test
+    integrated=call(251,"dm_validate_changes",dict(mode="parse",testProfile="pass",expectedRevision=clean["revision"]))
+    assert integrated["status"]=="passed" and integrated["projectTests"]["status"]=="passed",integrated
+    integrated_fail=call(252,"dm_validate_changes",dict(mode="parse",testProfile="fail",expectedRevision=clean["revision"]))
+    assert integrated_fail["status"]=="failed" and integrated_fail["reason"]=="project_tests_failed",integrated_fail
     refused=request(241,"tools/call",dict(name="dm_validate_changes",arguments=dict(compile=True)))
     assert refused.get("isError"),refused
     invalid_revision=call(242,"dm_validate_changes",dict(expectedRevision=clean["revision"]+1))
@@ -477,10 +501,11 @@ try:
     checked = call(233, "dm_get_diagnostics", dict(mode="check", file="probe.dm", limit=100))
     assert checked["checkerRan"] and checked["checkerRuns"] == 1, checked
     assert any("dm_mcp_missing_procedure_123" in v["message"] and v["stage"] == "dreamchecker" for v in checked["diagnostics"]["items"]), checked
-    failed_validation=call(243,"dm_validate_changes",dict(afterRevision=clean["revision"],expectedRevision=checked["revision"],limit=100))
+    failed_validation=call(243,"dm_validate_changes",dict(afterRevision=clean["revision"],expectedRevision=checked["revision"],limit=100,testProfile="pass"))
     assert failed_validation["status"]=="failed" and failed_validation["reason"]=="static_errors",failed_validation
     assert failed_validation["diagnostics"]["summary"]==checked["summary"],failed_validation
     assert failed_validation["journal"]["through"]==checked["revision"],failed_validation
+    assert failed_validation["projectTests"]["status"]=="not_run",failed_validation
     # The pre-edit graph was already replaced by diagnostics. The workflow
     # reports missing historical context instead of treating it as current.
     assert "error" in failed_validation["historicalImpact"],failed_validation

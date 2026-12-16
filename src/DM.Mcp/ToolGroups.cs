@@ -9,7 +9,7 @@ internal static class ToolGroups
         ["core"]=["dm_workspace_info","dm_get_project_config","dm_get_performance","dm_index_status","dm_refresh_index","dm_read_source"],
         ["dependencies"]=["dm_list_project_files","dm_get_file_dependencies","dm_get_index_changes","dm_get_index_change_impact","dm_get_semantic_fingerprint","dm_reference_cache_info","dm_reference_cache_capture","dm_reference_cache_validate","dm_reference_cache_plan","dm_snapshot_info","dm_snapshot_capture","dm_snapshot_compare","dm_preprocessor_info","dm_find_macros","dm_get_macro","dm_find_macro_uses","dm_get_includes"],
         ["resources"]=["dm_get_map_info","dm_find_map_objects","dm_get_tile","dm_get_icon_states","dm_find_resource_references","dm_validate_map_types","dm_validate_resource_paths","dm_validate_icon_state"],
-        ["build"]=["dm_get_diagnostics","dm_check_errors","dm_build_info","dm_compile","dm_validate_changes","dm_build_artifact_status"],
+        ["build"]=["dm_get_diagnostics","dm_check_errors","dm_build_info","dm_compile","dm_validate_changes","dm_build_artifact_status","dm_test_info","dm_run_tests"],
         ["debug"]=["dm_debug_info","dm_debug_open","dm_debug_attach","dm_debug_status","dm_debug_events","dm_debug_set_breakpoints","dm_debug_configure","dm_debug_threads","dm_debug_stack","dm_debug_scopes","dm_debug_variables","dm_debug_control","dm_debug_close","dm_debug_exception_info"],
         ["runtime"]=["dm_resolve_runtime_procedures","dm_runtime_incidents","dm_runtime_analyze","dm_runtime_info","dm_runtime_start","dm_runtime_status","dm_runtime_stop","dm_runtime_restart","dm_runtime_logs","dm_runtime_errors"],
         ["profile"]=["dm_profile_coverage","dm_profile_read","dm_profile_compare"],
