@@ -193,7 +193,7 @@ def run(exe, repeats, restore):
             for name in edit.keys() - BASE.keys():
                 (root / name).unlink()
         return {"cold": cold, "repeated": repeated, "bundle_bytes": bundle["bytes"], "capture_ms": capture_ms,
-                "capture_metrics": captured.get("metrics"), "warm_ms": warm_ms, "warm_metrics": warm.get("metrics"),
+                "capture_metrics": captured.get("metrics"), "capture_host_metrics": captured.get("hostMetrics"), "warm_ms": warm_ms, "warm_metrics": warm.get("metrics"), "warm_host_metrics": warm.get("hostMetrics"),
                 "warm_query": warmed_query, "edit_matrix": changes}
 
 
