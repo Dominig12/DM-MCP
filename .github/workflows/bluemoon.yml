@@ -75,6 +75,14 @@ jobs:
         run: python3 toolkit/tests/bluemoon.py "$PWD/station" "$PWD/toolkit/dist/app/dm-mcp" --semantic-only
       - name: Native navigation single-worker benchmark
         run: python3 toolkit/tests/bluemoon.py "$PWD/station" "$PWD/toolkit/dist/app/dm-mcp" --native-navigation
+      - name: Native observation equivalence benchmark
+        run: python3 toolkit/tests/benchmark_observations.py "$PWD/toolkit/dist/app/dm-mcp" --root "$PWD/station" --dme tgstation.dme --type-path /datum/controller/subsystem --runs 1 --output bluemoon-observations.json
+      - name: Upload observation benchmark
+        uses: actions/upload-artifact@v4
+        with:
+          name: bluemoon-observation-benchmark
+          path: bluemoon-observations.json
+          if-no-files-found: error
       - name: Native compile through MCP
         if: steps.byond.outcome == 'success'
         run: python3 toolkit/tests/bluemoon.py "$PWD/station" "$PWD/toolkit/dist/app/dm-mcp" --compile-only
