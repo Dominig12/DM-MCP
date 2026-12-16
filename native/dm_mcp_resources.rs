@@ -7,6 +7,7 @@ use serde_json::{Value,json};
 use std::collections::{BTreeMap,BTreeSet};
 use std::path::{Path,PathBuf};
 use std::io::{self,BufRead,Write};
+use sha2::{Digest,Sha256};
 
 const MAX_FILE_BYTES:u64=64*1024*1024;
 const MAX_TILES:usize=4_000_000;
@@ -43,9 +44,58 @@ fn prefab(p:&Prefab)->Value{
     json!({"path":bounded(&p.path,1000),"pathTruncated":p.path.chars().count()>1000,
         "overrides":vars,"overridesTotal":p.vars.len(),"overridesTruncated":vars.len()<p.vars.len()})
 }
+// Fingerprint deterministic parsed dictionary and grid separately.
+// Project only outer prefab paths. Override values must remain unchanged.
+fn map_move_shape(map:&Map,q:&Value)->Result<Value,String>{
+    let projection=match(q["source"].as_str(),q["destination"].as_str()){
+        (None,None)=>None,
+        (Some(source),Some(destination)) if source.starts_with('/')&&destination.starts_with('/')&&
+            !matches(source,destination,true)&&!matches(destination,source,true)=>Some((source,destination)),
+        _=>return Err("Invalid map shape projection".into())
+    };
+    fn part(hash:&mut Sha256,value:&str){
+        hash.update((value.len() as u64).to_le_bytes());
+        hash.update(value.as_bytes());
+    }
+    let mut dictionary=Sha256::new();let mut overrides=Sha256::new();let mut grid=Sha256::new();
+    let mut prefabs=0usize;let mut values=0usize;let mut override_bytes=0usize;let mut projected=0usize;
+    if map.dictionary.len()>8192{return Err("Map trial dictionary capacity exceeded".into());}
+    for (&key,objects) in &map.dictionary{
+        let key=map.format_key(key).to_string();
+        part(&mut dictionary,&key);
+        part(&mut overrides,&key);
+        dictionary.update((objects.len() as u64).to_le_bytes());
+        overrides.update((objects.len() as u64).to_le_bytes());
+        for p in objects{
+            prefabs+=1;
+            if prefabs>100_000{return Err("Map trial prefab capacity exceeded".into());}
+            let path=if let Some((source,destination))=projection{
+                if matches(&p.path,source,true){projected+=1;format!("{}{}",destination,&p.path[source.len()..])}
+                else{p.path.clone()}
+            }else{p.path.clone()};
+            part(&mut dictionary,&path);
+            overrides.update((p.vars.len() as u64).to_le_bytes());
+            for (name,value) in &p.vars{
+                values+=1;
+                if values>100_000{return Err("Map trial override capacity exceeded".into());}
+                let rendered=value.to_string();
+                override_bytes=override_bytes.saturating_add(name.as_str().len()).saturating_add(rendered.len());
+                if override_bytes>8*1024*1024{return Err("Map trial override byte capacity exceeded".into());}
+                part(&mut overrides,name.as_str());part(&mut overrides,&rendered);
+            }
+        }
+    }
+    let (width,height,levels)=map.dim_xyz();
+    for &key in map.grid.iter(){part(&mut grid,&map.format_key(key).to_string());}
+    Ok(json!({"width":width,"height":height,"levels":levels,"tileCount":map.grid.len(),"keyLength":map.key_length(),
+        "dictionaryEntries":map.dictionary.len(),"prefabs":prefabs,"overrideValues":values,"projectedPrefabs":projected,
+        "dictionarySha256":format!("{:x}",dictionary.finalize()),
+        "overridesSha256":format!("{:x}",overrides.finalize()),"gridSha256":format!("{:x}",grid.finalize())}))
+}
 fn map_query(map:&Map,q:&Value,offset:usize,limit:usize)->Result<Value,String>{
     let (width,height,levels)=map.dim_xyz();
     let method=q["method"].as_str().unwrap_or("");
+    if method=="map_move_shape"{return map_move_shape(map,q);}
     if method=="tile"{
         let coordinate=|name:&str,max:usize|->Result<i32,String>{
             let v=q[name].as_i64().ok_or_else(||format!("Missing {name}"))?;
@@ -263,7 +313,7 @@ impl Cache{
         let limit=q["limit"].as_u64().unwrap_or(30).clamp(1,100) as usize;
         let hit;
         let mut result=match q["method"].as_str().unwrap_or(""){
-            "map_info"|"map_find"|"map_type_move"|"map_type_move_overrides"|"tile"=>{
+            "map_info"|"map_find"|"map_type_move"|"map_type_move_overrides"|"map_move_shape"|"tile"=>{
                 hit=self.map.as_ref().is_some_and(|(p,h,_)|p==path&&h==hash);
                 if !hit{
                     self.map=None;

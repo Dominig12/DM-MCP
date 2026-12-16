@@ -720,6 +720,15 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
             assert row["sha256"]==hashlib.sha256(map_bytes).hexdigest() and not row["automaticEdit"],row
         assert [(row["key"],row["prefabIndex"]) for row in ranges["items"]]==[("a",0),("a",1),("c",0)],ranges
         assert not ranges["safeToApply"] and not ranges["writesPerformed"],ranges
+        trial_map=call("dm_get_type_move_map_references",file="type_move.dmm",path="/datum/type_move_source",destinationPath="/datum/type_move_destination_parent/moved",limit=100,expectedRevision=move["revision"],expectedSha256=map_move["sha256"],semanticCheck=True)
+        map_trial=trial_map["mapTrial"]
+        assert map_trial["status"]=="observed_map_shape_consistent" and map_trial["edits"]==3,map_trial
+        assert map_trial["beforeSha256"]==map_move["sha256"] and map_trial["afterSha256"]!=map_trial["beforeSha256"],map_trial
+        assert map_trial["baseline"]["projectedPrefabs"]==3 and map_trial["actual"]["projectedPrefabs"]==0,map_trial
+        assert not map_trial["differences"] and not map_trial["workspaceWritesPerformed"] and not map_trial["safeToApply"],map_trial
+        assert not map_trial["overridesMigrated"] and (root/"type_move.dmm").read_bytes()==map_bytes,map_trial
+        trial_partial=call("dm_get_type_move_map_references",file="type_move.dmm",path="/datum/type_move_source",destinationPath="/datum/type_move_destination_parent/moved",limit=1,expectedRevision=move["revision"],semanticCheck=True)
+        assert trial_partial["mapTrial"]["reason"]=="complete_bounded_prefab_inventory_required",trial_partial
         map_page=call("dm_get_type_move_map_references",file="type_move.dmm",path="/datum/type_move_source",destinationPath="/datum/type_move_destination_parent/moved",offset=1,limit=1,expectedRevision=map_move["revision"],expectedSha256=map_move["sha256"])
         assert map_page["references"]["items"]==map_rows[1:2],map_page
         overrides=call("dm_get_type_move_map_references",file="type_move_overrides.dmm",path="/datum/type_move_source",destinationPath="/datum/type_move_destination_parent/moved",limit=100,expectedRevision=move["revision"],overrideValues=True)

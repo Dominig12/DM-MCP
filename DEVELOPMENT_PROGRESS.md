@@ -297,3 +297,7 @@ Shared native constant grammar now resides in type_constant_paths.rs itself, avo
 ## DMM Type Move: verified prefab path ranges
 
 IMPLEMENTED (pending CI): optional source range evidence for map prefab references, using a bounded physical byte scanner reconciled with native dictionary entries. Retains unused dictionary keys, respects quoted strings/comments/override blocks, rejects ambiguous syntax, and reports original SHA-256 and exact byte spans. Tests cover used and unused dictionary entries and an overridden prefab. No writes or override range claims.
+
+## DMM Type Move: isolated prefab-only map trial
+
+IMPLEMENTED (pending CI): complete bounded selected-map prefab candidates stage exact non-overlapping byte replacements into a temporary copy. Separate native resource worker compares projected dictionary, grid and unchanged parsed override display fingerprints, with worker and copy hashes checked. Reports mismatch categories and no write permission. Tests check unused dictionary entries, unchanged source bytes, and reject partial page trial. Prior build #120 compiled Linux native workers but failed a regression expectation: 18 inferred typed nulls plus two explicit constants. Fixed test separately on main (482755a), merged into dev without rewriting history.
