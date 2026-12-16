@@ -569,6 +569,8 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         reopening=reopening_plan["headerEvidence"]
         assert reopening["status"]=="bounded_header_evidence" and not reopening["complete"] and not reopening["safeToApply"],reopening
         assert reopening["totalObserved"]==3 and reopening["retained"]==3,reopening
+        assert reopening["priorityFiles"]>=2 and reopening["priorityFilesScanned"]==reopening["priorityFiles"],reopening
+        assert not reopening["priorityLimited"],reopening
         confirmed=[row for row in reopening["items"] if row["status"]=="active_absolute_header"]
         assert len(confirmed)==2 and reopening["additionalActiveHeaders"]==1,reopening
         assert {Path(row["location"]["file"]).name for row in confirmed}=={"probe.dm","other.dm"},reopening

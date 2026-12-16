@@ -1119,13 +1119,65 @@ impl PositionIndex{
         });
         if inventory_limited{return Err("Active header scan file inventory capacity exceeded".into());}
         let total_files=active.len();
+        // On large projects, the alphabetical first page can miss the
+        // moved type itself. Prefer files of original declarations, then
+        // files of own member definitions (possible reopenings), then the
+        // remaining active files. These are hints, not exhaustive coverage.
+        const MAX_PRIORITY_WORK:usize=200_000;
+        const MAX_PRIORITY_FILES:usize=4096;
+        let mut hints=BTreeMap::<PathBuf,u8>::new();
+        let mut priority_work=0usize;let mut priority_limited=false;
+        {
+            let mut record=|at:dm::Location,rank:u8|{
+                if at.is_builtins()||at.file==dm::FileId::UNKNOWN{return;}
+                let raw=ctx.file_path(at.file).to_owned();
+                if let Some(existing)=hints.get_mut(&raw){*existing=(*existing).min(rank);}
+                else if hints.len()<MAX_PRIORITY_FILES{hints.insert(raw,rank);}
+                else{priority_limited=true;}
+            };
+            'types: for ty in tree.iter_types(){
+                if priority_work>=MAX_PRIORITY_WORK{break 'types;}
+                priority_work+=1;
+                if !super::within_move_path(&ty.path,source){continue;}
+                record(ty.location,0);
+                for field in ty.vars.values(){
+                    if priority_work>=MAX_PRIORITY_WORK{break 'types;}
+                    priority_work+=1;
+                    if let Some(decl)=field.declaration.as_ref(){record(decl.location,1);}
+                    record(field.value.location,1);
+                }
+                for group in ty.procs.values(){
+                    if priority_work>=MAX_PRIORITY_WORK{break 'types;}
+                    priority_work+=1;
+                    if let Some(decl)=group.declaration.as_ref(){record(decl.location,1);}
+                    for proc in &group.value{
+                        if priority_work>=MAX_PRIORITY_WORK{break 'types;}
+                        priority_work+=1;
+                        record(proc.location,1);
+                    }
+                }
+            }
+        }
+        priority_limited|=priority_work>=MAX_PRIORITY_WORK;
+        let mut priority=BTreeMap::<PathBuf,u8>::new();
+        for (raw,rank) in hints{
+            if let Ok(key)=raw.canonicalize(){
+                if active.contains(&key){
+                    priority.entry(key).and_modify(|r|*r=(*r).min(rank)).or_insert(rank);
+                }
+            }
+        }
+        let mut order:Vec<_>=active.iter().collect();
+        order.sort_by(|a,b|priority.get(*a).unwrap_or(&2).cmp(priority.get(*b).unwrap_or(&2)).then_with(||a.cmp(b)));
+        let mut priority_scanned=0usize;
         let mut scanned=0usize;let mut failed=0usize;let mut bytes=0usize;let mut row_bytes=0usize;
         let mut rows=Vec::new();let mut total=0usize;let mut verified=0usize;let mut reopened=0usize;
         let mut diagnostics=0usize;let mut limited=false;
-        for path in active.iter().take(MAX_FILES){
+        for path in order.into_iter().take(MAX_FILES){
             let data=match read_position_source(path){Ok(data)=>data,Err(_)=>{failed+=1;continue;}};
             if data.len()>MAX_BYTES.saturating_sub(bytes){limited=true;break;}
             bytes+=data.len();scanned+=1;
+            if priority.contains_key(path){priority_scanned+=1;}
             let mut candidates=Vec::new();
             for (index,line) in data.split(|b|*b==b'\n').enumerate(){
                 if line.len()>2048||!line.is_ascii(){continue;}
@@ -1174,6 +1226,8 @@ impl PositionIndex{
         Ok(json!({"status":"bounded_header_evidence","items":rows,"totalObserved":total,"retained":retained,
             "omittedRows":total-retained,"activeFiles":total_files,"scannedFiles":scanned,"failedFiles":failed,
             "excludedFiles":excluded,"bytesRead":bytes,"annotationDiagnostics":diagnostics,
+            "priorityFiles":priority.len(),"priorityFilesScanned":priority_scanned,
+            "priorityWork":priority_work,"priorityLimited":priority_limited,
             "activeAbsoluteHeaders":verified,"additionalActiveHeaders":reopened,
             "scanLimited":limited||scanned!=total_files||failed>0||excluded>0||diagnostics>0,
             "complete":false,"writesPerformed":false,"safeToApply":false,

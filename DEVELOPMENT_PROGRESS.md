@@ -255,3 +255,7 @@ IMPLEMENTED (pending CI): native header evidence includes the SHA-256 of its bra
 ## Type Move: inheritance preservation review proposals
 
 IMPLEMENTED (pending CI): distinguishes own source parent_type expression, unverified own value and absence of an observed own value from lexical equality. Reports required preservation, proposed explicit assignment for narrow implicit candidates and verified primary-header anchor/hash. Existing source assignments are review-only rather than replaced by an inferred insertion. Host includes bounded inheritanceReview alongside staged edits; no insertion or write authorization yet. Regression covers cross-parent move, same-lexical explicit assignment and changed effective member lookup. Prior CI remains in progress.
+
+## Type Move: prioritize relevant header scan files
+
+IMPLEMENTED (pending CI): bounded deterministic priority hints from moved ObjectTree declaration locations and own field/procedure source locations precede the remaining active file inventory. Retains the 64-file/16-MiB scan cap, bounds priority work and reports priority coverage separately. Regression checks both reopening member files are prioritized. No game-specific assumptions or exhaustive discovery claim.
