@@ -14,13 +14,16 @@ const EXIT:usize=1;
 const UNKNOWN:usize=2;
 #[derive(Clone,Copy)]
 struct LoopTargets{break_to:usize,continue_to:usize}
+#[derive(Clone,Copy)]
+struct ThrowScope{catch_entry:usize}
 struct Edge{target:usize,kind:&'static str}
 #[derive(Clone,Copy,Default)]
 struct Effect{reads:bool,writes:bool}
 struct Node{kind:&'static str,location:Option<dm::Location>,edges:Vec<Edge>,effect:Effect,declared_name:Option<String>,visible:bool}
 struct Builder{
     nodes:Vec<Node>,unsupported:BTreeSet<&'static str>,binding:Option<String>,
-    selected_declaration:Option<dm::Location>,visible:bool,analysis_issues:BTreeSet<&'static str>
+    selected_declaration:Option<dm::Location>,visible:bool,analysis_issues:BTreeSet<&'static str>,
+    throw_scopes:Vec<ThrowScope>
 }
 impl Builder{
     fn new(binding:Option<&str>,selected_declaration:Option<dm::Location>,visible:bool)->Self{
@@ -28,7 +31,8 @@ impl Builder{
             Node{kind:"entry",location:None,edges:vec![],effect:Effect::default(),declared_name:None,visible},
             Node{kind:"exit",location:None,edges:vec![],effect:Effect::default(),declared_name:None,visible},
             Node{kind:"unknown",location:None,edges:vec![],effect:Effect::default(),declared_name:None,visible},
-        ],unsupported:BTreeSet::new(),binding:binding.map(str::to_owned),selected_declaration,visible,analysis_issues:BTreeSet::new()}
+        ],unsupported:BTreeSet::new(),binding:binding.map(str::to_owned),selected_declaration,visible,
+            analysis_issues:BTreeSet::new(),throw_scopes:Vec::new()}
     }
     fn node(&mut self,kind:&'static str,at:dm::Location)->Result<usize,String>{
         if self.nodes.len()>=MAX_NODES{return Err("Control-flow node capacity exceeded".into());}
@@ -140,15 +144,30 @@ impl Builder{
             Statement::Vars(_)=>{self.unsupported_analysis("multiple_declaration");self.simple("declaration",at,next)}
             Statement::Setting{..}=>{self.unsupported_analysis("setting");self.simple("setting",at,next)}
             Statement::Del(_)=>{self.unsupported_analysis("del");self.simple("del",at,next)}
-            Statement::Return(_)|Statement::Throw(_)|Statement::Crash(_)=>{
-                let kind=match s{Statement::Return(_)=>"return",Statement::Throw(_)=>"throw",_=>"crash"};
-                let id=self.node(kind,at)?;
-                match s{
-                    Statement::Return(Some(e))=>self.effect(id,e,false),
-                    Statement::Return(None)=>{},
-                    _=>self.unsupported_analysis("throw_or_crash"),
+            Statement::Return(expression)=>{
+                let id=self.node("return",at)?;
+                if let Some(e)=expression{self.effect(id,e,false);}
+                self.edge(id,EXIT,"return");Ok(id)
+            }
+            Statement::Throw(expression)=>{
+                let id=self.node("throw",at)?;
+                self.effect(id,expression,false);
+                // DM catch clauses have no type filter: the nearest
+                // enclosing catch receives any explicit throw. A throw
+                // executed inside a catch block propagates to the next
+                // enclosing try/catch or leaves the procedure.
+                if let Some(scope)=self.throw_scopes.last(){
+                    self.edge(id,scope.catch_entry,"throw");
+                }else{
+                    self.edge(id,EXIT,"throw");
                 }
-                self.edge(id,EXIT,kind);Ok(id)
+                Ok(id)
+            }
+            Statement::Crash(expression)=>{
+                let id=self.node("crash",at)?;
+                if let Some(e)=expression{self.effect(id,e,false);}
+                // CRASH is not a catchable DM exception.
+                self.edge(id,EXIT,"crash");Ok(id)
             }
             Statement::If{arms,else_arm}=>{
                 let mut otherwise=if let Some(b)=else_arm{self.block(b,next,loop_targets,depth)?}else{next};
@@ -242,7 +261,53 @@ impl Builder{
                 self.edge(input_id,otherwise,"dispatch");
                 Ok(input_id)
             }
-            Statement::TryCatch{..}=>self.opaque("try_catch",at,next,true),
+            Statement::TryCatch{try_block,catch_params,catch_block}=>{
+                let outer_visible=self.visible;
+                let catch_names=match catch_bindings(catch_params){
+                    Ok(names)=>names,
+                    Err(reason)=>{
+                        self.unsupported.insert(reason);
+                        self.unsupported_analysis(reason);
+                        Vec::new()
+                    }
+                };
+                let declares_selected=self.binding.as_deref().is_some_and(|name|
+                    catch_names.iter().any(|candidate|candidate==name));
+                let selected_catch=declares_selected&&self.selected_declaration==Some(at);
+                let inner_visible=if declares_selected{selected_catch}else{outer_visible};
+                let try_entry=self.node("try_entry",at)?;
+                let catch_entry=self.node("catch_entry",at)?;
+                let mut binding_ids=Vec::with_capacity(catch_names.len());
+                for name in &catch_names{
+                    let id=self.node("catch_binding",at)?;
+                    self.nodes[id].declared_name=Some(name.clone());
+                    self.nodes[id].visible=false;
+                    if selected_catch&&self.binding.as_deref()==Some(name.as_str()){
+                        self.nodes[id].effect.writes=true;
+                    }
+                    binding_ids.push(id);
+                }
+                // Exceptions thrown in catch propagate to enclosing scopes,
+                // not to the catch clause they are already executing in.
+                self.visible=inner_visible;
+                let catch_result=self.block(catch_block,next,loop_targets,depth);
+                self.visible=outer_visible;
+                let catch_first=catch_result?;
+                let mut target=catch_first;
+                for &id in binding_ids.iter().rev(){
+                    self.edge(id,target,"next");
+                    target=id;
+                }
+                self.edge(catch_entry,target,"catch");
+                self.visible=outer_visible;
+                self.throw_scopes.push(ThrowScope{catch_entry});
+                let try_result=self.block(try_block,next,loop_targets,depth);
+                self.throw_scopes.pop();
+                self.visible=outer_visible;
+                let try_first=try_result?;
+                self.edge(try_entry,try_first,"try");
+                Ok(try_entry)
+            }
         }
     }
     fn iterator(&mut self,at:dm::Location,next:usize,b:&Block,
@@ -322,10 +387,20 @@ pub(super) fn query(ctx:&dm::Context,p:ProcRef,offset:usize,limit:usize)->Result
         "nodes":page(rows,offset,limit),"unsupportedConstructs":b.unsupported,
         "allStatementKindsModeled":has_body&&b.unsupported.is_empty(),"complete":false,
         "maxNodes":MAX_NODES,"maxDepth":MAX_DEPTH,
-        "coverage":"Statement-level structural edges only. Conditions are not evaluated. DM-syntax switch statements model one selector input and ordered non-fallthrough case/default branches; C-like case/fallthrough syntax, expression-level short circuiting, exceptions from calls, runtime scheduling and opaque subtrees are not modeled. Structured for loops model init/test/increment, iterator input plus per-variable binding nodes, and break/continue targets; initializer/increment and iterator locations refer to their header. Unreached nodes are not proof of dead code. Node IDs are deterministic within a procedure revision."
+        "coverage":"Statement-level structural edges only. Conditions are not evaluated. DM-syntax switch statements model one selector input and ordered non-fallthrough case/default branches; C-like case/fallthrough syntax, expression-level short circuiting, implicit runtime exceptions from expressions and calls, runtime scheduling and opaque subtrees are not modeled. Structured for loops model init/test/increment, iterator input plus per-variable binding nodes, and break/continue targets; initializer/increment and iterator locations refer to their header. Try/catch models try and catch entry nodes, catch parameter binding nodes, and explicit throw edges to the nearest enclosing catch; catch clauses are entered only by explicit throws in the modeled CFG, throw edges in a catch block propagate to the next enclosing catch or EXIT, and CRASH always exits without being catchable. Catch parameter type paths are declarations, not exception filters; multiple catch parameters are unsupported. Unreached nodes are not proof of dead code. Node IDs are deterministic within a procedure revision."
     }))
 }
 
+// Catch parameters are paths ending in the variable name. The language
+// accepts an optional value binding; more than one parameter is reported
+// by upstream as a warning and is treated as unsupported here.
+fn catch_bindings(params:&[dm::ast::AbsolutePath])->Result<Vec<String>,&'static str>{
+    if params.len()>1{return Err("multiple_catch_parameters");}
+    let Some(param)=params.first()else{return Ok(Vec::new());};
+    let Some((name,_))=param.as_slice().split_last()else{return Err("unsupported_catch_parameter");};
+    if name.as_str().is_empty(){return Err("unsupported_catch_parameter");}
+    Ok(vec![name.to_string()])
+}
 // Strict initial subset: single unshadowed local slot or parameter, plain
 // scalar expression syntax, no references/calls/indirect or nested writes.
 fn simple_ident(e:&Expression)->Option<&str>{

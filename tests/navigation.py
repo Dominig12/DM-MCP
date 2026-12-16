@@ -23,8 +23,10 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         fixture.write("/proc/summary_rec_swap(flag,x,y)\n    if(flag)\n        return x\n    return summary_rec_swap(flag,y,x)\n/proc/summary_mutual_a(flag,x,y)\n    if(flag)\n        return x\n    return summary_mutual_b(flag,x,y)\n/proc/summary_mutual_b(flag,x,y)\n    if(flag)\n        return y\n    return summary_mutual_a(flag,x,y)\n/proc/summary_rec_caller(a,b,c,unused)\n    return summary_mutual_a(c,a,b)\n/proc/summary_rec_bad_a(flag,x)\n    if(flag)\n        return summary_rec_bad_b(flag,x)\n    return x\n/proc/summary_rec_bad_b(flag,x)\n    var/result = summary_rec_bad_a(flag,x)\n    return result + unknown_summary_global\n/proc/summary_rec_bad_caller(flag,x)\n    return summary_rec_bad_a(flag,x)\n/var/global/unknown_summary_global = 1\n")
         fixture.write("/proc/cfg_switch(flag,value)\n    switch(flag)\n        if(0)\n            value = 1\n        if(1, 2)\n            value = 2\n        if(3 to 5)\n            value = 3\n        else\n            value = 4\n    return value\n/proc/cfg_switch_loop(flag)\n    while(flag)\n        switch(flag)\n            if(1)\n                break\n            if(2)\n                continue\n        flag = 0\n    return 0\n/proc/rd_switch(flag)\n    var/result = 0\n    switch(flag)\n        if(0)\n            result = 1\n        if(1)\n            result = 2\n        else\n            result = 3\n    return result\n")
         fixture.write("/proc/cfg_for_loops(flag,list)\n    for(var/i = 0; i < 3; i++)\n        flag = i\n    for(var/item in list)\n        flag = item\n    for(var/key, value in list)\n        flag = value\n    for(var/n = 1 to 3 step 1)\n        flag = n\n    for()\n        break\n    return flag\n/proc/rd_for_var(limit)\n    var/total = 0\n    for(var/i = 0; i < limit; i++)\n        total = total + i\n    return total\n/proc/rd_for_item(items)\n    var/result = 0\n    for(var/item in items)\n        result = item\n    return result\n")
+        fixture.write("/proc/cfg_try_catch(flag,x)\n    try\n        if(flag)\n            throw x\n        try\n            throw x\n        catch(var/inner)\n            throw inner\n        return x\n    catch(var/exception/e)\n        return e\n    return 0\n/proc/cfg_try_crash(flag)\n    try\n        if(flag)\n            CRASH(\"boom\")\n        throw flag\n    catch(var/exception/e)\n        return e\n    return 0\n/proc/cfg_try_multi(flag)\n    try\n        throw flag\n    catch(var/a, var/b)\n        return a\n    return flag\n/proc/cfg_try_no_throw(flag)\n    try\n        flag = 0\n    catch(e)\n        return e\n    return flag\n/proc/cfg_try_rethrow(flag,x)\n    try\n        try\n            throw x\n        catch(inner)\n            throw inner\n    catch(outer)\n        throw outer\n    return flag\n/proc/rd_try(flag,x)\n    var/result = 0\n    try\n        if(flag)\n            throw x\n        result = x\n    catch(var/e)\n        result = e\n    return result\n/proc/rd_try_shadow(flag,x,y)\n    var/e = x\n    try\n        if(flag)\n            throw y\n        e = x\n    catch(var/e)\n        return e\n    return e\n")
         fixture.write("/proc/summary_switch_select(flag,x,y)\n    switch(flag)\n        if(0)\n            return x\n        if(1, 2)\n            return y\n        if(3 to 5)\n            return x + y\n        else\n            return x - y\n/proc/summary_switch_missing(flag,x)\n    var/result = 0\n    switch(flag)\n        if(1)\n            result = x\n    return result\n/proc/summary_switch_early(flag,x,y)\n    switch(flag)\n        if(0)\n            return x\n        if(1)\n            return y\n    return y\n/proc/summary_switch_loop(flag,x,y)\n    var/result = x\n    while(flag)\n        switch(flag)\n            if(1)\n                result = y\n                break\n        result = 0\n    return result\n/proc/summary_switch_continue(flag,x,y)\n    var/result = x\n    while(flag)\n        switch(flag)\n            if(1)\n                result = y\n                continue\n        result = 0\n        break\n    return result\n/proc/summary_switch_contains_loop(flag,x)\n    var/result = 0\n    switch(flag)\n        if(0)\n            while(flag)\n                result = x\n                flag = 0\n        else\n            result = x\n    return result\n/proc/summary_switch_unsupported(flag)\n    switch(flag)\n        if(0)\n            del flag\n    return flag\n")
         fixture.write("/proc/summary_for_classic(flag,x,y)\n    var/result = x\n    for(var/i = 0; i < flag; i++)\n        result = y\n    return result\n/proc/summary_for_infinite(x,y)\n    var/result = x\n    for()\n        result = y\n        break\n    return result\n/proc/summary_for_iter(items,x)\n    var/result = x\n    for(var/item in items)\n        result = item\n    return result\n/proc/summary_for_iter_outer(items,x,item)\n    for(item in items)\n        x = item\n    return x\n/proc/summary_for_key_value(list,x)\n    var/result = x\n    for(var/key, value in list)\n        result = value + key\n    return result\n/proc/summary_for_range(start,end,step,x)\n    var/result = x\n    for(var/i = start to end step step)\n        result = i\n    return result\n/proc/summary_for_early_return(flag,x,y)\n    for(var/i = 0; i < flag; i++)\n        if(flag)\n            return x\n    return y\n/proc/summary_for_continue(flag,x,y)\n    var/result = x\n    for(var/i = 0; i < flag; i++)\n        if(flag)\n            result = y\n            continue\n        result = 0\n    return result\n/proc/summary_for_compound(flag,x)\n    var/result = x\n    for(var/i = 0; i < flag; i++)\n        result += i\n    return result\n/proc/summary_for_unsupported(flag)\n    for(var/item in unknown_summary_global)\n        return item\n    return flag\n")
+        fixture.write("/proc/summary_try_throw(x,y)\n    try\n        throw x\n    catch(var/exception/e)\n        return e\n    return y\n/proc/summary_try_typed(x)\n    try\n        throw x\n    catch(var/string/e)\n        return e\n    return x\n/proc/summary_try_join(flag,x,y)\n    var/result = y\n    try\n        if(flag)\n            throw x\n        result = x\n    catch(var/e)\n        result = e\n    return result\n/proc/summary_try_shadow(flag,x,y)\n    var/e = y\n    try\n        if(flag)\n            throw x\n    catch(var/e)\n        e = x\n    return e\n/proc/summary_try_shadow_break(flag,x,y)\n    var/e = y\n    while(flag)\n        try\n            throw x\n        catch(var/e)\n            break\n    return e\n/proc/summary_try_rethrow(flag,x,y)\n    try\n        try\n            if(flag)\n                throw x\n        catch(e)\n            throw e + y\n    catch(e)\n        return e\n    return y\n/proc/summary_try_rethrow_value(x,y)\n    try\n        try\n            throw x\n        catch(e)\n            throw e\n    catch(e)\n        return e\n    return y\n/proc/summary_try_crash(flag,x,y)\n    try\n        if(flag)\n            CRASH(\"bad\")\n        throw x\n    catch(e)\n        return e\n    return y\n/proc/summary_try_no_throw(x,y)\n    try\n        var/local = x\n    catch(e)\n        return e\n    return y\n/proc/summary_try_no_throw_catch_read(x,y)\n    try\n        var/local = x\n    catch(e)\n        return e + unknown_summary_global\n    return y\n/proc/summary_try_loop(flag,x,y)\n    var/result = x\n    while(flag)\n        try\n            if(flag)\n                throw x\n            result = y\n            break\n        catch(e)\n            result = e\n            continue\n    return result\n/proc/summary_try_unsupported(flag,x)\n    try\n        if(flag)\n            throw x\n    catch(a, b)\n        return a\n    return x\n/proc/summary_try_bad_read(flag,x)\n    try\n        if(flag)\n            throw x\n    catch(e)\n        return e + unknown_summary_global\n    return x\n/proc/summary_try_bad_throw(x)\n    throw unknown_summary_global\n/proc/summary_throw_uncaught(x)\n    throw x\n/proc/summary_crash_only(x)\n    CRASH(\"stop\")\n")
         fixture.write("/proc/signature_text_target(a,b)\n    return a-b\n/proc/signature_text_caller()\n    return signature_text_target(10,20)\n")
         fixture.write("/proc/signature_effect_target(a,b)\n    return a+b\n/proc/signature_effect_mutation(i)\n    return signature_effect_target(i++,i)\n/proc/signature_effect_nested(i)\n    return signature_effect_target(boundary_add(i,1),i)\n/proc/signature_effect_literal()\n    return signature_effect_target(1,2)\n/proc/signature_effect_named(i)\n    return signature_effect_target(a=i++,b=i)\n")
         fixture.write("/proc/signature_defaults(a,b=a,c=b)\n    return a+b+c\n/datum/signature_base\n    proc/signature_family(a,b=2)\n        return a+b\n/datum/signature_child\n    parent_type = /datum/signature_base\n    proc/signature_family(a,b=2)\n        return ..()\n/datum/signature_mismatch\n    parent_type = /datum/signature_base\n    proc/signature_family(a,c=2)\n        return a+c\n/datum/signature_unrelated\n    proc/signature_family(a,b=2)\n        return a+b\n")
@@ -443,6 +445,54 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert any(any(for_nodes[e["target"]]["kind"]=="iterator_binding" for e in binding["successors"]) for binding in iterator_bindings),for_cfg
         for_break=next(v for v in for_nodes.values() if v["kind"]=="break")
         assert for_break["successors"]==[{"target":next(v["id"] for v in for_nodes.values() if v["kind"]=="return"),"kind":"break"}],for_cfg
+        try_cfg=call("dm_get_control_flow",path="/",name="cfg_try_catch",limit=100)
+        assert try_cfg["hasBody"] and try_cfg["allStatementKindsModeled"] and not try_cfg["unsupportedConstructs"],try_cfg
+        try_nodes={v["id"]:v for v in try_cfg["nodes"]["items"]}
+        try_entries=[v for v in try_nodes.values() if v["kind"]=="try_entry"]
+        catch_entries=[v for v in try_nodes.values() if v["kind"]=="catch_entry"]
+        catch_bindings=[v for v in try_nodes.values() if v["kind"]=="catch_binding"]
+        assert len(try_entries)==2 and len(catch_entries)==2 and len(catch_bindings)==2,try_cfg
+        assert {v["declaredName"] for v in catch_bindings}=={"inner","e"},try_cfg
+        assert not any(e["target"]==try_cfg["unknown"] for n in try_nodes.values() for e in n["successors"]),try_cfg
+        throw_nodes=[v for v in try_nodes.values() if v["kind"]=="throw"]
+        assert len(throw_nodes)==3,try_cfg
+        catch_target_by_name={}
+        for entry in catch_entries:
+            successor=next(e["target"] for e in entry["successors"] if e["kind"]=="catch")
+            assert try_nodes[successor]["kind"]=="catch_binding",try_cfg
+            catch_target_by_name[try_nodes[successor]["declaredName"]]=entry["id"]
+        assert all(len([e for e in n["successors"] if e["kind"]=="throw"])==1 for n in throw_nodes),try_cfg
+        assert {e["target"] for n in throw_nodes for e in n["successors"]}==set(catch_target_by_name.values()),try_cfg
+        for binding_name,expected_incoming in (("inner",1),("e",2)):
+            incoming=[n for n in throw_nodes if any(e["target"]==catch_target_by_name[binding_name] for e in n["successors"])]
+            assert len(incoming)==expected_incoming,try_cfg
+        crash_cfg=call("dm_get_control_flow",path="/",name="cfg_try_crash",limit=100)
+        assert crash_cfg["allStatementKindsModeled"] and not crash_cfg["unsupportedConstructs"],crash_cfg
+        crash_nodes={v["id"]:v for v in crash_cfg["nodes"]["items"]}
+        crash=next(v for v in crash_nodes.values() if v["kind"]=="crash")
+        assert crash["successors"]==[{"target":crash_cfg["exit"],"kind":"crash"}],crash_cfg
+        caught_throw=next(v for v in crash_nodes.values() if v["kind"]=="throw")
+        assert crash_nodes[caught_throw["successors"][0]["target"]]["kind"]=="catch_entry",crash_cfg
+        multi_cfg=call("dm_get_control_flow",path="/",name="cfg_try_multi",limit=100)
+        assert not multi_cfg["allStatementKindsModeled"] and "multiple_catch_parameters" in multi_cfg["unsupportedConstructs"],multi_cfg
+        no_throw_cfg=call("dm_get_control_flow",path="/",name="cfg_try_no_throw",limit=100)
+        assert no_throw_cfg["allStatementKindsModeled"] and not no_throw_cfg["unsupportedConstructs"],no_throw_cfg
+        no_throw_nodes={v["id"]:v for v in no_throw_cfg["nodes"]["items"]}
+        no_throw_catch=next(v for v in no_throw_nodes.values() if v["kind"]=="catch_entry")
+        no_throw_binding=next(v for v in no_throw_nodes.values() if v["kind"]=="catch_binding")
+        assert not no_throw_catch["reachableInGraph"] and not no_throw_binding["reachableInGraph"],no_throw_cfg
+        rethrow_cfg=call("dm_get_control_flow",path="/",name="cfg_try_rethrow",limit=100)
+        assert rethrow_cfg["allStatementKindsModeled"] and not rethrow_cfg["unsupportedConstructs"],rethrow_cfg
+        rethrow_nodes={v["id"]:v for v in rethrow_cfg["nodes"]["items"]}
+        rethrow_catches={}
+        for entry in (v for v in rethrow_nodes.values() if v["kind"]=="catch_entry"):
+            bound=next(e["target"] for e in entry["successors"] if e["kind"]=="catch")
+            rethrow_catches[rethrow_nodes[bound]["declaredName"]]=entry["id"]
+        rethrow_throws=[v for v in rethrow_nodes.values() if v["kind"]=="throw"]
+        assert len(rethrow_throws)==3 and all(len(v["successors"])==1 for v in rethrow_throws),rethrow_cfg
+        assert {v["successors"][0]["target"] for v in rethrow_throws}=={rethrow_catches["inner"],rethrow_catches["outer"],rethrow_cfg["exit"]},rethrow_cfg
+        outer_throw=next(v for v in rethrow_throws if v["successors"][0]["target"]==rethrow_cfg["exit"])
+        assert outer_throw["successors"][0]["kind"]=="throw",rethrow_cfg
         rd=call("dm_get_reaching_definitions",path="/",name="rd_probe",variable="value",limit=100)
         assert rd["status"]=="analyzed" and rd["bindingKind"]=="local" and len(rd["definitions"])==4,rd
         rd_nodes={v["id"]:v for v in rd["nodes"]["items"]}
@@ -505,9 +555,38 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         for_item_reads=[v for v in for_item_nodes.values() if v["reads"]]
         assert len(for_item_reads)==1 and for_item_reads[0]["useDef"]==[for_item_binding["id"]],rd_for_item
         assert not any(v["reads"] for v in for_item_nodes.values() if v["kind"]=="return"),rd_for_item
+        rd_try=call("dm_get_reaching_definitions",path="/",name="rd_try",variable="result",limit=100)
+        assert rd_try["status"]=="analyzed" and rd_try["bindingKind"]=="local" and len(rd_try["definitions"])==3,rd_try
+        rd_try_nodes={v["id"]:v for v in rd_try["nodes"]["items"]}
+        rd_try_ret=next(v for v in rd_try_nodes.values() if v["kind"]=="return")
+        rd_try_decl=next(v for v in rd_try_nodes.values() if v["kind"]=="declaration")
+        assert rd_try_ret["reads"] and len(rd_try_ret["reachingDefinitions"])==2,rd_try
+        assert rd_try_decl["id"] not in rd_try_ret["reachingDefinitions"],rd_try
+        assert set(rd_try_ret["reachingDefinitions"])==set(rd_try["definitions"])-{rd_try_decl["id"]},rd_try
+        assert any(v["kind"]=="catch_binding" for v in rd_try_nodes.values()),rd_try
+        rd_try_cfg=call("dm_get_control_flow",path="/",name="rd_try",limit=100,expectedRevision=rd_try["revision"])
+        try_shadow_cfg=call("dm_get_control_flow",path="/",name="rd_try_shadow",limit=100)
+        try_shadow_declarations=[v for v in try_shadow_cfg["nodes"]["items"] if v["declaredName"]=="e"]
+        assert {v["kind"] for v in try_shadow_declarations}=={"declaration","catch_binding"},try_shadow_cfg
+        outer_e=next(v for v in try_shadow_declarations if v["kind"]=="declaration")
+        catch_e=next(v for v in try_shadow_declarations if v["kind"]=="catch_binding")
+        rd_try_outer=call("dm_get_reaching_definitions",path="/",name="rd_try_shadow",variable="e",bindingNodeId=outer_e["id"],limit=100)
+        assert rd_try_outer["status"]=="analyzed" and rd_try_outer["bindingNodeId"]==outer_e["id"],rd_try_outer
+        outer_e_nodes={v["id"]:v for v in rd_try_outer["nodes"]["items"]}
+        outer_e_assignment=next(v["id"] for v in outer_e_nodes.values() if v["kind"]=="expression" and v["defines"])
+        assert set(rd_try_outer["definitions"])=={outer_e["id"],outer_e_assignment},rd_try_outer
+        outer_e_reads=[v for v in outer_e_nodes.values() if v["reads"]]
+        assert len(outer_e_reads)==1 and outer_e_reads[0]["kind"]=="return",rd_try_outer
+        assert outer_e_reads[0]["useDef"]==[outer_e_assignment],rd_try_outer
+        rd_try_catch=call("dm_get_reaching_definitions",path="/",name="rd_try_shadow",variable="e",bindingNodeId=catch_e["id"],limit=100)
+        assert rd_try_catch["status"]=="analyzed" and rd_try_catch["bindingNodeId"]==catch_e["id"],rd_try_catch
+        assert rd_try_catch["definitions"]==[catch_e["id"]],rd_try_catch
+        catch_e_nodes={v["id"]:v for v in rd_try_catch["nodes"]["items"]}
+        catch_e_reads=[v for v in catch_e_nodes.values() if v["reads"]]
+        assert len(catch_e_reads)==1 and catch_e_reads[0]["kind"]=="return" and catch_e_reads[0]["useDef"]==[catch_e["id"]],rd_try_catch
         # Independent set-intersection oracle checks the immediate dominator
         # tree and frontier on both a branch/loop join and an unreachable tail.
-        for proc_name,graph in (("cfg_probe",cfg),("rd_probe",rd_cfg),("cfg_opaque",opaque),("cfg_switch",switch_cfg),("cfg_for_loops",for_cfg)):
+        for proc_name,graph in (("cfg_probe",cfg),("rd_probe",rd_cfg),("cfg_opaque",opaque),("cfg_switch",switch_cfg),("cfg_for_loops",for_cfg),("cfg_try_catch",try_cfg),("cfg_try_crash",crash_cfg),("rd_try",rd_try_cfg),("rd_try_shadow",try_shadow_cfg)):
             dom=call("dm_get_dominators",path="/",name=proc_name,limit=100,expectedRevision=graph["revision"])
             actual={n["id"]:n for n in dom["nodes"]["items"]}
             original={n["id"]:n for n in graph["nodes"]["items"]}
@@ -537,7 +616,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         # SSA versions are unique, all phi operands refer to actual
         # reachable predecessors, and expanding phi origins reproduces
         # the independently computed may-reaching use-def sets.
-        for proc_name,variable,binding,reference in (("rd_probe","value",None,rd),("rd_probe","amount",None,parameter),("rd_late","value",None,late),("rd_shadow","value",inner["id"],scoped),("rd_switch","result",None,rd_switch),("rd_for_var","total",None,rd_for_total),("rd_for_item","item",None,rd_for_item)):
+        for proc_name,variable,binding,reference in (("rd_probe","value",None,rd),("rd_probe","amount",None,parameter),("rd_late","value",None,late),("rd_shadow","value",inner["id"],scoped),("rd_switch","result",None,rd_switch),("rd_for_var","total",None,rd_for_total),("rd_for_item","item",None,rd_for_item),("rd_try","result",None,rd_try),("rd_try_shadow","e",outer_e["id"],rd_try_outer),("rd_try_shadow","e",catch_e["id"],rd_try_catch)):
             args=dict(path="/",name=proc_name,variable=variable,limit=100,expectedRevision=reference["revision"])
             if binding is not None:args["bindingNodeId"]=binding
             ssa=call("dm_get_ssa",**args)
@@ -1178,6 +1257,21 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
             assert not for_summary["complete"],for_summary
         for_unsupported=call("dm_get_procedure_summary",path="/",name="summary_for_unsupported")
         assert for_unsupported["summary"]["status"]=="unsupported" and for_unsupported["summary"]["reason"]=="external_or_unknown_read",for_unsupported
+        for proc,indices in (("summary_try_throw",[0]),("summary_try_typed",[0]),("summary_try_join",[0,1]),
+                             ("summary_try_shadow",[2]),("summary_try_shadow_break",[2]),
+                             ("summary_try_rethrow",[0,1,2]),("summary_try_rethrow_value",[0]),
+                             ("summary_try_crash",[0,1]),("summary_try_no_throw",[1]),
+                             ("summary_try_no_throw_catch_read",[1]),("summary_try_loop",[0,1,2])):
+            try_summary=call("dm_get_procedure_summary",path="/",name=proc)
+            assert try_summary["summary"]["status"]=="analyzed" and try_summary["summary"]["returnParameterIndices"]==indices,try_summary
+            assert not try_summary["complete"],try_summary
+        for proc,reason in (("summary_try_unsupported","multiple_catch_parameters"),
+                            ("summary_try_bad_read","external_or_unknown_read"),
+                            ("summary_try_bad_throw","external_or_unknown_read"),
+                            ("summary_throw_uncaught","no_explicit_final_return"),
+                            ("summary_crash_only","no_explicit_final_return")):
+            try_rejected=call("dm_get_procedure_summary",path="/",name=proc)
+            assert try_rejected["summary"]["status"]=="unsupported" and try_rejected["summary"]["reason"]==reason,try_rejected
         for proc,reason in (("summary_omitted","nonexact_argument_arity"),("summary_named","unsupported_expression"),
                             ("summary_missing","no_explicit_final_return"),("summary_shadow","ambiguous_local")):
             rejected=call("dm_get_procedure_summary",path="/",name=proc)
