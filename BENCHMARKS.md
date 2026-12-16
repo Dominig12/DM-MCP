@@ -112,3 +112,39 @@ Compare three RPCs in isolated hosts on the same checkout: initial fingerprint, 
 | BlueMoon following type query | 6,597.409 ms | 37.430 ms | |
 
 Both comparisons passed exact semantic equivalence checks. Linux fixture time fell by 38.9%; BlueMoon combined scenario time fell by 61.1%. These are scenario-specific observations, not a general throughput or incremental parser speedup. See [core CI](https://github.com/Dominig12/DM-MCP/actions/runs/49790927132) and [BlueMoon CI](https://github.com/Dominig12/DM-MCP/actions/runs/49790927103). Windows results pending at observation.
+
+## Local P0-1 revalidation (938544a, Windows)
+
+Measured locally on Windows 11 (`Windows-11-10.0.22631-SP0`), Python 3.12.9, .NET SDK 11.0.101 targeting `net10.0`; this is a local observation, not a CI or BlueMoon result. The command was:
+
+```powershell
+python tests/benchmark_incremental.py dist/app/dm-mcp.exe --runs 3 --output dist/benchmark-incremental-p0.json
+```
+
+The three paired runs passed every clean-rebuild reference comparison. Medians:
+
+| Metric | Current (938544a, local) |
+| --- | ---: |
+| Cold reference query | 184.6 ms |
+| Cold worker startup/parse phase | 58.8 ms |
+| Cold worker peak RSS | 13.68 MiB |
+| Repeated reference query (per-run median samples) | 5.43 ms |
+| Capture RPC | 534.5 ms |
+| Restored bundle bytes | 779,772 |
+| Warm validation RPC | 301.3 ms |
+| Restore phase / worker startup+parse within warm workflow | 20.9 ms / 47.5 ms |
+| Warm worker peak RSS | 12.38 MiB |
+| First reference query after warm-up | 24.1 ms |
+| Warm reference shard builds / restored shards | 0 / 2 |
+| Resident native worker starts by first warmed query | 1 |
+
+| Edit | Status | Plan ms | Validation ms | Query ms | Clean query ms | Rebuilt shards, selective / clean |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Procedure body | selective | 86.1 | 180.1 | 23.9 | 180.1 | 1 / 2 |
+| Field declaration | rebuild_required | 90.8 | 245.0 | 74.6 | 176.5 | 2 / 2 |
+| Procedure signature | rebuild_required | 85.1 | 159.6 | 66.8 | 179.5 | 2 / 2 |
+| Macro | rebuild_required | 86.8 | 149.5 | 65.9 | 176.9 | 2 / 2 |
+| Inheritance | rebuild_required | 93.9 | 155.0 | 62.8 | 170.4 | 2 / 2 |
+| Bulk source changes | rebuild_required | 171.9 | 176.2 | 66.8 | 188.4 | 2 / 2 |
+
+The same build passed `tests/benchmark_observations.py --runs 3` with exact equivalence: fresh median 406.2 ms (3 native parse starts) versus retained/pinned median 234.9 ms (1 parse start). These fixture timings do not establish BlueMoon or general throughput; see [the incremental Object Tree design and experiment](docs/incremental-object-tree-design.md) for the separation between reference-shard reuse and genuine incremental parsing.
