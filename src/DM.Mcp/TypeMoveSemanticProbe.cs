@@ -9,6 +9,44 @@ internal static class TypeMoveSemanticProbe
     private sealed record Shape(string path,string? parent,string fields,string procedures,string fieldTypes,string procedureSignatures,string procedureParentTargets,
         string effectiveFields,string effectiveProcedures);
     private sealed record Observation(string[] inputs,Shape[] types,int parseErrors);
+    private sealed record ParentInsertion(string file,string sha256,int line,string targetPath,string assignment);
+    // Only insert after an exact top-level header with an immediate
+    // indented body line. Reuse that indentation and the physical EOL.
+    // This is a separate trial, never an executable workspace edit.
+    private static byte[] InsertParent(byte[] bytes,ParentInsertion insertion)
+    {
+        if(bytes.Length>RefactoringText.MaxBytes)throw new IOException("Parent trial source exceeds limit.");
+        var utf8=new System.Text.UTF8Encoding(false,true);
+        var text=utf8.GetString(bytes);
+        int start=0;
+        for(int i=1;i<insertion.line;i++)
+        {
+            int next=text.IndexOf('\n',start);
+            if(next<0)throw new InvalidOperationException("Parent trial header missing.");
+            start=next+1;
+        }
+        int end=text.IndexOf('\n',start);
+        if(end<0)throw new InvalidOperationException("Parent trial header has no body.");
+        var header=text[start..end];
+        var eol=header.EndsWith('\r')?"\r\n":"\n";
+        if(header.TrimEnd('\r')!=insertion.targetPath)
+            throw new InvalidOperationException("Parent trial target header differs.");
+        int bodyStart=end+1;
+        int bodyEnd=text.IndexOf('\n',bodyStart);
+        if(bodyEnd<0)bodyEnd=text.Length;
+        var body=text[bodyStart..bodyEnd].TrimEnd('\r');
+        int indent=body.TakeWhile(c=>c is ' ' or '\t').Count();
+        if(indent is <1 or >32||indent>=body.Length||!body.All(char.IsAscii)||
+            body[..indent].Distinct().Count()!=1||
+            !(char.IsAsciiLetter(body[indent])||body[indent]=='_'))
+            throw new InvalidOperationException("Parent trial requires an immediate simple indented body.");
+        if(!insertion.assignment.StartsWith("parent_type = /",StringComparison.Ordinal)||
+            insertion.assignment.Length>1100||!insertion.assignment.All(c=>char.IsAsciiLetterOrDigit(c)||c is '_' or '/' or ' ' or '='))
+            throw new InvalidOperationException("Invalid parent trial assignment.");
+        var result=utf8.GetBytes(text.Insert(bodyStart,body[..indent]+insertion.assignment+eol));
+        if(result.Length>RefactoringText.MaxBytes)throw new IOException("Parent trial output exceeds limit.");
+        return result;
+    }
     private static async Task<Observation> Observe(Workspace workspace,string executable,string copy,string dme,CancellationToken ct,string? source=null,string? destination=null)
     {
         var psi=workspace.StartInfo(executable,[Path.Combine(copy,dme)]);
@@ -95,12 +133,62 @@ internal static class TypeMoveSemanticProbe
                     await File.WriteAllBytesAsync(path,result,ct);
                 }
                 var modified=await Observe(workspace,executable,copy,dme,ct);
+                // Keep the ordinary path-only trial as evidence. Run a
+                // second trial only for independently anchored proposals.
+                var insertions=new List<ParentInsertion>();
+                var skippedParents=new List<object>();
+                Observation? preserved=null;
+                string? preservationError=null;
+                if(root.TryGetProperty("inheritanceReview",out var proposals))
+                {
+                    foreach(var proposal in proposals.EnumerateArray())
+                    {
+                        var oldPath=proposal.GetProperty("path").GetString()!;
+                        var target=proposal.GetProperty("targetPath").GetString()!;
+                        var assignment=proposal.GetProperty("proposedAssignment").GetString();
+                        var anchor=proposal.GetProperty("anchor");
+                        if(assignment is null||anchor.ValueKind!=JsonValueKind.Object||
+                            proposal.GetProperty("observedActiveHeaders").GetInt32()!=1||
+                            proposal.GetProperty("origin").GetString()!="no_own_parent_value_observed"||
+                            anchor.GetProperty("column").GetInt32()!=1||!InSubtree(oldPath)||Project(oldPath)!=target)
+                        {skippedParents.Add(new {path=oldPath,reason="no_unique_supported_parent_anchor"});continue;}
+                        var file=Relative(workspace.Root,workspace.FileInRoot(anchor.GetProperty("file").GetString()!,".dm"));
+                        var hash=proposal.GetProperty("anchorSha256").GetString()!;
+                        var line=anchor.GetProperty("line").GetInt32();
+                        if(!manifest.TryGetValue(file,out var original)||original.sha256!=hash||
+                            !edits.Any(e=>Paths.Equals(e.file,file)&&e.line==line&&e.startColumn==1&&e.expectedText==oldPath&&e.newText==target))
+                        {skippedParents.Add(new {path=oldPath,reason="parent_anchor_not_staged"});continue;}
+                        insertions.Add(new(file,hash,line,target,assignment));
+                    }
+                }
+                if(insertions.Count>0)
+                {
+                    try
+                    {
+                        if(insertions.Count>16)throw new InvalidOperationException("Parent trial insertion limit exceeded.");
+                        foreach(var group in insertions.GroupBy(e=>e.file,Paths))
+                        {
+                            var file=Path.Combine(copy,group.Key);
+                            var bytes=await File.ReadAllBytesAsync(file,ct);
+                            if(group.Select(e=>e.line).Distinct().Count()!=group.Count())
+                                throw new InvalidOperationException("Duplicate parent trial anchor.");
+                            foreach(var insertion in group.OrderByDescending(e=>e.line))
+                                bytes=InsertParent(bytes,insertion);
+                            await File.WriteAllBytesAsync(file,bytes,ct);
+                        }
+                        preserved=await Observe(workspace,executable,copy,dme,ct);
+                    }
+                    catch(Exception e) when(e is IOException or ArgumentException or InvalidOperationException)
+                    {preservationError=e.Message;}
+                }
                 var finalSources=await Scan(workspace.Root,null,ct);
                 if(workspace.CurrentRevision!=revision||!sources.SequenceEqual(finalSources)||
                     !Paths.Equals(dme,Relative(workspace.Root,workspace.Dme()))||workerHash!=await WorkerHash(executable,ct))
                 {report=Report("stale","Semantic inputs changed during trial.");return true;}
+                object CompareShapes(Observation modified)
+                {
                 if(modified.parseErrors!=0)
-                {report=new {status="modified_parse_errors",parseErrors=modified.parseErrors,complete=false,safeToApply=false,workspaceWritesPerformed=false};return true;}
+                    return new {status="modified_parse_errors",parseErrors=modified.parseErrors,complete=false,safeToApply=false,workspaceWritesPerformed=false};
                 var covered=baseline.inputs.All(manifest.ContainsKey)&&modified.inputs.All(manifest.ContainsKey)&&
                     new HashSet<string>(baseline.inputs,Paths).SetEquals(modified.inputs);
                 var expectedTypes=baseline.types.Select(t=>t with {path=Project(t.path),parent=t.parent is null?null:Project(t.parent)})
@@ -147,7 +235,7 @@ internal static class TypeMoveSemanticProbe
                 var remainingOld=actualTypes.Keys.Where(InSubtree).Order(StringComparer.Ordinal).ToArray();
                 bool consistent=covered&&missing.Length==0&&unexpected.Length==0&&parentCount==0&&memberCount==0&&remainingOld.Length==0&&
                     fieldTypeCount==0&&signatureCount==0&&parentTargetCount==0&&effectiveFieldCount==0&&effectiveProcedureCount==0;
-                report=new {status=consistent?"observed_type_shape_consistent":"type_shape_mismatch_observed",
+                return new {status=consistent?"observed_type_shape_consistent":"type_shape_mismatch_observed",
                     inputsCovered=covered,baselineTypes=baseline.types.Length,modifiedTypes=modified.types.Length,
                     movedBaselineTypes=baseline.types.Count(t=>InSubtree(t.path)),
                     missingTypes=missing.Length,missingTypePaths=missing.Take(50),unexpectedTypes=unexpected.Length,unexpectedTypePaths=unexpected.Take(50),
@@ -159,6 +247,18 @@ internal static class TypeMoveSemanticProbe
                     effectiveProcedureMismatches=effectiveProcedureCount,effectiveProcedureChanges,
                     complete=false,safeToApply=false,workspaceWritesPerformed=false,
                     coverage="Bounded isolated whole-object-tree projection of paths, actual parent edges, own member inventories, declared field types/flags, procedure signatures (parameter names/types/flags, default/constraint presence, declared return type, body presence), varargs/visibility and parent procedure targets. Includes effective instance field value/declaration owners and declared types, and statically resolved procedure owners/definition indices (globals separately). Does not compare default values, body use-site bindings, field values, dynamic dispatch, maps, macros or runtime semantics. No write authorization."};
+                }
+                var result=JsonSerializer.SerializeToElement(CompareShapes(modified));
+                var details=JsonSerializer.Deserialize<Dictionary<string,JsonElement>>(result.GetRawText())!;
+                if(insertions.Count>0||skippedParents.Count>0)
+                {
+                    details["inheritanceTrial"]=JsonSerializer.SerializeToElement(new {
+                        status=preserved is not null?"compared":preservationError is not null?"incomplete":"no_supported_insertions",
+                        proposedInsertions=insertions,skipped=skippedParents,error=preservationError,
+                        comparison=preserved is not null?CompareShapes(preserved):null,
+                        complete=false,safeToApply=false,workspaceWritesPerformed=false});
+                }
+                report=details;
                 return true;
             },timeout.Token);
             if(!accepted)report=Report("stale","Workspace revision changed.");

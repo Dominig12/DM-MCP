@@ -259,3 +259,7 @@ IMPLEMENTED (pending CI): distinguishes own source parent_type expression, unver
 ## Type Move: prioritize relevant header scan files
 
 IMPLEMENTED (pending CI): bounded deterministic priority hints from moved ObjectTree declaration locations and own field/procedure source locations precede the remaining active file inventory. Retains the 64-file/16-MiB scan cap, bounds priority work and reports priority coverage separately. Regression checks both reopening member files are prioritized. No game-specific assumptions or exhaustive discovery claim.
+
+## Type Move: isolated parent preservation insertion trial
+
+IMPLEMENTED (pending CI): preserves original path-only shape comparison; eligible unique absolute top-level header proposals are separately tried in the isolated copy after verifying manifest hash and corresponding staged edit. Bounded descending-line insertions preserve indentation and physical newline, then reparse and compare actual parent edges and effective member ownership. No normalization of parent_type control-field inventory changes, no workspace writes. Regression asserts original cross-parent mismatch and restored parent/procedure/field binding evidence in inheritanceTrial. Previous 41a5372 CI fully passed.

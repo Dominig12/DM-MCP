@@ -623,6 +623,13 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert any(row["path"]=="/datum/type_move_binding_destination/leaf" and "inherited_move_value" in row["changedMembers"] for row in binding_report["effectiveFieldChanges"]),binding_report
         assert any(row["path"]=="/datum/type_move_binding_destination/leaf" and "inherited_move_proc" in row["changedMembers"] for row in binding_report["effectiveProcedureChanges"]),binding_report
         assert not binding_report["safeToApply"] and not binding_report["workspaceWritesPerformed"],binding_report
+        preservation_trial=binding_report["inheritanceTrial"]
+        assert preservation_trial["status"]=="compared" and len(preservation_trial["proposedInsertions"])==1,preservation_trial
+        assert preservation_trial["proposedInsertions"][0]["assignment"]=="parent_type = /datum/type_move_binding_base",preservation_trial
+        preserved=preservation_trial["comparison"]
+        assert preserved["parentMismatches"]==0 and preserved["effectiveProcedureMismatches"]==0,preserved
+        assert not any("inherited_move_value" in row["changedMembers"] for row in preserved["effectiveFieldChanges"]),preserved
+        assert not preservation_trial["safeToApply"] and not preservation_trial["workspaceWritesPerformed"],preservation_trial
         assert not isolated_report["safeToApply"] and not isolated_report["workspaceWritesPerformed"],isolated_report
         incomplete_move=call("dm_prepare_type_move_text_plan",path="/datum/type_move_source",destinationPath="/datum/type_move_destination_parent/moved",expectedRevision=move["revision"],semanticCheck=True)
         assert incomplete_move["semantic"]["status"] in ("type_shape_mismatch_observed","modified_parse_errors"),incomplete_move
