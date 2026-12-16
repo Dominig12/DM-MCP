@@ -178,7 +178,7 @@ public sealed class DmTools(Workspace workspace)
         return semanticCheck?await TypeMoveSemanticProbe.Enrich(workspace,preview,cancellationToken):preview;
     }
 
-    [McpServerTool(Name = "dm_get_type_move_dependencies"), Description("Read-only bounded typed-declaration dependencies for a projected type subtree move: fields, procedure parameters and declared return types, including global scope and internal owners. Independent pagination. Optional includeSourceRanges checks simple field and bare parameter declaration ranges against native declaration identities. Complex declarations and return types remain review-only. No edits. Pass expectedRevision for pages.")]
+    [McpServerTool(Name = "dm_get_type_move_dependencies"), Description("Read-only bounded typed-declaration and explicit inheritance dependencies for a projected type subtree move: fields, procedure parameters, declared return types and source-backed parent_type expressions. Independent pagination. Optional includeSourceRanges checks simple field and bare parameter declaration ranges and literal parent_type assignments against native identities. Complex declarations, implicit parent changes and return types remain review-only. No edits. Pass expectedRevision for pages.")]
     public async Task<string> TypeMoveDependencies(string path,string destinationPath,int offset=0,int limit=30,long? expectedRevision=null,bool includeSourceRanges=false,CancellationToken cancellationToken=default)
     {
         var preview=await workspace.Graph("type_move_dependencies",path,destinationPath,false,offset,limit,cancellationToken,expectedRevision:expectedRevision);

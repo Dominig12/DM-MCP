@@ -223,3 +223,7 @@ f9dfc7e Linux native resource worker failed compilation with E0277 (49755366557 
 ## Type Move: typed staging and bounded multi-page plans
 
 IMPLEMENTED (pending CI): TypeMoveTextPlan stages verified typed field/parameter candidates in addition to absolute declarations/expressions; traverses up to four pages of sixteen rows per inventory, validates continuation and consistent totals, reports oversized/capped/unvisited evidence, and bounds unique edits before byte staging. Regression verifies existing typed candidates in staged edits and a same-parent move with nineteen typed dependencies spanning two pages, independently checked by isolated semantic probe. Complex moves remain partial; no inheritance, reopening, resource or write authorization changes. Integration depends on the earlier field-resolution repair. Batch development in dev.
+
+## Type Move: explicit parent_type migration candidates
+
+IMPLEMENTED (pending CI): typed dependency inventory includes an own source-backed parent_type expression when its actual direct parent moves. Exact single-line literal parent assignment plus independent native type identity/role produces a physical candidate, staged by the same multi-page plan. Existing fixture checks external inheritance dependency projection and presence in staged edits; isolated mismatch reports check no external parent edge drift when modified parse succeeds. Implicit parent selection, computed assignments and repeated type headers remain review-only. No writes or receipt. Third commit in dev integration batch.

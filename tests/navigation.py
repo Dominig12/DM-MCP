@@ -435,7 +435,8 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         dependencies=call("dm_get_type_move_dependencies",path="/datum/type_move_source",destinationPath="/datum/type_move_destination_parent/moved",limit=100,expectedRevision=move["revision"])
         assert not dependencies["complete"] and not dependencies["writesPerformed"] and not dependencies["scanLimited"],dependencies
         assert dependencies["kindCounts"]["field_type"]==3 and dependencies["kindCounts"]["parameter_type"]==2,dependencies
-        assert dependencies["externalOwnerDependencies"]==4 and dependencies["unresolvedTargets"]==0,dependencies
+        assert dependencies["kindCounts"]["explicit_parent_type"]==1,dependencies
+        assert dependencies["externalOwnerDependencies"]==5 and dependencies["unresolvedTargets"]==0,dependencies
         by_name={row["name"]:row for row in dependencies["dependencies"]["items"]}
         assert by_name["internal_link"]["projectedOwner"]=="/datum/type_move_destination_parent/moved",dependencies
         assert by_name["internal_link"]["projectedPath"]=="/datum/type_move_destination_parent/moved/child",dependencies
@@ -468,6 +469,10 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
             assert candidate["expectedText"]==expected and candidate["newText"]==projected,candidate
             line=(root/candidate["file"]).read_text(encoding="utf-8").splitlines()[candidate["line"]-1]
             assert line[candidate["startColumn"]-1:candidate["endColumnExclusive"]-1]==expected,candidate
+        parent_candidate=typed_by_name["parent_type"]
+        assert parent_candidate["status"]=="verified_source_candidate",typed_by_name
+        assert by_name["parent_type"]["owner"]=="/datum/type_move_external",by_name
+        assert parent_candidate["expectedText"]=="/datum/type_move_source/child" and parent_candidate["newText"]=="/datum/type_move_destination_parent/moved/child",parent_candidate
         expressions=call("dm_get_type_move_expressions",path="/datum/type_move_source",destinationPath="/datum/type_move_destination_parent/moved",limit=100,expectedRevision=move["revision"])
         assert not expressions["complete"] and not expressions["writesPerformed"] and not expressions["scanLimited"],expressions
         expr_rows=[r for r in expressions["references"]["items"] if r["procedure"]["name"]=="type_move_expression_probe"]
@@ -524,7 +529,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert len(staged_move["inventories"])==4 and staged_move["edits"],staged_move
         staged_dependencies=next(i for i in staged_move["inventories"] if i["kind"]=="type_move_dependencies")
         assert staged_dependencies["verified"]>=3 and staged_dependencies["pagesInspected"]==1,staged_dependencies
-        for name in ("external_link","internal_link","consume_move"):
+        for name in ("external_link","internal_link","consume_move","parent_type"):
             candidate=typed_by_name[name]
             assert any(all(edit[k]==candidate[k] for k in ("file","line","startColumn","endColumnExclusive","expectedText","newText","symbolId")) for edit in staged_move["edits"]),staged_move
         for file in staged_move["files"]:
@@ -572,6 +577,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
             # inheritance, constants and map paths are not migrated).
             assert not any(row["path"]=="/datum/type_move_destination_parent" and "external_link" in row["changedMembers"] for row in report["fieldTypeChanges"]),report
             assert not any(row["path"]=="/datum/type_move_destination_parent" and "consume_move" in row["changedMembers"] for row in report["signatureChanges"]),report
+            assert not any(row["path"]=="/datum/type_move_external" for row in report["parentChanges"]),report
         assert (root/"other.dm").read_bytes()==original_move_bytes
         rejected_move=call("dm_prepare_type_move_text_plan",path="/datum/type_move_source",destinationPath="/datum/type_move_conflict",expectedRevision=move["revision"])
         assert rejected_move["status"]=="conflicts_detected" and not rejected_move["edits"] and not rejected_move["writesPerformed"],rejected_move

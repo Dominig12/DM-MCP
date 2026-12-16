@@ -325,6 +325,18 @@ fn type_move_dependencies(ctx:&dm::Context,tree:&ObjectTree,ty:TypeRef<'_>,desti
     'types: for t in tree.iter_types(){
         step!('types);types+=1;
         let owner=if t.is_root(){"/"}else{t.path.as_str()};
+        // The semantic parent can differ from the lexical path. An own
+        // source expression for parent_type is additional dependency
+        // evidence; the physical range layer still requires a literal
+        // assignment and an independently resolved type token.
+        if let Some(parent)=t.parent_type(){
+            if let Some(field)=t.vars.get("parent_type"){
+                let at=field.value.location;
+                if !parent.is_root()&&field.value.expression.is_some()&&!at.is_builtins()&&at.file!=dm::FileId::UNKNOWN{
+                    add("explicit_parent_type",owner,"parent_type",None,None,at,parent.path.clone(),"parent_type","");
+                }
+            }
+        }
         for (name,field) in &t.vars{
             step!('types);
             if let Some(decl)=field.declaration.as_ref(){
@@ -370,7 +382,7 @@ fn type_move_dependencies(ctx:&dm::Context,tree:&ObjectTree,ty:TypeRef<'_>,desti
         "status":"review_required","dependencies":dependencies,"kindCounts":counts,"externalOwnerDependencies":outside,
         "unresolvedTargets":unresolved,"unavailableSourceLocations":unavailable,"typesInspected":types,"work":work,
         "scanLimited":limited||output_limited,"complete":false,"writesPerformed":false,"safeToApply":false,
-        "coverage":"Bounded declaration-owned field types, procedure parameter types and declared return type paths from the object tree. Includes global scope and members within the moved subtree. Exact lexical path segment matching; source points are declaration metadata, not verified editable ranges. Local variables, type expressions, macros, maps, list element inference and dynamic dependencies are not covered."}))
+        "coverage":"Bounded declaration-owned field types, procedure parameter types, declared return type paths and source-backed explicit parent_type expressions from the object tree. Includes global scope and members within the moved subtree. Exact lexical path segment matching; source points are declaration metadata, not verified editable ranges. Local variables, type expressions, macros, maps, list element inference and dynamic dependencies are not covered."}))
 }
 fn member(ctx: &dm::Context, ty: TypeRef<'_>, name: &str, proc_kind: bool) -> Option<Value> {
     if proc_kind {

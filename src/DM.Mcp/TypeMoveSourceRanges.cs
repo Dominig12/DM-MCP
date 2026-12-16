@@ -106,6 +106,18 @@ internal static class TypeMoveSourceRanges
         }
         return result;
     }
+    private static SourceRange? LocateParent(string line,string oldPath)
+    {
+        if(line.Length>MaxLine||!line.All(char.IsAscii)||line.IndexOfAny(['"','\'','\\','#','{','}'])>=0||
+            line.Contains("//")||line.Contains("/*")||line.Contains("*/"))
+            return null;
+        int equals=line.IndexOf('=');
+        if(equals<0||line.IndexOf('=',equals+1)>=0||line[..equals].Trim()!="parent_type"||
+            line[(equals+1)..].Trim()!=oldPath)return null;
+        int start=equals+1;
+        while(start<line.Length&&char.IsWhiteSpace(line[start]))start++;
+        return new(start+1,start+oldPath.Length+1);
+    }
     internal static async Task<string> Enrich(Workspace workspace,string preview,bool declarations,CancellationToken token,bool typedDeclarations=false)
     {
         using var doc=JsonDocument.Parse(preview);
@@ -123,7 +135,9 @@ internal static class TypeMoveSourceRanges
         {
             object Reject(string reason){reviewOnly++;return new {status="review_only",reason};}
             var kind=row.GetProperty("kind").GetString();
-            if(typedDeclarations?kind is not ("field_type" or "parameter_type"):
+            bool parentAssignment=typedDeclarations&&kind=="explicit_parent_type";
+            bool memberDeclaration=typedDeclarations&&!parentAssignment;
+            if(typedDeclarations?kind is not ("field_type" or "parameter_type" or "explicit_parent_type"):
                 declarations?kind!="moved_type":kind is not ("type_expression" or "constructor_type"))
                 return Reject("unsupported_source_role");
             if(probes>=MaxProbes)return Reject("probe_budget_exceeded");
@@ -141,8 +155,8 @@ internal static class TypeMoveSourceRanges
                 var column=point.GetProperty("column").GetInt32();
                 if(line<1||line>source.lines.Length)return Reject("invalid_point");
                 var text=source.lines[line-1];
-                var typed=typedDeclarations?LocateTyped(text,oldPath,newPath,row):null;
-                var range=typedDeclarations?typed?.range:Locate(text,oldPath,column,declarations);
+                var typed=memberDeclaration?LocateTyped(text,oldPath,newPath,row):null;
+                var range=parentAssignment?LocateParent(text,oldPath):memberDeclaration?typed?.range:Locate(text,oldPath,column,declarations);
                 if(range is null)
                 {
                     reviewOnly++;
@@ -152,12 +166,12 @@ internal static class TypeMoveSourceRanges
                         asciiLine=text.All(char.IsAscii)};
                 }
                 var identity=JsonSerializer.Serialize(new object[]{1,"type",oldPath});
-                var declarationId=typedDeclarations?row.GetProperty("declarationSymbolId").GetString():null;
-                if(typedDeclarations&&(declarationId is null||!row.GetProperty("targetResolved").GetBoolean()))
+                var declarationId=memberDeclaration?row.GetProperty("declarationSymbolId").GetString():null;
+                if((memberDeclaration&&declarationId is null)||(typedDeclarations&&!row.GetProperty("targetResolved").GetBoolean()))
                     return Reject("unresolved_declaration_or_type");
-                var expectedIdentity=typedDeclarations?declarationId:identity;
-                var expectedKind=typedDeclarations?(kind=="field_type"?"var":"parameter"):"type";
-                var expectedRole=typedDeclarations?(kind=="field_type"?"field_declaration":"parameter_declaration"):
+                var expectedIdentity=memberDeclaration?declarationId:identity;
+                var expectedKind=memberDeclaration?(kind=="field_type"?"var":"parameter"):"type";
+                var expectedRole=memberDeclaration?(kind=="field_type"?"field_declaration":"parameter_declaration"):
                     declarations?"type_declaration":"absolute_type";
                 int lastSegment=typed?.nameColumn??range.startColumn+oldPath.LastIndexOf('/')+1;
                 // Resolve the complete path on the final identifier, not
@@ -209,7 +223,7 @@ internal static class TypeMoveSourceRanges
         output["sourceRanges"]=JsonSerializer.SerializeToElement(new {items=results,verified,reviewOnly,probes,
             complete=false,writesPerformed=false,safeToApply=false,
             coverage=typedDeclarations?
-                "Bounded simple same-line field and bare parameter type ranges, confirmed against native declaration identity and role. Return types, flags in source paths, complex parameter syntax, macro origin and multiline declarations remain review-only. Current page only; not staged or authorized.":
+                "Bounded simple same-line field and bare parameter type ranges confirmed against native declaration identity/role, and explicit literal parent_type assignments confirmed against native type identity/role. Return types, implicit parent changes, complex syntax, macro origin and multiline declarations remain review-only. Current page only; no write authorization.":
                 "Bounded same-line ASCII absolute-path candidates with native type identity, declaration/expression role and original file SHA-256. No macro origin, multiline context, typed declaration boundaries, all reopenings or inheritance rewrite proof. Current page only; no automatic edits."});
         return JsonSerializer.Serialize(output);
     }
