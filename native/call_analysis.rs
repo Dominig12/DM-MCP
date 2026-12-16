@@ -885,6 +885,7 @@ const MAX_SUMMARY_LOCALS:usize=64;
 const MAX_SUMMARY_EXPR:usize=8192;
 const MAX_SUMMARY_BLOCK_DEPTH:usize=16;
 const MAX_SUMMARY_LOOP_ITERATIONS:usize=32;
+const MAX_SUMMARY_RECURSION_ROUNDS:usize=32;
 struct SummaryBlock{returns:u32,falls_through:bool,may_return:bool,control:u32}
 #[derive(Clone)]
 struct ProcedureSummary{
@@ -912,12 +913,21 @@ struct SummaryAnalysis<'a>{
     work:usize,
     hits:usize,
     loop_iterations:usize,
+    recursive:bool,
+    replay:bool,
+    recursion_rounds:usize,
     limits:BTreeSet<&'static str>,
 }
 impl<'a> SummaryAnalysis<'a>{
     fn visit(&mut self,p:ProcRef<'a>,depth:usize)->Result<u32,&'static str>{
         let key=Key::of(p);
-        if self.active.contains(&key){return Err("recursive_call");}
+        // During discovery a backedge starts at bottom. During replay
+        // all calls read the previous round's immutable summary table.
+        if self.replay{
+            self.hits+=1;
+            return self.memo.get(&key).map(|s|s.result).unwrap_or(Err("summary_graph_incomplete"));
+        }
+        if self.active.contains(&key){self.recursive=true;return Ok(0);}
         if depth>=MAX_SUMMARY_DEPTH{self.limits.insert("call_depth");return Err("call_depth");}
         if let Some(summary)=self.memo.get(&key){self.hits+=1;return summary.result;}
         if self.memo.len()+self.active.len()>=MAX_SUMMARY_PROCS{
@@ -931,6 +941,64 @@ impl<'a> SummaryAnalysis<'a>{
         self.active.remove(&key);
         self.memo.insert(key,ProcedureSummary{params,parameter_count,result,calls});
         result
+    }
+    // With at most 64 vertices, bounded reachability is enough to
+    // identify SCC membership without another recursive graph traversal.
+    fn recursive_components(&self)->Vec<Vec<Key>>{
+        let mut reach=BTreeMap::<Key,BTreeSet<Key>>::new();
+        for key in self.memo.keys(){
+            let mut seen=BTreeSet::new();
+            let mut queue=VecDeque::from([key.clone()]);
+            while let Some(node)=queue.pop_front(){
+                if let Some(summary)=self.memo.get(&node){
+                    for target in &summary.calls{
+                        if self.memo.contains_key(target)&&seen.insert(target.clone()){queue.push_back(target.clone());}
+                    }
+                }
+            }
+            reach.insert(key.clone(),seen);
+        }
+        let mut assigned=BTreeSet::new();let mut components=Vec::new();
+        for (key,targets) in &reach{
+            if assigned.contains(key)||!targets.contains(key){continue;}
+            let members:Vec<_>=targets.iter().filter(|target|reach[*target].contains(key)).cloned().collect();
+            assigned.extend(members.iter().cloned());components.push(members);
+        }
+        components
+    }
+    // Discovery is demand-driven DFS. If it finds a backedge, solve the
+    // bounded reachable graph by synchronous monotone rounds (including
+    // callers of recursive SCCs). No provisional mask escapes the query.
+    fn converge(&mut self){
+        if !self.recursive{return;}
+        self.replay=true;
+        let mut converged=false;
+        for _ in 0..MAX_SUMMARY_RECURSION_ROUNDS{
+            self.recursion_rounds+=1;
+            let entries:Vec<_>=self.memo.iter().map(|(k,s)|(k.clone(),s.clone())).collect();
+            let mut next=BTreeMap::new();let mut changed=false;
+            for (key,mut previous) in entries{
+                if let Ok(old)=previous.result{
+                    let mut calls=BTreeSet::new();
+                    let result=if let Some(p)=find(self.tree,&key){
+                        self.body(p,&previous.params,0,&mut calls).map(|mask|mask|old)
+                    }else{Err("summary_graph_incomplete")};
+                    changed|=result!=previous.result;
+                    previous.result=result;
+                    previous.calls.extend(calls);
+                }
+                next.insert(key,previous);
+            }
+            self.memo=next;
+            if !changed{converged=true;break;}
+        }
+        self.replay=false;
+        if !converged{
+            self.limits.insert("recursive_fixed_point");
+            for summary in self.memo.values_mut(){
+                if summary.result.is_ok(){summary.result=Err("recursive_fixed_point");}
+            }
+        }
     }
     fn body(&mut self,p:ProcRef<'a>,params:&[String],depth:usize,calls:&mut BTreeSet<Key>)->Result<u32,&'static str>{
         if p.is_varargs(){return Err("varargs");}
@@ -1121,20 +1189,26 @@ impl<'a> SummaryAnalysis<'a>{
 }
 fn procedure_summary(ctx:&dm::Context,tree:&ObjectTree,p:ProcRef,offset:usize,limit:usize)->Result<Value,String>{
     let key=Key::of(p);
-    let mut analysis=SummaryAnalysis{tree,memo:BTreeMap::new(),active:BTreeSet::new(),work:0,hits:0,loop_iterations:0,limits:BTreeSet::new()};
+    let mut analysis=SummaryAnalysis{tree,memo:BTreeMap::new(),active:BTreeSet::new(),work:0,hits:0,loop_iterations:0,recursive:false,replay:false,recursion_rounds:0,limits:BTreeSet::new()};
     let _=analysis.visit(p,0);
+    analysis.converge();
+    let components=analysis.recursive_components();
     let root=analysis.memo.get(&key).ok_or("Missing root summary")?;
-    let root_value=root.value(&key);
+    let mut root_value=root.value(&key);
+    root_value["recursiveComponent"]=json!(components.iter().position(|members|members.contains(&key)));
     let rows=analysis.memo.iter().map(|(key,value)|{
         let mut row=value.value(key);
+        row["recursiveComponent"]=json!(components.iter().position(|members|members.contains(key)));
         if let Some(target)=find(tree,key){row["location"]=loc(ctx,target.get().location);}
         row
     }).collect();
     Ok(json!({"procedure":key.value(),"summary":root_value,"summaries":page(rows,offset,limit),
-        "complete":false,"memoHits":analysis.hits,"expressionWork":analysis.work,"loopIterations":analysis.loop_iterations,"limitsReached":analysis.limits,
+        "complete":false,"memoHits":analysis.hits,"expressionWork":analysis.work,"loopIterations":analysis.loop_iterations,"recursionRounds":analysis.recursion_rounds,
+        "recursiveComponents":components.iter().map(|members|members.iter().map(Key::value).collect::<Vec<_>>()).collect::<Vec<_>>(),
+        "terminationProven":false,"limitsReached":analysis.limits,
         "maxProcedures":MAX_SUMMARY_PROCS,"maxCallDepth":MAX_SUMMARY_DEPTH,"maxStatementsPerProcedure":MAX_SUMMARY_STMTS,
-        "maxLocalSlots":MAX_SUMMARY_LOCALS,"maxExpressions":MAX_SUMMARY_EXPR,"maxBlockDepth":MAX_SUMMARY_BLOCK_DEPTH,"maxLoopIterations":MAX_SUMMARY_LOOP_ITERATIONS,
-        "coverage":"Transitive syntactic may-dependencies on explicit parameters through locals, if/else joins, bounded while-loop fixed points, early returns, scalar expressions and exactly resolved global calls with full positional arity. Includes predicate dependencies conservatively. Rejects recursion, other loop forms, break/continue/goto, switch, exceptions, virtual/dynamic dispatch, defaults/omitted arguments, named arguments, implicit return and nonlocal writes/reads. Loop termination and exact iteration counts are not proven. Operator/runtime side effects and exceptions are not modeled. Per-query memo only; no purity or runtime guarantee."}))
+        "maxLocalSlots":MAX_SUMMARY_LOCALS,"maxExpressions":MAX_SUMMARY_EXPR,"maxBlockDepth":MAX_SUMMARY_BLOCK_DEPTH,"maxLoopIterations":MAX_SUMMARY_LOOP_ITERATIONS,"maxRecursionRounds":MAX_SUMMARY_RECURSION_ROUNDS,
+        "coverage":"Transitive syntactic may-dependencies on explicit parameters through locals, if/else joins, bounded while-loop fixed points, early returns, scalar expressions and exactly resolved global calls with full positional arity. Includes predicate dependencies conservatively. Recursive exact-global-call SCCs use bounded synchronous monotone summary rounds. Masks describe possible normal returns only; an empty mask does not establish that a normal return exists. Rejects other loop forms, break/continue/goto, switch, exceptions, virtual/dynamic dispatch, defaults/omitted arguments, named arguments, implicit return and nonlocal writes/reads. Loop termination and exact iteration counts are not proven. Operator/runtime side effects and exceptions are not modeled. Per-query memo only; no purity or runtime guarantee."}))
 }
 fn find<'a>(tree:&'a ObjectTree,key:&Key)->Option<ProcRef<'a>>{
     tree.find(&key.owner)?.iter_self_procs().find(|p|p.name()==key.name && p.index()==key.index)
