@@ -511,7 +511,11 @@ internal sealed class SourceSnapshots(Workspace workspace)
                     throw new InvalidOperationException("Sources or analyzer changed during fresh comparison; retry.");
                 var fresh=MacroCandidateSnapshot.Capture(graph,workspace.Root,verified.files,token);
                 if(fresh is null)
+                {
+                    if(expectedFreshProjectionFingerprint is not null)
+                        throw new InvalidOperationException("No fresh macro projection is available.");
                     freshComparison=new {status="worker_unsupported",semanticReuseAllowed=false};
+                }
                 else
                 {
                     var projectionFingerprint=SemanticDependencyIndex.Fingerprint(fresh);
