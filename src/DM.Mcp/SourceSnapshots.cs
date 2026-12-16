@@ -17,6 +17,12 @@ internal sealed class SourceSnapshots(Workspace workspace)
     private sealed record Snapshot(int schema,string root,string dme,string analyzerSha256,string hostVersion,DateTimeOffset createdUtc,
         string contentFingerprint,Entry[] files,Edge[] includes,Edge[] macroUses,int externalEdges,int unknownMacroLocations,int skippedLinks,int skippedVcs,MacroCandidateSnapshot.Evidence replacementCandidates,string replacementCandidateFingerprint);
     private sealed record Loaded(Snapshot snapshot,string id);
+    // One bounded, read-only observation for explicitly pinned pagination.
+    // Never used by reference capture, validation or restoration.
+    private sealed record FingerprintObservation(string fingerprint,string sourceFingerprint,long revision,
+        string analyzer,string analyzerHash,string dme,int skippedLinks,int skippedVcs,long timestamp,SnapshotExport projection);
+    private FingerprintObservation? fingerprintObservation;
+    private static readonly TimeSpan ObservationAge=TimeSpan.FromSeconds(30);
     private static string Hash(byte[] bytes)=>Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
     private static async Task<string> HashFile(string path,CancellationToken token)
     {
@@ -273,6 +279,14 @@ internal sealed class SourceSnapshots(Workspace workspace)
             var beforeFingerprint=Fingerprint(before.files);
             var beforeScanMs=Stopwatch.GetElapsedTime(scanStarted).TotalMilliseconds;
             bool capture=shardFiles is not null&&!expectedShards.HasValue&&!restoreShards.HasValue;
+            var saved=fingerprintObservation;
+            bool reuseObservation=shardFiles is null&&expectedFingerprint is not null&&saved is not null&&
+                saved.fingerprint==expectedFingerprint&&saved.sourceFingerprint==beforeFingerprint&&saved.revision==revision&&
+                Paths.Equals(saved.analyzer,analyzer)&&saved.analyzerHash==analyzerHash&&Paths.Equals(saved.dme,dme)&&
+                saved.skippedLinks==before.skippedLinks&&saved.skippedVcs==before.skippedVcs&&
+                Stopwatch.GetElapsedTime(saved.timestamp)<ObservationAge;
+            double? observationAgeMs=reuseObservation?Stopwatch.GetElapsedTime(saved!.timestamp).TotalMilliseconds:null;
+            if(!reuseObservation)fingerprintObservation=null;
             static bool IsDm(Entry file)=>Path.GetExtension(file.file).Equals(".dm",StringComparison.OrdinalIgnoreCase);
             bool compareEdit=editBaseline is not null&&!editBaseline.sources.Where(IsDm).SequenceEqual(before.files.Where(IsDm));
             string[]? editBodyFiles=null;
@@ -398,6 +412,7 @@ internal sealed class SourceSnapshots(Workspace workspace)
             rebuildAfterEdit=fingerprintMismatch&&!restorable&&selection is null&&compareEdit;
             if(fingerprintMismatch&&!restorable&&selection is null&&!rebuildAfterEdit)
                 return JsonSerializer.SerializeToElement(new {error="Semantic fingerprint changed; restart pagination.",fingerprint,revision,
+                    observationReused=reuseObservation,observationAgeMs,
                     hostMetrics=new {beforeScanMs,afterScanMs,verificationMs=Stopwatch.GetElapsedTime(verificationStarted).TotalMilliseconds,
                         hashConcurrency=workspace.Options.SnapshotHashConcurrency,sourceFiles=after.files.Length,sourceBytes=after.bytes},
                     editObservationStatus,
@@ -410,6 +425,13 @@ internal sealed class SourceSnapshots(Workspace workspace)
             var semantic=graph.TryGetProperty("semanticDependencyParts",out var parts)?
                 SemanticDependencyIndex.Capture(parts,workspace.Root,inventory,checkToken):null;
             var semanticDependencyFingerprint=semantic is null?null:SemanticDependencyIndex.Fingerprint(semantic);
+            // Only reuse observations with the same conservative closed-input
+            // checks as reference environment fingerprints. The native
+            // semantic_environment export is bounded to 12 MiB; keep at most
+            // one projection and do not extend its lifetime on cache hits.
+            if(shardFiles is null&&!reuseObservation&&referenceEnvironmentFingerprint is not null)
+                fingerprintObservation=new(fingerprint,sourceFingerprint,revision,analyzer,analyzerHash,dme,
+                    after.skippedLinks,after.skippedVcs,Stopwatch.GetTimestamp(),graph);
             var macroCandidates=capture?MacroCandidateSnapshot.Capture(graph,workspace.Root,after.files,checkToken):null;
             // Bound additional reference bundle storage independently of the
             // diagnostic snapshot format; never claim coverage after omission.
@@ -435,8 +457,14 @@ internal sealed class SourceSnapshots(Workspace workspace)
                     includeFreeShards=capture?graph.GetProperty("includeFreeShards"):(JsonElement?)null},
                 hostMetrics=new {beforeScanMs,afterScanMs,verificationMs=Stopwatch.GetElapsedTime(verificationStarted).TotalMilliseconds,
                     hashConcurrency=workspace.Options.SnapshotHashConcurrency,sourceFiles=after.files.Length,sourceBytes=after.bytes},
+                observationReused=reuseObservation,observationAgeMs,
                 semanticReuseAllowed=false,elapsedMs=Stopwatch.GetElapsedTime(started).TotalMilliseconds,
-                coverage="Fresh parse between two bounded workspace source/config SHA-256 scans. Observed file inventory and include/macro edges participate in the fingerprint. External/untracked files are not hashed; parser observations may omit other inputs. This is not a transactional snapshot or permission to reuse resolved semantic shards. Each page performs a fresh observation."});
+                coverage="Fresh parse or explicitly pinned read-only observation between two bounded workspace source/config SHA-256 scans. Observed file inventory and include/macro edges participate in the fingerprint. External/untracked files are not hashed; parser observations may omit other inputs. This is not a transactional snapshot or permission to reuse resolved semantic shards. Cached pagination is limited to 30 seconds; unpinned observations, reference capture and restoration always parse fresh."});
+            }
+            if(reuseObservation)
+            {
+                try{return (await Finish(saved!.projection,token)).GetRawText();}
+                catch{fingerprintObservation=null;throw;}
             }
             JsonElement? verifiedObservation=null;
             async Task<(bool accepted,int[]? restoreIndices)> Accept(SnapshotExport graph,CancellationToken checkToken)
