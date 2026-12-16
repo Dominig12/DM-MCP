@@ -250,7 +250,7 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> RollbackRenamePatch(string rollbackId,long expectedRevision,bool acknowledgeRollback=false,CancellationToken cancellationToken=default)
         =>workspace.RenamePatches.Rollback(rollbackId,expectedRevision,acknowledgeRollback,cancellationToken);
 
-    [McpServerTool(Name = "dm_validate_rename_patch"), Description("Dry-run explicitly selected candidate edit IDs from the latest rename plan. Recheck revision, hashes, token ranges and non-overlap; compute resulting SHA-256. Optional semanticCheck performs two fresh native parses of a bounded temporary source copy and probes selected token bindings. No workspace writes, full semantic equivalence or application authorization.")]
+    [McpServerTool(Name = "dm_validate_rename_patch"), Description("Dry-run explicitly selected candidate edit IDs from the latest rename plan. Recheck revision, hashes, token ranges and non-overlap; compute resulting SHA-256. Optional semanticCheck performs two fresh native parses of a bounded temporary source copy and probes selected token identities plus bounded omitted-plan and capture-candidate references. No workspace writes, full semantic equivalence or application authorization.")]
     public Task<string> ValidateRenamePatch(string planId,int[] editIds,bool semanticCheck=false,CancellationToken cancellationToken=default)
         =>workspace.RenamePatches.Validate(planId,editIds,cancellationToken,semanticCheck);
 

@@ -514,6 +514,11 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert semantic["baseline"]["errors"]==0 and len(semantic["items"])==1,semantic
         assert semantic["items"][0]["beforeMatchesPlan"] and not semantic["items"][0]["afterMatchesNameAndKind"],semantic
         assert semantic["bindingMismatches"]==1 and semantic["status"]!="selected_bindings_consistent",semantic
+        assert semantic["projectedTargetSymbolId"] and semantic["declarationMismatches"]==1,semantic
+        assert semantic["items"][0]["afterMatchesProjectedDeclaration"] is False,semantic
+        watches=semantic["watchedReferences"]
+        assert watches["total"]>=1 and any(w["reason"]=="unselected_plan_location" and w["beforeMatchesExpected"] for w in watches["items"]),watches
+        assert watches["mismatches"]>=1,watches
         assert before_rename==((root/"probe.dm").read_bytes(),(root/"other.dm").read_bytes())
         import hashlib
         data=before_rename[1]

@@ -1,12 +1,14 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 
-// Optional, bounded experiment. Only selected tokens are compared; this
-// is not a compiler sandbox or a proof of whole-program equivalence.
+// Optional, bounded experiment. Selected and explicitly watched tokens
+// are compared; this is not a sandbox or proof of program equivalence.
 internal static class RenameSemanticProbe
 {
     internal sealed record Edit(int id,string file,int line,int column,int endColumnExclusive,int replacementLength);
     private sealed record Source(string file,string sha256,long bytes);
+    private sealed record Watch(int id,string file,int line,int column,string expectedId,string reason);
+    private const int MaxWatches=100;
     private sealed record Binding(int id,string? symbolId,string? kind,string? name,string status);
     private sealed record Observation(bool fatal,int errors,string[] inputs,int external,int unresolved,int annotationErrors,Binding[] bindings);
     private const int MaxFiles=4096,MaxFileBytes=8*1024*1024,MaxEntries=50_000;
@@ -44,6 +46,53 @@ internal static class RenameSemanticProbe
         }
         catch(Exception e) when(e is JsonException or InvalidOperationException or ArgumentException or IOException){return null;}
     }
+    private static int? ProjectColumn(string file,int line,int column,Edit[] edits)
+    {
+        int delta=0;
+        foreach(var e in edits.Where(e=>Paths.Equals(e.file,file)&&e.line==line).OrderBy(e=>e.column))
+        {
+            if(column<=e.column)break;
+            if(column<e.endColumnExclusive)return null; // ambiguous interior of replaced token
+            delta+=e.replacementLength-(e.endColumnExclusive-e.column);
+        }
+        return column+delta;
+    }
+    // Project the known v1 identity into the edited coordinate space.
+    // Procedure indices are stable candidates, not an AST correspondence proof.
+    private static string? ProjectIdentity(string? normalized,Edit[] edits,string? replacement)
+    {
+        if(normalized is null)return null;
+        using var doc=JsonDocument.Parse(normalized);
+        var parts=doc.RootElement.EnumerateArray().ToArray();
+        var kind=parts[1].GetString();
+        int pathIndex=kind switch{"var_effective"=>4,"var" or "local" or "parameter" or "macro"=>3,_=>-1};
+        if(kind=="proc")
+        {
+            if(parts.Length!=5)return null;
+            if(replacement is not null)parts[3]=JsonSerializer.SerializeToElement(replacement);
+        }
+        else if(kind=="type")
+        {
+            if(parts.Length!=3)return null;
+            if(replacement is not null)
+            {
+                var path=parts[2].GetString()!;
+                int slash=path.LastIndexOf('/');
+                if(slash<0||slash==path.Length-1)return null;
+                parts[2]=JsonSerializer.SerializeToElement(path[..(slash+1)]+replacement);
+            }
+        }
+        else if(pathIndex>=0)
+        {
+            if(parts.Length!=pathIndex+3)return null;
+            var projected=ProjectColumn(parts[pathIndex].GetString()!,parts[pathIndex+1].GetInt32(),parts[pathIndex+2].GetInt32(),edits);
+            if(projected is null)return null;
+            parts[pathIndex+2]=JsonSerializer.SerializeToElement(projected.Value);
+            if(replacement is not null)parts[pathIndex-1]=JsonSerializer.SerializeToElement(replacement);
+        }
+        else return null;
+        return JsonSerializer.Serialize(parts);
+    }
     private static async Task<Source[]> Scan(string root,string? copy,CancellationToken token)
     {
         var pending=new Stack<string>();pending.Push(root);
@@ -79,7 +128,7 @@ internal static class RenameSemanticProbe
         }
         return sources.OrderBy(s=>s.file,StringComparer.Ordinal).ToArray();
     }
-    private static async Task<Observation> Parse(Workspace workspace,string executable,string copy,string dme,Edit[] edits,bool after,CancellationToken token)
+    private static async Task<Observation> Parse(Workspace workspace,string executable,string copy,string dme,Edit[] edits,Watch[] watches,bool after,CancellationToken token)
     {
         var psi=workspace.StartInfo(executable,[Path.Combine(copy,dme)]);
         psi.WorkingDirectory=copy;
@@ -102,14 +151,13 @@ internal static class RenameSemanticProbe
         else unresolved++;
         var bindings=new List<Binding>();
         if(!fatal)
-        foreach(var edit in edits)
+        foreach(var edit in edits.Select(e=>(e.id,e.file,e.line,e.column)).Concat(watches.Select(e=>(e.id,e.file,e.line,e.column))))
         {
             token.ThrowIfCancellationRequested();
-            // Rename changes token width, but never introduces newlines.
-            var column=edit.column+(after?edits.Where(e=>Paths.Equals(e.file,edit.file)&&e.line==edit.line&&e.column<edit.column)
-                .Sum(e=>e.replacementLength-(e.endColumnExclusive-e.column)):0);
+            var column=after?ProjectColumn(edit.file,edit.line,edit.column,edits):edit.column;
+            if(column is null){bindings.Add(new(edit.id,null,null,null,"ambiguous_projected_column"));continue;}
             var answer=await graph.Query(new {method="native_definition",path=Path.Combine(copy,edit.file),
-                name=JsonSerializer.Serialize(new {line=edit.line,column}),offset=0,limit=1},token);
+                name=JsonSerializer.Serialize(new {line=edit.line,column=column.Value}),offset=0,limit=1},token);
             if(!answer.TryGetProperty("result",out var result))
             {bindings.Add(new(edit.id,null,null,null,"query_failed"));continue;}
             annotationErrors=Math.Max(annotationErrors,result.GetProperty("annotationDiagnostics").GetInt32());
@@ -125,7 +173,7 @@ internal static class RenameSemanticProbe
         return new(fatal,errors,inputs.OrderBy(v=>v,StringComparer.Ordinal).ToArray(),external,unresolved,annotationErrors,bindings.ToArray());
     }
     internal static async Task<object> Check(Workspace workspace,long revision,string originalSymbolId,string newName,
-        Dictionary<string,string> expected,Dictionary<string,byte[]> proposed,Edit[] edits,CancellationToken token)
+        Dictionary<string,string> expected,Dictionary<string,byte[]> proposed,Edit[] edits,Edit[] unselected,JsonElement scope,CancellationToken token)
     {
         object Report(string status,string detail)=>new {status,detail,complete=false,workspaceWritesPerformed=false};
         object? report=null;
@@ -146,10 +194,39 @@ internal static class RenameSemanticProbe
                 var manifest=sources.ToDictionary(s=>s.file,Paths);
                 if(expected.Any(e=>!manifest.TryGetValue(e.Key,out var source)||source.sha256!=e.Value))
                 {report=Report("stale","Copied source does not match the reviewed plan.");return true;}
-                var baseline=await Parse(workspace,executable,copy,dme,edits,false,ct);
+                var watches=new List<Watch>();int omittedWatches=0;
+                void WatchSite(string file,int line,int column,string identity,string reason)
+                {
+                    if(!manifest.ContainsKey(file)||line<1||column<1){omittedWatches++;return;}
+                    if(edits.Any(e=>Paths.Equals(e.file,file)&&e.line==line&&column>=e.column&&column<e.endColumnExclusive))return;
+                    if(watches.Any(w=>Paths.Equals(w.file,file)&&w.line==line&&w.column==column))return;
+                    if(watches.Count>=MaxWatches){omittedWatches++;return;}
+                    watches.Add(new(-watches.Count-1,file,line,column,identity,reason));
+                }
+                // Omitted planned locations should still refer to the intended
+                // renamed declaration, not a different same-name symbol.
+                foreach(var e in unselected)WatchSite(e.file,e.line,e.column,expectedId,"unselected_plan_location");
+                if(scope.TryGetProperty("captureEvidence",out var capture)&&capture.ValueKind==JsonValueKind.Object&&
+                    capture.TryGetProperty("items",out var captureItems)&&captureItems.ValueKind==JsonValueKind.Array)
+                {
+                    if(capture.TryGetProperty("omitted",out var omitted)&&omitted.TryGetInt32(out var count))omittedWatches+=count;
+                    foreach(var row in captureItems.EnumerateArray())
+                    {
+                        if(row.GetProperty("reason").GetString()!="existing_reference_may_be_captured")continue;
+                        var point=row.GetProperty("location");
+                        var full=Path.GetFullPath(point.GetProperty("file").GetString()!,workspace.Root);
+                        var id=NormalizeId(row.GetProperty("currentSymbol").GetProperty("symbolId").GetString(),workspace.Root);
+                        if(id is null||!Inside(workspace.Root,full)){omittedWatches++;continue;}
+                        WatchSite(Relative(workspace.Root,full),point.GetProperty("line").GetInt32(),
+                            point.GetProperty("column").GetInt32(),id,"existing_capture_candidate");
+                    }
+                }
+                var watchArray=watches.ToArray();
+                var projectedTarget=ProjectIdentity(expectedId,edits,newName);
+                var baseline=await Parse(workspace,executable,copy,dme,edits,watchArray,false,ct);
                 foreach(var e in proposed)
                     await File.WriteAllBytesAsync(Path.Combine(copy,e.Key),e.Value,ct);
-                var modified=await Parse(workspace,executable,copy,dme,edits,true,ct);
+                var modified=await Parse(workspace,executable,copy,dme,edits,watchArray,true,ct);
                 var final=await Scan(workspace.Root,null,ct);
                 if(workspace.CurrentRevision!=revision||!sources.SequenceEqual(final))
                 {report=Report("stale","Workspace sources changed during isolated validation.");return true;}
@@ -160,23 +237,38 @@ internal static class RenameSemanticProbe
                     modifiedById.TryGetValue(e.id,out var after);
                     var beforeMatches=before?.symbolId==expectedId;
                     var afterMatches=after?.symbolId is not null&&after.name==newName&&after.kind==before?.kind;
-                    return new {editId=e.id,e.file,e.line,e.column,before,after,beforeMatchesPlan=beforeMatches,afterMatchesNameAndKind=afterMatches};
+                    bool? declarationMatches=projectedTarget is null?null:after?.symbolId==projectedTarget;
+                    return new {editId=e.id,e.file,e.line,e.column,before,after,beforeMatchesPlan=beforeMatches,
+                        afterMatchesNameAndKind=afterMatches,afterMatchesProjectedDeclaration=declarationMatches};
                 }).ToArray();
-                var groups=modified.bindings.Where(b=>b.symbolId is not null).Select(b=>b.symbolId).Distinct(StringComparer.Ordinal).Count();
+                var watchComparisons=watchArray.Select(w=>{
+                    baselineById.TryGetValue(w.id,out var before);
+                    modifiedById.TryGetValue(w.id,out var after);
+                    var projected=ProjectIdentity(w.expectedId,edits,w.expectedId==expectedId?newName:null);
+                    bool? preserved=projected is null||before?.symbolId!=w.expectedId?null:after?.symbolId==projected;
+                    return new {w.file,w.line,w.column,w.reason,before,after,expectedAfterSymbolId=projected,
+                        beforeMatchesExpected=before?.symbolId==w.expectedId,bindingPreserved=preserved};
+                }).ToArray();
+                var groups=modified.bindings.Where(b=>b.id>0&&b.symbolId is not null).Select(b=>b.symbolId).Distinct(StringComparer.Ordinal).Count();
                 var mismatches=comparisons.Count(c=>!c.beforeMatchesPlan||!c.afterMatchesNameAndKind);
+                var declarationMismatches=comparisons.Count(c=>c.afterMatchesProjectedDeclaration==false);
+                var watchMismatches=watchComparisons.Count(c=>c.bindingPreserved==false);
+                var unknownWatches=watchComparisons.Count(c=>c.bindingPreserved is null);
                 var inputsMatch=new HashSet<string>(baseline.inputs,Paths).SetEquals(modified.inputs);
                 var inputsCovered=baseline.external==0&&modified.external==0&&baseline.unresolved==0&&modified.unresolved==0
                     &&baseline.inputs.All(manifest.ContainsKey)&&modified.inputs.All(manifest.ContainsKey)
                     &&baseline.inputs.Length>0&&inputsMatch;
                 var status=!inputsCovered||baseline.fatal||baseline.errors>0||baseline.annotationErrors>0?"incomplete":
                     modified.fatal||modified.errors>0?"modified_parse_errors":
-                    mismatches>0||groups>1?"binding_mismatch_observed":
-                    modified.annotationErrors>0?"incomplete":"selected_bindings_consistent";
+                    mismatches>0||groups>1||declarationMismatches>0||watchMismatches>0?"binding_mismatch_observed":
+                    modified.annotationErrors>0||projectedTarget is null||unknownWatches>0||omittedWatches>0?"incomplete":"selected_bindings_consistent";
                 report=new {status,complete=false,workspaceWritesPerformed=false,sourceFiles=sources.Length,
                     sourceBytes=sources.Sum(s=>s.bytes),baseline=new {baseline.fatal,baseline.errors,baseline.annotationErrors,observedInputs=baseline.inputs.Length,baseline.external,baseline.unresolved},
                     modified=new {modified.fatal,modified.errors,modified.annotationErrors,observedInputs=modified.inputs.Length,modified.external,modified.unresolved},
                     inputsMatch,inputsCovered,bindingMismatches=mismatches,afterBindingGroups=groups,items=comparisons,
-                    coverage="Two native parses in a temporary source copy; no OS sandbox, compiler or execution. Only selected token identities, name/kind and after-group consistency are checked, not declaration correspondence, unchanged references, all resources or runtime equivalence. Does not authorize writes."};
+                    projectedTargetSymbolId=projectedTarget,declarationMismatches,
+                    watchedReferences=new {total=watchArray.Length,omitted=omittedWatches,mismatches=watchMismatches,unknown=unknownWatches,items=watchComparisons},
+                    coverage="Two native parses in a temporary source copy; no OS sandbox, compiler or execution. Compare selected tokens to projected v1 symbol identity and bounded omitted-plan/capture watches. Coordinate and procedure-index projection is not a full AST declaration correspondence proof. Other unchanged references, all resources and runtime equivalence are not checked. Does not authorize writes."};
                 return true;
             },token);
             return accepted?report??Report("incomplete","No semantic report."):Report("stale","Workspace revision changed.");

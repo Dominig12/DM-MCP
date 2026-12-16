@@ -95,3 +95,7 @@ IMPLEMENTED (pending CI): current SymbolId evidence for exact-token unqualified 
 ## Isolated semantic rename probe
 
 IMPLEMENTED (pending CI): opt-in bounded temporary source copy, two sequential native parses, observed input comparison, selected-token binding probes with same-line column adjustment and final original-source hash scan. No workspace source writes or new application authorization. Regression tests exercise a partial field rename with an unresolved/mismatching modified use and verify original bytes. Whole-program equivalence and unchanged-reference/declaration correspondence remain open.
+
+## Projected declaration identity and bounded reference watches
+
+IMPLEMENTED (pending CI): project versioned SymbolIds and same-line declaration columns through selected edits, compare selected tokens to intended identity, and re-probe up to 100 omitted exact plan locations and existing capture candidates. Separate mismatch/unknown/omitted counters and incomplete states. Regression extends partial field rename to require declaration mismatch and omitted-location evidence. No general AST equivalence or mandatory apply gate.

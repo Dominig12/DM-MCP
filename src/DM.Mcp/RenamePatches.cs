@@ -209,7 +209,9 @@ internal sealed class RenamePatches(Workspace workspace)
                 {
                     if(!semanticCheck)return Report("text_preconditions_verified",files:files);
                     var probes=selected.Select(e=>new RenameSemanticProbe.Edit(e.id,e.file,e.line,e.startColumn,e.endColumnExclusive,e.newText.Length)).ToArray();
-                    var semantic=await RenameSemanticProbe.Check(workspace,plan.revision,plan.symbolId,plan.newName,expected,proposed,probes,ct);
+                    var unselected=plan.edits.Where(e=>!editIds.Contains(e.id))
+                        .Select(e=>new RenameSemanticProbe.Edit(e.id,e.file,e.line,e.startColumn,e.endColumnExclusive,e.newText.Length)).ToArray();
+                    var semantic=await RenameSemanticProbe.Check(workspace,plan.revision,plan.symbolId,plan.newName,expected,proposed,probes,unselected,plan.scopeConflicts,ct);
                     if(workspace.CurrentRevision!=plan.revision)return Report("stale","workspace_revision_changed");
                     return Report("text_preconditions_verified",files:files,semantic:semantic);
                 }
