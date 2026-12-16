@@ -27,6 +27,10 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         fixture.write("/datum/type_move_destination_parent\n    var/move_constant_path = /datum/type_move_source/child\n    var/list/move_constant_paths = list(/datum/type_move_source, /datum/type_move_source/child, /datum/type_move_source)\n    var/move_path_string = \"/datum/type_move_source\"\n")
         fixture.write("/datum/type_move_isolated\n    var/isolated_move_value = 1\n    var/datum/type_move_destination_parent/isolated_link\n    proc/isolated_proc(datum/type_move_destination_parent/input) as /datum/type_move_destination_parent\n        return input\n")
         fixture.write("/datum/type_move_eol_lf\n    var/move_eol_marker = 1\n/datum/type_move_eol_crlf\n    var/move_eol_marker = 2\n")
+        fixture.write("/datum/type_move_isolated_consumer\n")
+        for i in range(18):
+            fixture.write(f"    var/datum/type_move_isolated/isolated_link_{i}\n")
+        fixture.write("    proc/consume_isolated(datum/type_move_isolated/input)\n        return input\n")
         fixture.write("/datum/type_move_binding_base\n    var/inherited_move_value = 1\n    proc/inherited_move_proc()\n        return inherited_move_value\n/datum/type_move_binding_base/leaf\n    inherited_move_value = 2\n/datum/type_move_binding_destination\n    var/inherited_move_value = 3\n    proc/inherited_move_proc()\n        return inherited_move_value\n")
         fixture.write("/datum/access_probe\n    var/access_value = 0\n    proc/test_access()\n        access_value = 1\n        access_value += 2\n        ++access_value\n        if(access_value > 0)\n            src.access_value = access_value + 1\n        return access_value * 2\n")
     # Dedicated fixtures for semantically consistent write/recovery paths.
@@ -518,6 +522,11 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert staged_move["status"]=="partial_text_candidates" and not staged_move["safeToApply"] and not staged_move["writesPerformed"],staged_move
         assert not staged_move["complete"] and not staged_move["mapsInspected"] and not staged_move["allDeclarationReopeningsVerified"],staged_move
         assert len(staged_move["inventories"])==4 and staged_move["edits"],staged_move
+        staged_dependencies=next(i for i in staged_move["inventories"] if i["kind"]=="type_move_dependencies")
+        assert staged_dependencies["verified"]>=3 and staged_dependencies["pagesInspected"]==1,staged_dependencies
+        for name in ("external_link","internal_link","consume_move"):
+            candidate=typed_by_name[name]
+            assert any(all(edit[k]==candidate[k] for k in ("file","line","startColumn","endColumnExclusive","expectedText","newText","symbolId")) for edit in staged_move["edits"]),staged_move
         for file in staged_move["files"]:
             before=(root/file["file"]).read_bytes()
             lines=before.splitlines(keepends=True)
@@ -534,6 +543,10 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert isolated_move["status"]=="partial_text_candidates",isolated_move
         isolated_report=isolated_move["semantic"]
         assert isolated_report["status"]=="observed_type_shape_consistent",isolated_report
+        isolated_dependencies=next(i for i in isolated_move["inventories"] if i["kind"]=="type_move_dependencies")
+        assert isolated_dependencies["totalObserved"]==19 and isolated_dependencies["verified"]==19,isolated_dependencies
+        assert isolated_dependencies["pagesInspected"]==2 and isolated_dependencies["nextOffset"] is None,isolated_dependencies
+        assert len(isolated_move["edits"])==20,isolated_move
         assert isolated_report["inputsCovered"] and isolated_report["movedBaselineTypes"]==1,isolated_report
         assert isolated_report["parentMismatches"]==0 and isolated_report["memberInventoryMismatches"]==0,isolated_report
         assert isolated_report["fieldTypeMismatches"]==0 and isolated_report["procedureSignatureMismatches"]==0 and isolated_report["procedureParentTargetMismatches"]==0,isolated_report
@@ -554,9 +567,11 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert not incomplete_move["semantic"]["safeToApply"] and not incomplete_move["semantic"]["workspaceWritesPerformed"],incomplete_move
         if incomplete_move["semantic"]["status"]=="type_shape_mismatch_observed":
             report=incomplete_move["semantic"]
-            assert report["fieldTypeMismatches"]>=1 and report["procedureSignatureMismatches"]>=1,report
-            assert any(row["path"]=="/datum/type_move_destination_parent" and "external_link" in row["changedMembers"] for row in report["fieldTypeChanges"]),report
-            assert any(row["path"]=="/datum/type_move_destination_parent" and "consume_move" in row["changedMembers"] for row in report["signatureChanges"]),report
+            # Supported typed dependencies should now retain their projected
+            # metadata. The complex move is still incomplete (reopenings,
+            # inheritance, constants and map paths are not migrated).
+            assert not any(row["path"]=="/datum/type_move_destination_parent" and "external_link" in row["changedMembers"] for row in report["fieldTypeChanges"]),report
+            assert not any(row["path"]=="/datum/type_move_destination_parent" and "consume_move" in row["changedMembers"] for row in report["signatureChanges"]),report
         assert (root/"other.dm").read_bytes()==original_move_bytes
         rejected_move=call("dm_prepare_type_move_text_plan",path="/datum/type_move_source",destinationPath="/datum/type_move_conflict",expectedRevision=move["revision"])
         assert rejected_move["status"]=="conflicts_detected" and not rejected_move["edits"] and not rejected_move["writesPerformed"],rejected_move

@@ -7,7 +7,9 @@ internal static class TypeMoveTextPlan
     private static StringComparer Paths=>OperatingSystem.IsWindows()?StringComparer.OrdinalIgnoreCase:StringComparer.Ordinal;
     private sealed record Edit(string file,string sha256,int line,int startColumn,int endColumnExclusive,
         string expectedText,string newText,string symbolId);
-    private sealed record Inventory(string kind,int totalObserved,int pageItems,int? nextOffset,bool scanLimited,int verified,int reviewOnly);
+    private const int PageSize=16,MaxPagesPerInventory=4;
+    private sealed record Inventory(string kind,int totalObserved,int pageItems,int? nextOffset,bool scanLimited,int verified,int reviewOnly,
+        int pagesInspected,bool pageBudgetReached,bool oversizedItem,int omittedByInventoryCap);
     internal static async Task<string> Build(Workspace workspace,string path,string destinationPath,long? expectedRevision,CancellationToken token)
     {
         using var timeout=CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -25,45 +27,74 @@ internal static class TypeMoveTextPlan
         {
             foreach(var method in new[]{"type_move","type_move_expressions","type_move_dependencies","type_move_constants"})
             {
-                var raw=await workspace.Graph(method,path,destinationPath,false,0,100,ct,expectedRevision:revision);
-                using(var initial=JsonDocument.Parse(raw))
+                bool probe=method!="type_move_constants";
+                string pageName=method=="type_move"?"inventory":method=="type_move_dependencies"?"dependencies":"references";
+                int offset=0,pages=0,items=0,verified=0,reviewOnly=0,total=-1,omitted=-1;
+                int? next=0;
+                bool scanLimited=false,oversized=false;
+                while(next is not null&&pages<MaxPagesPerInventory)
                 {
-                    if(!ValidRevision(initial.RootElement))return Reject("review_only","inventory_unavailable_or_stale");
-                    if(method=="type_move"&&initial.RootElement.GetProperty("blockingConflicts").GetInt32()>0)
-                        return Reject("conflicts_detected","destination_type_collision");
-                }
-                bool probe=method is "type_move" or "type_move_expressions";
-                if(probe)raw=await TypeMoveSourceRanges.Enrich(workspace,raw,method=="type_move",ct);
-                using var doc=JsonDocument.Parse(raw);
-                var root=doc.RootElement;
-                if(!ValidRevision(root))return Reject("stale","source_range_inventory_changed");
-                var page=root.GetProperty(method=="type_move"?"inventory":method=="type_move_dependencies"?"dependencies":"references");
-                var items=page.GetProperty("items").GetArrayLength();
-                var total=page.GetProperty("totalObserved").GetInt32();
-                int? next=page.GetProperty("nextOffset").ValueKind==JsonValueKind.Number?page.GetProperty("nextOffset").GetInt32():null;
-                int verified=0,reviewOnly=items;
-                if(probe)
-                {
-                    var ranges=root.GetProperty("sourceRanges");
-                    verified=ranges.GetProperty("verified").GetInt32();
-                    reviewOnly=ranges.GetProperty("reviewOnly").GetInt32();
-                    foreach(var item in ranges.GetProperty("items").EnumerateArray())
+                    offset=next.Value;
+                    var raw=await workspace.Graph(method,path,destinationPath,false,offset,PageSize,ct,expectedRevision:revision);
+                    using(var initial=JsonDocument.Parse(raw))
                     {
-                        var range=item.GetProperty("range");
-                        if(range.GetProperty("status").GetString()!="verified_source_candidate")
-                        {
-                            review.Add(new {inventory=method,pageIndex=item.GetProperty("pageIndex").GetInt32(),
-                                reason=range.GetProperty("reason").GetString()});
-                            continue;
-                        }
-                        candidates.Add(range.Deserialize<Edit>()!);
+                        if(!ValidRevision(initial.RootElement))return Reject("review_only","inventory_unavailable_or_stale");
+                        if(method=="type_move"&&initial.RootElement.GetProperty("blockingConflicts").GetInt32()>0)
+                            return Reject("conflicts_detected","destination_type_collision");
                     }
+                    if(probe)raw=await TypeMoveSourceRanges.Enrich(workspace,raw,method=="type_move",ct,
+                        typedDeclarations:method=="type_move_dependencies");
+                    using var doc=JsonDocument.Parse(raw);
+                    var root=doc.RootElement;
+                    if(!ValidRevision(root))return Reject("stale","source_range_inventory_changed");
+                    var page=root.GetProperty(pageName);
+                    int count=page.GetProperty("items").GetArrayLength();
+                    int observed=page.GetProperty("totalObserved").GetInt32();
+                    int omittedHere=page.GetProperty("omittedByInventoryCap").GetInt32();
+                    if((total>=0&&total!=observed)||(omitted>=0&&omitted!=omittedHere)||
+                        page.GetProperty("offset").GetInt32()!=offset||count>PageSize)
+                        return Reject("stale","inventory_pagination_changed");
+                    total=observed;omitted=omittedHere;
+                    pages++;items+=count;
+                    scanLimited|=root.GetProperty("scanLimited").GetBoolean();
+                    oversized|=page.GetProperty("oversizedItem").GetBoolean();
+                    next=page.GetProperty("nextOffset").ValueKind==JsonValueKind.Number?page.GetProperty("nextOffset").GetInt32():null;
+                    if(next is not null&&(count==0||next.Value!=offset+count||next.Value>total))
+                        return Reject("review_only","invalid_inventory_pagination");
+                    if(probe)
+                    {
+                        var ranges=root.GetProperty("sourceRanges");
+                        verified+=ranges.GetProperty("verified").GetInt32();
+                        reviewOnly+=ranges.GetProperty("reviewOnly").GetInt32();
+                        foreach(var item in ranges.GetProperty("items").EnumerateArray())
+                        {
+                            var range=item.GetProperty("range");
+                            if(range.GetProperty("status").GetString()!="verified_source_candidate")
+                            {
+                                review.Add(new {inventory=method,pageOffset=offset,pageIndex=item.GetProperty("pageIndex").GetInt32(),
+                                    reason=range.GetProperty("reason").GetString()});
+                                continue;
+                            }
+                            candidates.Add(range.Deserialize<Edit>()!);
+                        }
+                    }
+                    else reviewOnly+=count;
+                    if(candidates.Count>RefactoringText.MaxEdits*2)
+                        return Reject("review_only","candidate_capacity_exceeded");
                 }
-                else if(items>0)review.Add(new {inventory=method,reason="no_verified_physical_ranges",observed=total});
-                inventories.Add(new(method,total,items,next,root.GetProperty("scanLimited").GetBoolean(),verified,reviewOnly));
+                if(!probe&&items>0)review.Add(new {inventory=method,reason="no_verified_physical_ranges",observed=total});
+                if(next is not null||oversized||omitted>0||scanLimited)
+                    review.Add(new {inventory=method,reason="incomplete_inventory_coverage",nextOffset=next,
+                        oversizedItem=oversized,omittedByInventoryCap=omitted,scanLimited});
+                inventories.Add(new(method,total,items,next,scanLimited,verified,reviewOnly,pages,
+                    next is not null&&pages==MaxPagesPerInventory,oversized,omitted));
             }
             if(workspace.CurrentRevision!=revision)return Reject("stale","workspace_revision_changed");
             if(candidates.Count==0)return Reject("review_only","no_verified_source_candidates");
+            // Refuse the edit set before staging any bytes. The cap applies
+            // to unique edits rather than repeated observations.
+            if(candidates.Distinct().Count()>RefactoringText.MaxEdits)
+                return Reject("review_only","edit_capacity_exceeded");
             var edits=new List<Edit>();
             var files=new List<object>();
             foreach(var group in candidates.GroupBy(e=>e.file,Paths).OrderBy(g=>g.Key,Paths))
@@ -90,7 +121,7 @@ internal static class TypeMoveTextPlan
                 files,inventories,reviewSites=review,duplicateObservations=candidates.Count-edits.Count,
                 mapsInspected=false,preprocessorOriginsVerified=false,allDeclarationReopeningsVerified=false,
                 complete=false,writesPerformed=false,safeToApply=false,
-                coverage="First pages of declaration, procedure expression, typed declaration and folded initializer inventories. Stages only verified physical DM ranges. No inheritance-preserving edits, map edits, macro origin proof, complete declaration coverage or semantic validation. No plan ID or apply endpoint."});
+                coverage="Up to four pages of sixteen rows per declaration, procedure expression, typed declaration and folded initializer inventory. Stages verified physical DM ranges, including simple typed fields and bare parameters. Reports unvisited pages and oversized or omitted evidence. No inheritance-preserving edits, map edits, macro origin proof, complete declaration coverage or semantic validation. No plan ID or apply endpoint."});
         }
         catch(OperationCanceledException) when(token.IsCancellationRequested){throw;}
         catch(OperationCanceledException){return Reject("review_only","text_plan_timeout");}

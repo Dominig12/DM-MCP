@@ -219,3 +219,7 @@ IMPLEMENTED (pending CI): extracted shared bounded constant path traversal for O
 ## CI repair: DMM override name serialization
 
 f9dfc7e Linux native resource worker failed compilation with E0277 (49755366557 / 153276991827): dreammaker::ast::Ident does not implement serde::Serialize. Serialize the identifier's string slice explicitly. Native semantic tree worker compiled before this error. 7952739 BlueMoon completed successfully; its full integration build was superseded. The persistent dev branch batches changes before fast-forward integration into main. Pending CI.
+
+## Type Move: typed staging and bounded multi-page plans
+
+IMPLEMENTED (pending CI): TypeMoveTextPlan stages verified typed field/parameter candidates in addition to absolute declarations/expressions; traverses up to four pages of sixteen rows per inventory, validates continuation and consistent totals, reports oversized/capped/unvisited evidence, and bounds unique edits before byte staging. Regression verifies existing typed candidates in staged edits and a same-parent move with nineteen typed dependencies spanning two pages, independently checked by isolated semantic probe. Complex moves remain partial; no inheritance, reopening, resource or write authorization changes. Integration depends on the earlier field-resolution repair. Batch development in dev.
