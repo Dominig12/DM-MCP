@@ -14,6 +14,7 @@ internal sealed class WorkspaceOptions
         public string? DefaultBuildProfile { get; set; }
         public string? NavigationBackend { get; set; }
         public string? SemanticResidency { get; set; }
+        public int? SnapshotHashConcurrency { get; set; }
     }
     public string Root { get; }
     public string? Dme { get; }
@@ -23,6 +24,7 @@ internal sealed class WorkspaceOptions
     public string? ConfigFile { get; }
     public string NavigationBackend { get; private init; } = "native";
     public string SemanticResidency { get; private init; } = "single";
+    public int SnapshotHashConcurrency { get; private init; } = 4;
     private WorkspaceOptions(string root, string? dme, int age, int settle, string? profile, string? file)
     {
         Root=root; Dme=dme; MaxIndexAgeSeconds=age; EditSettleMilliseconds=settle;
@@ -71,6 +73,7 @@ internal sealed class WorkspaceOptions
         var residency=(Env("DM_MCP_SEMANTIC_RESIDENCY")??settings.SemanticResidency??"single").ToLowerInvariant();
         if(navigation is not ("lsp" or "native"))throw new ArgumentException("Navigation backend must be lsp or native.");
         if(residency is not ("dual" or "single"))throw new ArgumentException("Semantic residency must be dual or single.");
-        return new(root,dme,age,settle,profile,file){NavigationBackend=navigation,SemanticResidency=residency};
+        var hashConcurrency=IntOption("DM_MCP_SNAPSHOT_HASH_CONCURRENCY",settings.SnapshotHashConcurrency,Math.Min(4,Environment.ProcessorCount),1,8);
+        return new(root,dme,age,settle,profile,file){NavigationBackend=navigation,SemanticResidency=residency,SnapshotHashConcurrency=hashConcurrency};
     }
 }
