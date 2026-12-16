@@ -62,6 +62,49 @@ fn map_query(map:&Map,q:&Value,offset:usize,limit:usize)->Result<Value,String>{
     let mut counts=BTreeMap::<Key,usize>::new();
     for &key in map.grid.iter(){*counts.entry(key).or_default()+=1;}
     if counts.keys().any(|k|!map.dictionary.contains_key(k)){return Err("Grid references undefined dictionary key".into());}
+    if method=="map_type_move"{
+        let source=q["query"].as_str().ok_or("Missing source type path")?;
+        let destination=q["destination"].as_str().ok_or("Missing destination type path")?;
+        let valid=|p:&str|p.starts_with('/')&&p.len()<=1024&&p[1..].split('/').count()<=64&&
+            p[1..].split('/').all(|part|!part.is_empty()&&part.len()<=128&&
+                part.bytes().enumerate().all(|(i,b)|b==b'_'||b.is_ascii_alphabetic()||(i>0&&b.is_ascii_digit())));
+        if !valid(source)||!valid(destination)||matches(source,destination,true)||matches(destination,source,true){
+            return Err("Expected disjoint absolute type paths".into());
+        }
+        let mut rows=Vec::new();let mut bytes=0usize;let mut total=0usize;let mut placements=0u64;
+        let mut unused=0usize;let mut keys=0usize;let mut override_prefabs=0usize;let mut matching_overrides=0usize;
+        let mut scanned=0usize;let mut limited=false;let mut output_limited=false;
+        'dictionary: for (&key,objects) in &map.dictionary{
+            let uses=counts.get(&key).copied().unwrap_or(0);
+            let mut matched_key=false;
+            for (index,p) in objects.iter().enumerate(){
+                if scanned>=1_000_000{limited=true;break 'dictionary;}
+                scanned+=1;
+                if !p.vars.is_empty(){override_prefabs+=1;}
+                if !matches(&p.path,source,true){continue;}
+                if !matched_key{keys+=1;matched_key=true;}
+                total+=1;placements+=uses as u64;
+                if uses==0{unused+=1;}
+                if !p.vars.is_empty(){matching_overrides+=1;}
+                let target=format!("{}{}",destination,&p.path[source.len()..]);
+                let row=json!({"key":map.format_key(key).to_string(),"prefabIndex":index,
+                    "path":p.path,"projectedPath":target,"placementCount":uses,"unused":uses==0,
+                    "overrideCount":p.vars.len(),"requiresOverrideReview":!p.vars.is_empty()});
+                let size=row.to_string().len();
+                if rows.len()<8192&&bytes+size<=2*1024*1024{bytes+=size;rows.push(row);}
+                else{output_limited=true;}
+            }
+        }
+        let retained=rows.len();let mut references=page(rows,retained,offset,limit);
+        references["totalObserved"]=json!(total);
+        references["omittedByInventoryCap"]=json!(total-retained);
+        return Ok(json!({"sourcePath":source,"destinationPath":destination,"dictionaryEntries":map.dictionary.len(),
+            "usedDictionaryEntries":counts.len(),"matchingDictionaryEntries":keys,"matchingPrefabs":total,
+            "placedObjectsAffected":placements,"unusedMatchingPrefabs":unused,"matchingPrefabsWithOverrides":matching_overrides,
+            "prefabsWithOverrides":override_prefabs,"prefabsInspected":scanned,"scanLimited":limited||output_limited,
+            "references":references,"complete":false,"writesPerformed":false,"safeToApply":false,
+            "coverage":"Dictionary prefab type paths, including unused dictionary entries. Placement counts are weighted by key frequency. Override values, resources referenced within values, runtime objects and physical edit ranges are not inspected."}));
+    }
     let mut inventory=BTreeMap::<&str,u64>::new();
     for (key,count) in &counts{
         for p in &map.dictionary[key]{*inventory.entry(&p.path).or_default()+=*count as u64;}
@@ -170,7 +213,7 @@ impl Cache{
         let limit=q["limit"].as_u64().unwrap_or(30).clamp(1,100) as usize;
         let hit;
         let mut result=match q["method"].as_str().unwrap_or(""){
-            "map_info"|"map_find"|"tile"=>{
+            "map_info"|"map_find"|"map_type_move"|"tile"=>{
                 hit=self.map.as_ref().is_some_and(|(p,h,_)|p==path&&h==hash);
                 if !hit{
                     self.map=None;

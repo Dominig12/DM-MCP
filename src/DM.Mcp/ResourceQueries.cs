@@ -42,6 +42,49 @@ internal static class ResourceQueries
         await using var stream = File.OpenRead(file);
         return Convert.ToHexString(await SHA256.HashDataAsync(stream, token)).ToLowerInvariant();
     }
+    internal static async Task<string> TypeMoveMap(Workspace workspace,string file,string path,string destinationPath,int offset,int limit,
+        long? expectedRevision,string? expectedSha256,CancellationToken token)
+    {
+        // Resolve the source/destination against the same semantic revision
+        // before observing map dictionary entries. A prospective target need
+        // not exist yet; collisions are evidence, not a map edit decision.
+        using var sourceDoc=JsonDocument.Parse(await workspace.Graph("type_move",path,destinationPath,false,0,1,token,expectedRevision:expectedRevision));
+        var source=sourceDoc.RootElement;
+        if(source.TryGetProperty("error",out _))return source.GetRawText();
+        var revision=source.GetProperty("revision").GetInt64();
+        using var mapDoc=JsonDocument.Parse(await Run(workspace,file,".dmm",new {method="map_type_move",query=path,
+            destination=destinationPath,offset=Math.Max(0,offset),limit=Math.Clamp(limit,1,100)},token));
+        var map=mapDoc.RootElement;
+        if(map.TryGetProperty("error",out _))return map.GetRawText();
+        var hash=map.GetProperty("sha256").GetString();
+        if(expectedSha256 is not null&&!string.Equals(expectedSha256,hash,StringComparison.OrdinalIgnoreCase))
+            return JsonSerializer.Serialize(new {error="Map changed; restart type move analysis.",sha256=hash,revision});
+        var page=map.GetProperty("references");
+        var rows=page.GetProperty("items").EnumerateArray().ToArray();
+        // Validate existing prefab paths, not projected paths that are
+        // intentionally absent before moving the subtree.
+        var paths=rows.Select(r=>r.GetProperty("path").GetString()!).Distinct(StringComparer.Ordinal).ToArray();
+        using var knownDoc=JsonDocument.Parse(await workspace.Graph("resource_types","",JsonSerializer.Serialize(paths),false,0,100,token,expectedRevision:revision));
+        var known=knownDoc.RootElement;
+        if(known.TryGetProperty("error",out _))return known.GetRawText();
+        var types=known.GetProperty("types").EnumerateArray().ToDictionary(r=>r.GetProperty("path").GetString()!,r=>r.GetProperty("known").GetBoolean(),StringComparer.Ordinal);
+        var full=workspace.FileInRoot(file,".dmm");
+        if(workspace.CurrentRevision!=revision||await Fingerprint(full,token)!=hash||workspace.CurrentRevision!=revision)
+            return JsonSerializer.Serialize(new {error="Map or semantic revision changed during type move analysis.",revision=workspace.CurrentRevision});
+        var output=JsonSerializer.Deserialize<Dictionary<string,JsonElement>>(map.GetRawText())!;
+        var refs=JsonSerializer.Deserialize<Dictionary<string,JsonElement>>(page.GetRawText())!;
+        refs["items"]=JsonSerializer.SerializeToElement(rows.Select(row=>{
+            var entry=JsonSerializer.Deserialize<Dictionary<string,JsonElement>>(row.GetRawText())!;
+            entry["targetResolved"]=JsonSerializer.SerializeToElement(types[row.GetProperty("path").GetString()!]);
+            return entry;
+        }).ToArray());
+        output["references"]=JsonSerializer.SerializeToElement(refs);
+        output["revision"]=JsonSerializer.SerializeToElement(revision);
+        output["parseErrors"]=source.GetProperty("parseErrors").Clone();
+        output["blockingTypeConflicts"]=source.GetProperty("blockingConflicts").Clone();
+        output["unknownTypesOnPage"]=JsonSerializer.SerializeToElement(rows.Count(row=>!types[row.GetProperty("path").GetString()!]));
+        return JsonSerializer.Serialize(output);
+    }
     internal static async Task<string> ValidateMap(Workspace workspace, string file, int offset, int limit, long? expectedRevision, string? expectedSha256, CancellationToken token)
     {
         using var resource = JsonDocument.Parse(await Run(workspace, file, ".dmm", new { method = "map_info", offset = Math.Max(0, offset), limit = Math.Clamp(limit, 1, 100) }, token));

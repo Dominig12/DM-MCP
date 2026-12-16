@@ -167,3 +167,7 @@ IMPLEMENTED (pending CI): independent dm_get_type_move_dependencies query, share
 ## Type Move: procedure AST references
 
 IMPLEMENTED (pending CI): optional type-path collector in shared AST visitor, independent dm_get_type_move_expressions endpoint, local/loop/catch type declarations and explicit absolute prefab/new references, bounded work/rows and stable pagination. Tests cover typed local, constructor, literal path and projected path. Field initializers, relative/dynamic syntax, maps and physical edit planning remain separate. Previous 417b70a CI still pending at observation.
+
+## Type Move: map dictionary dependencies
+
+IMPLEMENTED (pending CI): added per-map DMM/TGM dictionary inventory of used and unused matching prefabs, weighted placement counts, projected paths, override review indicators, current type resolution and hash/revision paging guards. Regression covers shared dictionary keys, unused prefab, overrides, pagination and stale hash. Reuses resource worker and semantic graph; no map rewrite or full project map discovery. b227161 passed both CI workflows; 417b70a build cancelled, be1a930 running at observation. Next: folded type references inside field initializers and map overrides, then physical edit planning.
