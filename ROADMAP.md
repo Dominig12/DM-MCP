@@ -18,3 +18,7 @@ The host runs on .NET 10. The primary semantic backend embeds pinned SpacemanDMM
 | P1 | Agent experience and 1.0 | Verify bounded pages, structured failures, tool-group behavior, high-level workflows and accurate documentation. Require passing Windows/Linux and pinned BlueMoon integration runs, along with documented resource limits and limitations. |
 
 [Development progress](DEVELOPMENT_PROGRESS.md) records verification by stage.
+
+## Pre-1.0 compatibility policy
+
+No backward compatibility for development MCP contracts, native worker protocols, snapshots, cache bundles or recovery journal schemas. Use current host and worker together; reject obsolete formats rather than maintaining migrations. Coverage-limited analysis and conservative recovery checks remain mandatory. Stabilize public contracts for 1.0.0.
