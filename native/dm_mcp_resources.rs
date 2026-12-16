@@ -45,7 +45,7 @@ fn prefab(p:&Prefab)->Value{
         "overrides":vars,"overridesTotal":p.vars.len(),"overridesTruncated":vars.len()<p.vars.len()})
 }
 // Fingerprint deterministic parsed dictionary and grid separately.
-// Project only outer prefab paths. Override values must remain unchanged.
+// Project outer prefab paths or supported override literal values independently.
 fn map_move_shape(map:&Map,q:&Value)->Result<Value,String>{
     let projection=match(q["source"].as_str(),q["destination"].as_str()){
         (None,None)=>None,
@@ -53,12 +53,13 @@ fn map_move_shape(map:&Map,q:&Value)->Result<Value,String>{
             !matches(source,destination,true)&&!matches(destination,source,true)=>Some((source,destination)),
         _=>return Err("Invalid map shape projection".into())
     };
+    let override_values=q["overrideValues"].as_bool().unwrap_or(false);
     fn part(hash:&mut Sha256,value:&str){
         hash.update((value.len() as u64).to_le_bytes());
         hash.update(value.as_bytes());
     }
     let mut dictionary=Sha256::new();let mut overrides=Sha256::new();let mut grid=Sha256::new();
-    let mut prefabs=0usize;let mut values=0usize;let mut override_bytes=0usize;let mut projected=0usize;
+    let mut prefabs=0usize;let mut values=0usize;let mut override_bytes=0usize;let mut projected=0usize;let mut projected_overrides=0usize;
     if map.dictionary.len()>8192{return Err("Map trial dictionary capacity exceeded".into());}
     for (&key,objects) in &map.dictionary{
         let key=map.format_key(key).to_string();
@@ -69,16 +70,32 @@ fn map_move_shape(map:&Map,q:&Value)->Result<Value,String>{
         for p in objects{
             prefabs+=1;
             if prefabs>100_000{return Err("Map trial prefab capacity exceeded".into());}
-            let path=if let Some((source,destination))=projection{
+            let path=if let Some((source,destination))=projection.filter(|_|!override_values){
                 if matches(&p.path,source,true){projected+=1;format!("{}{}",destination,&p.path[source.len()..])}
                 else{p.path.clone()}
             }else{p.path.clone()};
             part(&mut dictionary,&path);
             overrides.update((p.vars.len() as u64).to_le_bytes());
-            for (name,value) in &p.vars{
+            for (name,value) in p.vars.iter(){
                 values+=1;
                 if values>100_000{return Err("Map trial override capacity exceeded".into());}
-                let rendered=value.to_string();
+                // Use canonical tagged literal shapes in BOTH parses, never
+                // textual replacement inside an arbitrary Constant display.
+                let rendered=if let Some(mut shape)=type_constant_paths::literal_path_shape(value,0,&mut 32usize){
+                    if let Some((source,destination))=projection.filter(|_|override_values){
+                        let mut affected=false;
+                        let project=|path:&str|if matches(path,source,true){
+                            format!("{}{}",destination,&path[source.len()..])
+                        }else{path.to_owned()};
+                        // A changed pure shape is one affected override,
+                        // regardless of the number of repeated leaves.
+                        let previous=shape.clone();
+                        type_constant_paths::project_literal_shape(&mut shape,&project);
+                        affected|=shape!=previous;
+                        if affected{projected_overrides+=1;}
+                    }
+                    format!("literal:{}",shape)
+                }else{format!("display:{}",value)};
                 override_bytes=override_bytes.saturating_add(name.as_str().len()).saturating_add(rendered.len());
                 if override_bytes>8*1024*1024{return Err("Map trial override byte capacity exceeded".into());}
                 part(&mut overrides,name.as_str());part(&mut overrides,&rendered);
@@ -86,9 +103,12 @@ fn map_move_shape(map:&Map,q:&Value)->Result<Value,String>{
         }
     }
     let (width,height,levels)=map.dim_xyz();
-    for &key in map.grid.iter(){part(&mut grid,&map.format_key(key).to_string());}
+    for &key in map.grid.iter(){
+        if !map.dictionary.contains_key(&key){return Err("Grid references undefined dictionary key".into());}
+        part(&mut grid,&map.format_key(key).to_string());
+    }
     Ok(json!({"width":width,"height":height,"levels":levels,"tileCount":map.grid.len(),"keyLength":map.key_length(),
-        "dictionaryEntries":map.dictionary.len(),"prefabs":prefabs,"overrideValues":values,"projectedPrefabs":projected,
+        "dictionaryEntries":map.dictionary.len(),"prefabs":prefabs,"overrideValues":values,"projectedPrefabs":projected,"projectedOverrideValues":projected_overrides,
         "dictionarySha256":format!("{:x}",dictionary.finalize()),
         "overridesSha256":format!("{:x}",overrides.finalize()),"gridSha256":format!("{:x}",grid.finalize())}))
 }

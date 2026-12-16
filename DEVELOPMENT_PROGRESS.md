@@ -305,3 +305,7 @@ IMPLEMENTED (pending CI): complete bounded selected-map prefab candidates stage 
 ## DMM Type Move: override literal ranges
 
 IMPLEMENTED (pending CI): native override inventory includes bounded literal shape and enclosing entry counts. Physical scanner isolates simple assignments while respecting quoted strings, nested braces and parentheses. Complete pure literal/list RHS matching provides byte ranges including repeated leaves, preserving strings. Regression verifies four semantic rows and five physical ranges. No write permission.
+
+## DMM Type Move: isolated override-only semantic trial
+
+IMPLEMENTED (pending CI): native map fingerprints use tagged pure literal tree shapes for both baseline and modified map, projecting only override paths in override mode. Other parsed values use display evidence, with separate dictionary/grid fingerprints. Host flattens verified repeated ranges, validates original bytes/projection and compares affected override counts. Tests require 4 dependency rows / 5 edits / 3 affected values and unchanged original map bytes. Build #121 and BlueMoon #115 passed on main 482755a.

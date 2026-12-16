@@ -48,7 +48,7 @@ pub(super) fn collect_type_constants(c:&Constant,source:&str,paths:&mut BTreeSet
 
 // Project only the typed leaves of the bounded literal grammar. JSON
 // object keys describe association roles, not arbitrary source strings.
-fn project_literal_shape(value:&mut serde_json::Value,project:&impl Fn(&str)->String){
+pub(super) fn project_literal_shape(value:&mut serde_json::Value,project:&impl Fn(&str)->String){
     match value{
         serde_json::Value::String(path)=>*path=project(path),
         serde_json::Value::Array(items)=>for item in items{project_literal_shape(item,project);},

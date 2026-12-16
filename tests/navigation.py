@@ -748,6 +748,13 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         for e in physical:
             assert original_overrides[e["startByte"]:e["endByteExclusive"]].decode("ascii")==e["expectedText"],e
         assert all(not e["automaticEdit"] for e in override_ranges["sourceRanges"]["items"]),override_ranges
+        override_trial_response=call("dm_get_type_move_map_references",file="type_move_overrides.dmm",path="/datum/type_move_source",destinationPath="/datum/type_move_destination_parent/moved",limit=100,expectedRevision=move["revision"],overrideValues=True,semanticCheck=True)
+        override_trial=override_trial_response["mapTrial"]
+        assert override_trial["status"]=="observed_map_shape_consistent" and override_trial["overridesMigrated"],override_trial
+        assert override_trial["inventoryRows"]==4 and override_trial["edits"]==5,override_trial
+        assert override_trial["baseline"]["projectedOverrideValues"]==3 and override_trial["baseline"]["projectedPrefabs"]==0,override_trial
+        assert override_trial["baseline"]["dictionarySha256"]==override_trial["actual"]["dictionarySha256"],override_trial
+        assert not override_trial["workspaceWritesPerformed"] and (root/"type_move_overrides.dmm").read_bytes()==original_overrides,override_trial
         assert not overrides["complete"] and not overrides["writesPerformed"] and not overrides["safeToApply"],overrides
         override_page=call("dm_get_type_move_map_references",file="type_move_overrides.dmm",path="/datum/type_move_source",destinationPath="/datum/type_move_destination_parent/moved",offset=1,limit=1,expectedRevision=overrides["revision"],expectedSha256=overrides["sha256"],overrideValues=True)
         assert override_page["references"]["items"]==override_rows[1:2],override_page

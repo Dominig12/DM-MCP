@@ -3,13 +3,13 @@ using System.Text.Json;
 using static SemanticSourceSnapshot;
 
 // Separate map-only trial. It does not claim that projected types exist
-// in the current DME or that override type dependencies were migrated.
+// in the current DME. Prefab and override trials remain independent.
 internal static class MapTypeMoveTrial
 {
     private sealed record Edit(int startByte,int endByteExclusive,string expectedText,string newText,string sha256);
     internal static object Review(string reason)=>new {status="review_only",reason,complete=false,safeToApply=false,workspaceWritesPerformed=false};
     internal static async Task<object> Run(Workspace workspace,string file,string hash,string source,string destination,long revision,
-        JsonElement map,JsonElement ranges,CancellationToken token)
+        JsonElement map,JsonElement ranges,CancellationToken token,bool overrideValues=false)
     {
         var page=map.GetProperty("references");
         int total=page.GetProperty("totalObserved").GetInt32();
@@ -24,8 +24,27 @@ internal static class MapTypeMoveTrial
         var ct=timeout.Token;
         try
         {
-            var edits=ranges.GetProperty("items").Deserialize<Edit[]>()!;
-            if(edits.Length!=total||edits.Any(e=>e.sha256!=hash))return Review("map_trial_range_identity_mismatch");
+            var edits=new List<Edit>();
+            var items=ranges.GetProperty("items");
+            if(items.GetArrayLength()!=total)return Review("map_trial_range_identity_mismatch");
+            foreach(var item in items.EnumerateArray())
+            {
+                if(item.GetProperty("status").GetString()!="verified_source_candidate")return Review("map_trial_range_not_verified");
+                var first=item.Deserialize<Edit>()!;
+                edits.Add(first);
+                if(item.TryGetProperty("additionalRanges",out var extras))
+                {
+                    if(!overrideValues||extras.GetArrayLength()>15)return Review("map_trial_extra_range_capacity");
+                    foreach(var extra in extras.EnumerateArray())
+                    {
+                        var edit=extra.Deserialize<Edit>()!;
+                        if(edit.sha256!=first.sha256||edit.expectedText!=first.expectedText||edit.newText!=first.newText||
+                            edit.startByte<first.endByteExclusive)return Review("map_trial_extra_range_identity_mismatch");
+                        edits.Add(edit);
+                    }
+                }
+            }
+            if(edits.Count>100||edits.Any(e=>e.sha256!=hash))return Review("map_trial_range_identity_mismatch");
             var executable=workspace.Tool("dm-mcp-resources","DM_MCP_RESOURCES");
             if(!Path.IsPathFullyQualified(executable)||!File.Exists(executable))return Review("absolute_resource_worker_required");
             var workerHash=await WorkerHash(executable,ct);
@@ -65,8 +84,8 @@ internal static class MapTypeMoveTrial
             psi.WorkingDirectory=temporary.FullName;
             using var graph=new GraphSession(psi);
             await graph.Initialize(ct);
-            var baseline=await graph.Query(new {method="map_move_shape",file=before,sha256=hash,source,destination},ct);
-            var actual=await graph.Query(new {method="map_move_shape",file=after,sha256=changedHash},ct);
+            var baseline=await graph.Query(new {method="map_move_shape",file=before,sha256=hash,source,destination,overrideValues},ct);
+            var actual=await graph.Query(new {method="map_move_shape",file=after,sha256=changedHash,overrideValues},ct);
             if(baseline.TryGetProperty("error",out var beforeError))return Review(beforeError.GetString()??"baseline_map_parse_failed");
             if(actual.TryGetProperty("error",out var afterError))return Review(afterError.GetString()??"modified_map_parse_failed");
             if(workspace.CurrentRevision!=revision||workerHash!=await WorkerHash(executable,ct)||
@@ -76,12 +95,15 @@ internal static class MapTypeMoveTrial
             foreach(var key in new[]{"width","height","levels","tileCount","keyLength","dictionaryEntries","prefabs","overrideValues",
                 "dictionarySha256","overridesSha256","gridSha256"})
                 if(baseline.GetProperty(key).GetRawText()!=actual.GetProperty(key).GetRawText())differences.Add(key);
-            if(baseline.GetProperty("projectedPrefabs").GetInt32()!=total)differences.Add("projectedPrefabCount");
+            if(baseline.GetProperty("projectedPrefabs").GetInt32()!=(overrideValues?0:total))differences.Add("projectedPrefabCount");
+            if(baseline.GetProperty("projectedOverrideValues").GetInt32()!=(overrideValues?map.GetProperty("affectedOverrideValues").GetInt32():0))
+                differences.Add("projectedOverrideValueCount");
             return new {status=differences.Count==0?"observed_map_shape_consistent":"map_shape_mismatch_observed",
-                beforeSha256=hash,afterSha256=changedHash,workerSha256=workerHash,edits=total,
+                beforeSha256=hash,afterSha256=changedHash,workerSha256=workerHash,edits=edits.Count,inventoryRows=total,
                 beforeBytes=original.Length,afterBytes=changed.Length,differences,baseline,actual,
-                overridesMigrated=false,complete=false,safeToApply=false,workspaceWritesPerformed=false,
-                coverage="Isolated map-only projected prefab dictionary paths/order, parsed override display values unchanged, dimensions and grid key sequence. Does not migrate override references or validate projected paths against a moved DME."};
+                overridesMigrated=overrideValues&&differences.Count==0,complete=false,safeToApply=false,workspaceWritesPerformed=false,
+                coverage=overrideValues?"Isolated override-only projection of supported literal path trees, unchanged outer prefab dictionary/order and grid. Other parsed values compared by display. No moved-DME validation.":
+                    "Isolated map-only projected prefab dictionary paths/order, unchanged parsed override evidence, dimensions and grid key sequence. Does not migrate override references or validate projected paths against a moved DME."};
         }
         catch(OperationCanceledException) when(token.IsCancellationRequested){throw;}
         catch(OperationCanceledException){return Review("map_trial_timeout");}
