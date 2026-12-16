@@ -106,6 +106,32 @@
         goto again
     return result
 
+/proc/control_flow_labels_goto_backward_same_block()
+    var/result = 0
+    again:
+        result++
+        if(result >= 3)
+            return result
+    goto again
+    return 100
+
+/proc/control_flow_labels_goto_block_forward()
+    var/result = 0
+    goto finish
+    result = 100
+    finish:
+        result = 1
+        result += 2
+    return result
+
+/proc/control_flow_labels_goto_declaration_crossing()
+    var/result = 0
+    goto after_decl
+    var/local = 5
+    after_decl:
+        result = isnull(local) ? 1 : local
+    return result
+
 /proc/control_flow_labels_break_try()
     var/result = 0
     try
@@ -169,6 +195,14 @@
     if(!control_flow_labels_expect("forward", control_flow_labels_forward(), 1))
         return 0
     if(!control_flow_labels_expect("backward", control_flow_labels_backward(), 3))
+        return 0
+    if(!control_flow_labels_expect("goto_backward_same_block", control_flow_labels_goto_backward_same_block(), 3))
+        return 0
+    if(!control_flow_labels_expect("goto_block_forward", control_flow_labels_goto_block_forward(), 3))
+        return 0
+    // BYOND skips the initializer; static analysis intentionally leaves
+    // declaration-crossing gotos unsupported instead of modeling a value.
+    if(!control_flow_labels_expect("goto_declaration_crossing", control_flow_labels_goto_declaration_crossing(), 1))
         return 0
     if(!control_flow_labels_expect("break_try", control_flow_labels_break_try(), 5))
         return 0

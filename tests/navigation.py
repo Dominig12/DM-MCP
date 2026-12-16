@@ -32,6 +32,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         fixture.write("/proc/cfg_label_missing(flag)\n    while(flag)\n        break missing_label\n    return flag\n/proc/cfg_label_expired(flag)\n    finished:\n        flag = 0\n    break finished\n    return flag\n/proc/cfg_label_continue_block(flag)\n    outer:\n        flag = 0\n        continue outer\n    return flag\n/proc/cfg_label_continue_multiple(flag)\n    outer:\n        while(flag)\n            continue outer\n        flag = 0\n    return flag\n/proc/cfg_label_duplicate(flag)\n    duplicate:\n        duplicate:\n            while(flag)\n                break duplicate\n        flag = 7\n    return flag\n/proc/cfg_label_spawn(flag)\n    outer:\n        while(flag)\n            spawn(0)\n                break outer\n            break\n    return flag\n/proc/cfg_goto_forward(flag)\n    goto later\n    flag = 0\n    later:\n        flag = 1\n    return flag\n/proc/cfg_goto_backward(flag)\n    earlier:\n        flag = 1\n    goto earlier\n    return flag\n")
         fixture.write("/proc/cfg_goto_inventory(flag)\n    goto target\n    var/local = flag\n    target:\n        flag = local\n    if(flag)\n        target:\n            flag = 2\n    return flag\n/proc/cfg_goto_regions(flag)\n    try\n        goto outside\n    catch(e)\n        goto outside\n    outside:\n        flag = 1\n    return flag\n/proc/cfg_goto_descendant(flag)\n    goto inner\n    if(flag)\n        inner:\n            flag = 1\n    return flag\n/proc/cfg_goto_opaque(flag)\n    goto target\n    spawn(0)\n        target:\n            flag = 1\n    return flag\n/proc/cfg_goto_other(flag)\n    if(flag)\n        goto sibling\n    else\n        sibling:\n            flag = 1\n    return flag\n")
         fixture.write("/proc/cfg_goto_cap(flag)\n    goto repeated\n    if(flag == 0)\n        repeated:\n            flag = 0\n    if(flag == 1)\n        repeated:\n            flag = 1\n    if(flag == 2)\n        repeated:\n            flag = 2\n    if(flag == 3)\n        repeated:\n            flag = 3\n    if(flag == 4)\n        repeated:\n            flag = 4\n    if(flag == 5)\n        repeated:\n            flag = 5\n    if(flag == 6)\n        repeated:\n            flag = 6\n    if(flag == 7)\n        repeated:\n            flag = 7\n    if(flag == 8)\n        repeated:\n            flag = 8\n    if(flag == 9)\n        repeated:\n            flag = 9\n    return flag\n/proc/cfg_goto_missing(flag)\n    goto absent_label\n    return flag\n")
+        fixture.write("/proc/cfg_goto_block(flag)\n    var/value = 0\n    goto finish\n    value = 100\n    finish:\n        value = 1\n        value += 2\n    return value\n/proc/cfg_goto_declaration(flag)\n    goto after\n    var/local = flag\n    after:\n        return local\n/proc/cfg_goto_duplicate(flag)\n    goto repeat\n    repeat:\n        flag = 1\n    if(flag)\n        repeat:\n            flag = 2\n    return flag\n/proc/cfg_goto_spawn_sameblock(flag)\n    goto done\n    spawn(0)\n        flag = 0\n    done:\n        return flag\n/proc/rd_goto_forward(flag)\n    var/value = 0\n    goto done\n    value = 1\n    done:\n        value = value + flag\n    return value\n/proc/rd_goto_backward()\n    var/value = 0\n    again:\n        value++\n        if(value >= 3)\n            return value\n    goto again\n    return value\n")
         fixture.write("/proc/cfg_label_try(flag)\n    var/value = 0\n    outer:\n        while(flag)\n            try\n                switch(flag)\n                    if(1)\n                        value = 1\n                        break outer\n                    else\n                        throw flag\n            catch(e)\n                value = 2\n                continue outer\n            value = 3\n    return value\n")
         fixture.write("/proc/rd_label_loop(flag)\n    var/value = 0\n    outer:\n        while(flag)\n            while(flag)\n                if(flag == 1)\n                    value = 1\n                    break outer\n                value = 2\n                continue outer\n                value = 3\n    return value\n/proc/rd_label_shadow(flag)\n    var/value = 0\n    scope:\n        var/value = 1\n        value += 1\n        break scope\n    return value\n")
         fixture.write("/proc/signature_text_target(a,b)\n    return a-b\n/proc/signature_text_caller()\n    return signature_text_target(10,20)\n")
@@ -572,29 +573,52 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         for proc_name,reason in (("cfg_label_missing","unresolved_label"),("cfg_label_expired","unresolved_label"),
                                  ("cfg_label_continue_block","labeled_continue_target"),
                                  ("cfg_label_continue_multiple","labeled_continue_target"),
-                                 ("cfg_label_spawn","spawn"),
-                                 ("cfg_goto_forward","goto"),("cfg_goto_backward","goto")):
+                                 ("cfg_label_spawn","spawn")):
             graph=call("dm_get_control_flow",path="/",name=proc_name,limit=100)
             assert not graph["allStatementKindsModeled"] and reason in graph["unsupportedConstructs"],graph
             assert any(e["target"]==graph["unknown"] and e["kind"]=="unmodeled"
                        for n in graph["nodes"]["items"] for e in n["successors"]),graph
-            if reason=="goto":
-                goto=next(n for n in graph["nodes"]["items"] if n["kind"]=="goto")
-                assert goto["labelName"]==("later" if proc_name=="cfg_goto_forward" else "earlier"),graph
-                evidence=goto["gotoEvidence"]
-                assert evidence["status"]=="review_only" and not evidence["complete"],graph
-                assert evidence["candidateCount"]==1 and not evidence["candidatesTruncated"],graph
-                candidate=evidence["candidates"][0]
-                target=next(n for n in graph["nodes"]["items"] if n["id"]==candidate["nodeId"])
-                assert target["kind"]=="label" and target["labelName"]==goto["labelName"],graph
-                assert candidate["relation"]=="same_block" and candidate["sameExceptionRegion"],graph
-                assert candidate["directDeclarationsBetween"]==0 and candidate["blockId"]==evidence["sourceBlockId"],graph
-                assert goto["successors"]==[{"target":graph["unknown"],"kind":"unmodeled"}],graph
             for tool in ("dm_get_reaching_definitions","dm_get_ssa"):
                 unsupported=call(tool,path="/",name=proc_name,variable="flag")
                 assert unsupported["status"]=="unsupported" and reason in unsupported["unsupportedConstructs"],unsupported
             label_graphs[proc_name]=graph
-        for proc_name in ("cfg_goto_inventory","cfg_goto_regions","cfg_goto_descendant","cfg_goto_opaque","cfg_goto_other"):
+        for proc_name,expected_direction in (("cfg_goto_forward","forward"),("cfg_goto_backward","backward"),("cfg_goto_block","forward")):
+            graph=call("dm_get_control_flow",path="/",name=proc_name,limit=100)
+            assert graph["allStatementKindsModeled"] and not graph["unsupportedConstructs"] and not graph["complete"],graph
+            nodes={n["id"]:n for n in graph["nodes"]["items"]}
+            jump=next(n for n in nodes.values() if n["kind"]=="goto")
+            evidence=jump["gotoEvidence"]
+            assert evidence["status"]=="resolved_same_block" and not evidence["complete"],graph
+            assert evidence["direction"]==expected_direction and not evidence["candidatesTruncated"],graph
+            assert evidence["candidateCount"]==1 and not evidence["opaqueSpawnPresent"],graph
+            assert evidence["reason"]=="unique_same_block_without_crossed_declaration_or_opaque_spawn",graph
+            candidate=evidence["candidates"][0]
+            assert evidence["resolvedNodeId"]==candidate["nodeId"],graph
+            target=nodes[candidate["nodeId"]]
+            assert target["kind"]=="label" and target["labelName"]==jump["labelName"],graph
+            assert candidate["relation"]=="same_block" and candidate["sameExceptionRegion"],graph
+            assert candidate["directDeclarationsBetween"]==0 and candidate["blockId"]==evidence["sourceBlockId"],graph
+            assert jump["successors"]==[{"target":target["id"],"kind":"goto"}],graph
+            assert not any(e["target"]==graph["unknown"] for n in nodes.values() for e in n["successors"]),graph
+            if proc_name=="cfg_goto_forward":
+                skipped=[n for n in nodes.values() if n["kind"]=="expression" and n["location"]["line"]<target["location"]["line"]]
+                assert len(skipped)==1 and not skipped[0]["reachableInGraph"],graph
+            elif proc_name=="cfg_goto_backward":
+                assert target["successors"] and target["successors"][0]["kind"]=="next",graph
+            else:
+                current=target["id"]; chain=[]
+                while nodes[current]["kind"]!="return":
+                    successors=nodes[current]["successors"]
+                    assert len(successors)==1 and successors[0]["kind"]=="next",graph
+                    current=successors[0]["target"]
+                    chain.append(nodes[current]["kind"])
+                assert chain.count("expression")==2,graph
+            position=graph["nodes"]["items"].index(jump)
+            page=call("dm_get_control_flow",path="/",name=proc_name,offset=position,limit=1,expectedRevision=graph["revision"])
+            assert page["nodes"]["items"]==[jump],page
+            label_graphs[proc_name]=graph
+        for proc_name in ("cfg_goto_inventory","cfg_goto_regions","cfg_goto_descendant","cfg_goto_opaque","cfg_goto_other",
+                          "cfg_goto_declaration","cfg_goto_duplicate","cfg_goto_spawn_sameblock"):
             graph=call("dm_get_control_flow",path="/",name=proc_name,limit=100)
             nodes={n["id"]:n for n in graph["nodes"]["items"]}
             gotos=[n for n in nodes.values() if n["kind"]=="goto"]
@@ -608,21 +632,39 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
                     target=nodes[candidate["nodeId"]]
                     assert target["kind"]=="label" and target["labelName"]==jump["labelName"],graph
                     assert target["labelSite"]=={"blockId":candidate["blockId"],"statementOrdinal":candidate["statementOrdinal"]},graph
-                if proc_name=="cfg_goto_inventory":
+                if proc_name in ("cfg_goto_inventory","cfg_goto_duplicate"):
                     assert evidence["candidateCount"]==2,graph
+                    assert evidence["reason"]=="ambiguous_same_name_label",graph
                     same=next(c for c in evidence["candidates"] if c["relation"]=="same_block")
-                    assert same["directDeclarationsBetween"]==1 and same["sameExceptionRegion"],graph
+                    expected_crossed=1 if proc_name=="cfg_goto_inventory" else 0
+                    assert same["directDeclarationsBetween"]==expected_crossed and same["sameExceptionRegion"],graph
                     assert {c["relation"] for c in evidence["candidates"]}=={"same_block","descendant_block"},graph
+                elif proc_name=="cfg_goto_declaration":
+                    assert evidence["candidateCount"]==1 and not evidence["opaqueSpawnPresent"],graph
+                    assert evidence["reason"]=="direct_declaration_between",graph
+                    candidate=evidence["candidates"][0]
+                    assert candidate["relation"]=="same_block" and candidate["sameExceptionRegion"],graph
+                    assert candidate["directDeclarationsBetween"]==1,graph
+                elif proc_name=="cfg_goto_spawn_sameblock":
+                    assert evidence["candidateCount"]==1 and evidence["opaqueSpawnPresent"],graph
+                    assert evidence["reason"]=="opaque_spawn_present",graph
+                    candidate=evidence["candidates"][0]
+                    assert candidate["relation"]=="same_block" and candidate["sameExceptionRegion"],graph
+                    assert candidate["directDeclarationsBetween"]==0,graph
                 elif proc_name=="cfg_goto_regions":
                     assert evidence["candidateCount"]==1,graph
+                    assert evidence["reason"]=="not_same_lexical_block",graph
                     candidate=evidence["candidates"][0]
                     assert candidate["relation"]=="ancestor_block" and not candidate["sameExceptionRegion"] and candidate["directDeclarationsBetween"] is None,graph
                 elif proc_name=="cfg_goto_descendant":
                     assert evidence["candidateCount"]==1 and evidence["candidates"][0]["relation"]=="descendant_block",graph
+                    assert evidence["reason"]=="not_same_lexical_block",graph
                 elif proc_name=="cfg_goto_other":
                     assert evidence["candidateCount"]==1 and evidence["candidates"][0]["relation"]=="other_block",graph
+                    assert evidence["reason"]=="not_same_lexical_block",graph
                 else:
                     assert evidence["candidateCount"]==0 and evidence["opaqueSpawnPresent"],graph
+                    assert evidence["reason"]=="opaque_spawn_present",graph
             label_graphs[proc_name]=graph
         for proc_name,count in (("cfg_goto_cap",10),("cfg_goto_missing",0)):
             graph=call("dm_get_control_flow",path="/",name=proc_name,limit=100)
@@ -631,6 +673,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
             assert evidence["candidateCount"]==count and len(evidence["candidates"])==min(count,8),graph
             assert evidence["candidatesTruncated"]==(count>8) and not evidence["complete"],graph
             assert not evidence["opaqueSpawnPresent"] and evidence["status"]=="review_only",graph
+            assert evidence["reason"]==("ambiguous_same_name_label" if count>1 else "missing_same_name_label"),graph
             assert jump["successors"]==[{"target":graph["unknown"],"kind":"unmodeled"}],graph
             position=graph["nodes"]["items"].index(jump)
             page=call("dm_get_control_flow",path="/",name=proc_name,offset=position,limit=1,expectedRevision=graph["revision"])
@@ -763,8 +806,50 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert len(rd_label_inner["definitions"])==2 and label_inner["id"] in rd_label_inner["definitions"],rd_label_inner
         assert [n["kind"] for n in rd_label_outer["nodes"]["items"] if n["reads"]]==["return"],rd_label_outer
         assert [n["kind"] for n in rd_label_inner["nodes"]["items"] if n["reads"]]==["expression"],rd_label_inner
+        rd_goto_forward=call("dm_get_reaching_definitions",path="/",name="rd_goto_forward",variable="value",limit=100)
+        assert rd_goto_forward["status"]=="analyzed" and len(rd_goto_forward["definitions"])==3,rd_goto_forward
+        goto_forward_nodes={n["id"]:n for n in rd_goto_forward["nodes"]["items"]}
+        goto_forward_decl=next(n for n in goto_forward_nodes.values() if n["kind"]=="declaration")
+        goto_forward_assignments=[n for n in goto_forward_nodes.values() if n["kind"]=="expression" and n["defines"]]
+        assert len(goto_forward_assignments)==2,rd_goto_forward
+        goto_forward_skipped=next(n for n in goto_forward_assignments if not n["reachableInGraph"])
+        goto_forward_update=next(n for n in goto_forward_assignments if n["reachableInGraph"])
+        goto_forward_return=next(n for n in goto_forward_nodes.values() if n["kind"]=="return")
+        assert goto_forward_update["reads"] and goto_forward_update["useDef"]==[goto_forward_decl["id"]],rd_goto_forward
+        assert goto_forward_return["useDef"]==[goto_forward_update["id"]],rd_goto_forward
+        assert goto_forward_skipped["defines"] and not goto_forward_skipped["useDef"],rd_goto_forward
+        rd_goto_backward=call("dm_get_reaching_definitions",path="/",name="rd_goto_backward",variable="value",limit=100)
+        assert rd_goto_backward["status"]=="analyzed" and len(rd_goto_backward["definitions"])==2,rd_goto_backward
+        goto_backward_nodes={n["id"]:n for n in rd_goto_backward["nodes"]["items"]}
+        goto_backward_decl=next(n for n in goto_backward_nodes.values() if n["kind"]=="declaration")
+        goto_backward_update=next(n for n in goto_backward_nodes.values() if n["kind"]=="expression" and n["defines"])
+        goto_backward_condition=next(n for n in goto_backward_nodes.values() if n["kind"]=="if_condition")
+        goto_backward_returns=[n for n in goto_backward_nodes.values() if n["kind"]=="return"]
+        goto_backward_reachable_returns=[n for n in goto_backward_returns if n["reachableInGraph"]]
+        goto_backward_unreachable_returns=[n for n in goto_backward_returns if not n["reachableInGraph"]]
+        assert goto_backward_update["reads"] and goto_backward_update["defines"],rd_goto_backward
+        assert set(goto_backward_update["useDef"])=={goto_backward_decl["id"],goto_backward_update["id"]},rd_goto_backward
+        assert goto_backward_condition["useDef"]==[goto_backward_update["id"]],rd_goto_backward
+        assert len(goto_backward_reachable_returns)==1 and len(goto_backward_unreachable_returns)==1,rd_goto_backward
+        assert goto_backward_reachable_returns[0]["useDef"]==[goto_backward_update["id"]],rd_goto_backward
+        assert not goto_backward_unreachable_returns[0]["useDef"],rd_goto_backward
+        rd_goto_block=call("dm_get_reaching_definitions",path="/",name="cfg_goto_block",variable="value",limit=100)
+        assert rd_goto_block["status"]=="analyzed" and len(rd_goto_block["definitions"])==4,rd_goto_block
+        goto_block_nodes={n["id"]:n for n in rd_goto_block["nodes"]["items"]}
+        goto_block_assignments=[n for n in goto_block_nodes.values() if n["kind"]=="expression" and n["defines"]]
+        assert len(goto_block_assignments)==3,rd_goto_block
+        goto_block_skipped=next(n for n in goto_block_assignments if not n["reachableInGraph"])
+        goto_block_reached=[n for n in goto_block_assignments if n["reachableInGraph"]]
+        assert len(goto_block_reached)==2 and not goto_block_skipped["useDef"],rd_goto_block
+        goto_block_first=next(n for n in goto_block_reached if not n["reads"])
+        goto_block_second=next(n for n in goto_block_reached if n["reads"])
+        goto_block_return=next(n for n in goto_block_nodes.values() if n["kind"]=="return")
+        assert not goto_block_first["useDef"] and goto_block_second["useDef"]==[goto_block_first["id"]],rd_goto_block
+        assert goto_block_return["useDef"]==[goto_block_second["id"]],rd_goto_block
         label_graphs["rd_label_loop"]=call("dm_get_control_flow",path="/",name="rd_label_loop",limit=100)
         label_graphs["rd_label_shadow"]=label_shadow_cfg
+        label_graphs["rd_goto_forward"]=call("dm_get_control_flow",path="/",name="rd_goto_forward",limit=100)
+        label_graphs["rd_goto_backward"]=call("dm_get_control_flow",path="/",name="rd_goto_backward",limit=100)
         # Independent set-intersection oracle checks the immediate dominator
         # tree and frontier on both a branch/loop join and an unreachable tail.
         for proc_name,graph in (("cfg_probe",cfg),("rd_probe",rd_cfg),("cfg_opaque",opaque),("cfg_switch",switch_cfg),("cfg_for_loops",for_cfg),("cfg_try_catch",try_cfg),("cfg_try_crash",crash_cfg),("rd_try",rd_try_cfg),("rd_try_shadow",try_shadow_cfg),*label_graphs.items()):
@@ -797,7 +882,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         # SSA versions are unique, all phi operands refer to actual
         # reachable predecessors, and expanding phi origins reproduces
         # the independently computed may-reaching use-def sets.
-        for proc_name,variable,binding,reference in (("rd_probe","value",None,rd),("rd_probe","amount",None,parameter),("rd_late","value",None,late),("rd_shadow","value",inner["id"],scoped),("rd_switch","result",None,rd_switch),("rd_for_var","total",None,rd_for_total),("rd_for_item","item",None,rd_for_item),("rd_for_item","result",None,rd_for_result),("rd_try","result",None,rd_try),("rd_try_shadow","e",outer_e["id"],rd_try_outer),("rd_try_shadow","e",catch_e["id"],rd_try_catch),("cfg_label_block","value",None,rd_label_block),("rd_label_loop","value",None,rd_label_loop),("cfg_label_try","value",None,rd_label_try),("rd_label_shadow","value",label_outer["id"],rd_label_outer),("rd_label_shadow","value",label_inner["id"],rd_label_inner)):
+        for proc_name,variable,binding,reference in (("rd_probe","value",None,rd),("rd_probe","amount",None,parameter),("rd_late","value",None,late),("rd_shadow","value",inner["id"],scoped),("rd_switch","result",None,rd_switch),("rd_for_var","total",None,rd_for_total),("rd_for_item","item",None,rd_for_item),("rd_for_item","result",None,rd_for_result),("rd_try","result",None,rd_try),("rd_try_shadow","e",outer_e["id"],rd_try_outer),("rd_try_shadow","e",catch_e["id"],rd_try_catch),("cfg_label_block","value",None,rd_label_block),("rd_label_loop","value",None,rd_label_loop),("cfg_label_try","value",None,rd_label_try),("rd_label_shadow","value",label_outer["id"],rd_label_outer),("rd_label_shadow","value",label_inner["id"],rd_label_inner),("cfg_goto_block","value",None,rd_goto_block),("rd_goto_forward","value",None,rd_goto_forward),("rd_goto_backward","value",None,rd_goto_backward)):
             args=dict(path="/",name=proc_name,variable=variable,limit=100,expectedRevision=reference["revision"])
             if binding is not None:args["bindingNodeId"]=binding
             ssa=call("dm_get_ssa",**args)
@@ -1441,7 +1526,8 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         # CFG support does not turn structured summaries into an arbitrary
         # jump solver. Keep return dependency masks unavailable for labels.
         for proc_name,reason in (("cfg_label_block","labeled_control_flow"),("cfg_label_nested","labeled_control_flow"),
-                                 ("cfg_goto_forward","goto"),("cfg_goto_backward","labeled_control_flow")):
+                                 ("cfg_goto_forward","goto"),("cfg_goto_backward","labeled_control_flow"),
+                                 ("cfg_goto_block","goto")):
             label_summary=call("dm_get_procedure_summary",path="/",name=proc_name)
             assert label_summary["summary"]["status"]=="unsupported" and label_summary["summary"]["returnParameterIndices"] is None,label_summary
             assert label_summary["summary"]["reason"]==reason,label_summary

@@ -20,11 +20,13 @@ struct ThrowScope{catch_entry:usize}
 struct LabelScope{name:String,break_to:usize,continue_to:Option<usize>}
 #[derive(Clone,Copy)]
 struct LabelSite{block:usize,ordinal:usize}
+#[derive(Clone,Copy)]
+struct GotoResolution{target:usize,direction:&'static str}
 struct LexicalBlock{parent:Option<usize>,region:Option<&'static str>,declarations:Vec<usize>}
 struct Edge{target:usize,kind:&'static str}
 #[derive(Clone,Copy,Default)]
 struct Effect{reads:bool,writes:bool}
-struct Node{kind:&'static str,location:Option<dm::Location>,edges:Vec<Edge>,effect:Effect,declared_name:Option<String>,label_name:Option<String>,label_site:Option<LabelSite>,visible:bool}
+struct Node{kind:&'static str,location:Option<dm::Location>,edges:Vec<Edge>,effect:Effect,declared_name:Option<String>,label_name:Option<String>,label_site:Option<LabelSite>,goto_resolution:Option<GotoResolution>,visible:bool}
 struct Builder{
     nodes:Vec<Node>,unsupported:BTreeSet<&'static str>,binding:Option<String>,
     selected_declaration:Option<dm::Location>,visible:bool,analysis_issues:BTreeSet<&'static str>,
@@ -34,9 +36,9 @@ struct Builder{
 impl Builder{
     fn new(binding:Option<&str>,selected_declaration:Option<dm::Location>,visible:bool)->Self{
         Self{nodes:vec![
-            Node{kind:"entry",location:None,edges:vec![],effect:Effect::default(),declared_name:None,label_name:None,label_site:None,visible},
-            Node{kind:"exit",location:None,edges:vec![],effect:Effect::default(),declared_name:None,label_name:None,label_site:None,visible},
-            Node{kind:"unknown",location:None,edges:vec![],effect:Effect::default(),declared_name:None,label_name:None,label_site:None,visible},
+            Node{kind:"entry",location:None,edges:vec![],effect:Effect::default(),declared_name:None,label_name:None,label_site:None,goto_resolution:None,visible},
+            Node{kind:"exit",location:None,edges:vec![],effect:Effect::default(),declared_name:None,label_name:None,label_site:None,goto_resolution:None,visible},
+            Node{kind:"unknown",location:None,edges:vec![],effect:Effect::default(),declared_name:None,label_name:None,label_site:None,goto_resolution:None,visible},
         ],unsupported:BTreeSet::new(),binding:binding.map(str::to_owned),selected_declaration,visible,
             analysis_issues:BTreeSet::new(),throw_scopes:Vec::new(),label_scopes:Vec::new(),
             lexical_blocks:Vec::new(),current_site:None}
@@ -44,7 +46,7 @@ impl Builder{
     fn node(&mut self,kind:&'static str,at:dm::Location)->Result<usize,String>{
         if self.nodes.len()>=MAX_NODES{return Err("Control-flow node capacity exceeded".into());}
         let id=self.nodes.len();
-        self.nodes.push(Node{kind,location:Some(at),edges:vec![],effect:Effect::default(),declared_name:None,label_name:None,label_site:None,visible:self.visible});
+        self.nodes.push(Node{kind,location:Some(at),edges:vec![],effect:Effect::default(),declared_name:None,label_name:None,label_site:None,goto_resolution:None,visible:self.visible});
         Ok(id)
     }
     fn edge(&mut self,from:usize,to:usize,kind:&'static str){
@@ -286,7 +288,7 @@ impl Builder{
             Statement::Break(Some(name))=>self.labeled_jump(name.as_str(),at,next,true),
             Statement::Continue(Some(name))=>self.labeled_jump(name.as_str(),at,next,false),
             Statement::Goto(name)=>{
-                let id=self.opaque("goto",at,next,false)?;
+                let id=self.node("goto",at)?;
                 self.nodes[id].label_name=Some(name.to_string());
                 self.nodes[id].label_site=self.current_site;
                 Ok(id)
@@ -429,6 +431,12 @@ impl Builder{
         self.visible=outer_visible;
         Ok(input)
     }
+    fn build_body(&mut self,code:&Block)->Result<(),String>{
+        let first=self.block(code,EXIT,None,0)?;
+        self.edge(ENTRY,first,"enter");
+        self.resolve_gotos();
+        Ok(())
+    }
     fn ancestors(&self,mut block:usize)->Vec<usize>{
         let mut result=vec![block];
         while let Some(parent)=self.lexical_blocks[block].parent{
@@ -436,40 +444,84 @@ impl Builder{
         }
         result
     }
-    fn label_inventory(&self)->BTreeMap<&str,Vec<usize>>{
-        let mut labels:BTreeMap<&str,Vec<usize>>=BTreeMap::new();
+    fn label_inventory(&self)->BTreeMap<String,Vec<usize>>{
+        let mut labels:BTreeMap<String,Vec<usize>>=BTreeMap::new();
         for (id,node) in self.nodes.iter().enumerate(){
             if node.kind=="label"{
-                if let Some(name)=node.label_name.as_deref(){labels.entry(name).or_default().push(id);}
+                if let Some(name)=node.label_name.as_deref(){labels.entry(name.to_owned()).or_default().push(id);}
             }
         }
         labels
     }
-    fn goto_evidence(&self,source:LabelSite,name:&str,labels:&BTreeMap<&str,Vec<usize>>)->Value{
+    fn exception_regions(&self,block:usize)->Vec<usize>{
+        let mut regions:Vec<_>=self.ancestors(block).into_iter()
+            .filter(|&id|self.lexical_blocks[id].region.is_some()).collect();
+        regions.reverse();
+        regions
+    }
+    fn direct_declarations_between(&self,block:usize,a:LabelSite,b:LabelSite)->usize{
+        let lo=a.ordinal.min(b.ordinal);
+        let hi=a.ordinal.max(b.ordinal);
+        self.lexical_blocks[block].declarations.iter().filter(|&&i|i>lo&&i<hi).count()
+    }
+    fn classify_goto(&self,source:LabelSite,name:&str,labels:&BTreeMap<String,Vec<usize>>,opaque_spawn:bool)->(&'static str,Option<GotoResolution>){
+        if opaque_spawn{return ("opaque_spawn_present",None);}
+        let ids=labels.get(name).map(Vec::as_slice).unwrap_or(&[]);
+        if ids.is_empty(){return ("missing_same_name_label",None);}
+        if ids.len()!=1{return ("ambiguous_same_name_label",None);}
+        let target=ids[0];
+        let Some(target_site)=self.nodes[target].label_site else{return ("label_site_unavailable",None);};
+        if target_site.block!=source.block{return ("not_same_lexical_block",None);}
+        if target_site.ordinal==source.ordinal{return ("same_statement_site",None);}
+        if self.exception_regions(source.block)!=self.exception_regions(target_site.block){return ("different_exception_region",None);}
+        if self.direct_declarations_between(source.block,source,target_site)!=0{return ("direct_declaration_between",None);}
+        let direction=if target_site.ordinal>source.ordinal{"forward"}else{"backward"};
+        ("unique_same_block_without_crossed_declaration_or_opaque_spawn",Some(GotoResolution{target,direction}))
+    }
+    fn resolve_gotos(&mut self){
+        let labels=self.label_inventory();
+        let opaque_spawn=self.unsupported.contains("spawn");
+        let goto_ids:Vec<_>=self.nodes.iter().enumerate()
+            .filter_map(|(id,n)|(n.kind=="goto").then_some(id)).collect();
+        for id in goto_ids{
+            let resolution=match (self.nodes[id].label_site,self.nodes[id].label_name.clone()){
+                (Some(source),Some(name))=>self.classify_goto(source,&name,&labels,opaque_spawn).1,
+                _=>None,
+            };
+            if let Some(resolved)=resolution{
+                self.nodes[id].goto_resolution=Some(resolved);
+                self.edge(id,resolved.target,"goto");
+            }else{
+                self.unsupported.insert("goto");
+                self.edge(id,UNKNOWN,"unmodeled");
+            }
+        }
+    }
+    fn goto_evidence(&self,id:usize,source:LabelSite,name:&str,labels:&BTreeMap<String,Vec<usize>>)->Value{
         let ids=labels.get(name).map(Vec::as_slice).unwrap_or(&[]);
         let source_ancestors=self.ancestors(source.block);
-        let source_regions:Vec<_>=source_ancestors.iter().copied()
-            .filter(|&id|self.lexical_blocks[id].region.is_some()).collect();
+        let source_regions=self.exception_regions(source.block);
         let candidates:Vec<_>=ids.iter().take(MAX_LABEL_CANDIDATES).filter_map(|&id|{
             let target=self.nodes[id].label_site?;
             let target_ancestors=self.ancestors(target.block);
-            let target_regions:Vec<_>=target_ancestors.iter().copied()
-                .filter(|&id|self.lexical_blocks[id].region.is_some()).collect();
+            let target_regions=self.exception_regions(target.block);
             let relation=if source.block==target.block{"same_block"}
                 else if source_ancestors.contains(&target.block){"ancestor_block"}
                 else if target_ancestors.contains(&source.block){"descendant_block"}
                 else{"other_block"};
             let crossed=if source.block==target.block{
-                let lo=source.ordinal.min(target.ordinal);
-                let hi=source.ordinal.max(target.ordinal);
-                Some(self.lexical_blocks[source.block].declarations.iter()
-                    .filter(|&&i|i>lo&&i<hi).count())
+                Some(self.direct_declarations_between(source.block,source,target))
             }else{None};
             Some(json!({"nodeId":id,"blockId":target.block,"statementOrdinal":target.ordinal,
                 "relation":relation,"sameExceptionRegion":source_regions==target_regions,
                 "directDeclarationsBetween":crossed}))
         }).collect();
-        json!({"status":"review_only","sourceBlockId":source.block,"sourceStatementOrdinal":source.ordinal,
+        let resolution=self.nodes[id].goto_resolution;
+        let reason=self.classify_goto(source,name,labels,self.unsupported.contains("spawn")).0;
+        json!({"status":if resolution.is_some(){"resolved_same_block"}else{"review_only"},
+            "resolvedNodeId":resolution.map(|r|r.target),"direction":resolution.map(|r|r.direction),
+            "reason":reason,
+            "sourceBlockId":source.block,"sourceStatementOrdinal":source.ordinal,
             "candidateCount":ids.len(),"candidates":candidates,"candidatesTruncated":ids.len()>MAX_LABEL_CANDIDATES,
             "opaqueSpawnPresent":self.unsupported.contains("spawn"),"complete":false})
     }
@@ -488,7 +540,7 @@ pub(super) fn query(ctx:&dm::Context,p:ProcRef,offset:usize,limit:usize)->Result
     let mut b=Builder::new(None,None,false);
     let has_body=p.get().code.is_some();
     if let Some(code)=&p.get().code{
-        let first=b.block(code,EXIT,None,0)?;b.edge(ENTRY,first,"enter");
+        b.build_body(code)?;
     }
     let reachable=b.reachable();
     let edge_count:usize=b.nodes.iter().map(|n|n.edges.len()).sum();
@@ -497,7 +549,7 @@ pub(super) fn query(ctx:&dm::Context,p:ProcRef,offset:usize,limit:usize)->Result
         "id":id,"kind":n.kind,"location":n.location.map(|l|loc(ctx,l)),
         "declaredName":n.declared_name,"labelName":n.label_name,
         "labelSite":n.label_site.map(|s|json!({"blockId":s.block,"statementOrdinal":s.ordinal})),
-        "gotoEvidence":if n.kind=="goto"{n.label_site.zip(n.label_name.as_deref()).map(|(s,name)|b.goto_evidence(s,name,&labels))}else{None},
+        "gotoEvidence":if n.kind=="goto"{n.label_site.zip(n.label_name.as_deref()).map(|(s,name)|b.goto_evidence(id,s,name,&labels))}else{None},
         "reachableInGraph":reachable.contains(&id),
         "successors":n.edges.iter().map(|e|json!({"target":e.target,"kind":e.kind})).collect::<Vec<_>>()
     })).collect();
@@ -507,7 +559,7 @@ pub(super) fn query(ctx:&dm::Context,p:ProcRef,offset:usize,limit:usize)->Result
         "nodes":page(rows,offset,limit),"unsupportedConstructs":b.unsupported,
         "allStatementKindsModeled":has_body&&b.unsupported.is_empty(),"complete":false,
         "maxNodes":MAX_NODES,"maxDepth":MAX_DEPTH,
-        "coverage":"Statement-level structural edges only. Conditions are not evaluated. DM-syntax switch statements model one selector input and ordered non-fallthrough case/default branches; C-like case/fallthrough syntax, expression-level short circuiting, implicit runtime exceptions from expressions and calls, runtime scheduling and opaque subtrees are not modeled. Structured for loops model init/test/increment, one-time iterator input, a per-iteration next/exhausted header, per-variable binding nodes, and break/continue targets; initializer/increment and iterator locations refer to their header. Label nodes expand lexical bodies; labelName records label and jump names. Labeled break exits the nearest enclosing same-name block. Labeled continue targets the next-iteration point only when that label contains exactly one direct loop (including its increment/test or iterator-next header). Nonenclosing labels and other labeled continue shapes remain unsupported with unmodeled edges. Goto retains its name and an unmodeled edge; review-only gotoEvidence lists up to eight same-name modeled label nodes, lexical block relationships, same exception region and direct same-block declaration counts. Opaque spawn bodies are excluded; candidate counts are not compiler resolution and no target edge is inferred. Try/catch models try and catch entry nodes, catch parameter binding nodes, and explicit throw edges to the nearest enclosing catch; catch clauses are entered only by explicit throws in the modeled CFG, throw edges in a catch block propagate to the next enclosing catch or EXIT, and CRASH always exits without being catchable. Catch parameter type paths are declarations, not exception filters; multiple catch parameters are unsupported. Unreached nodes are not proof of dead code. Node IDs are deterministic within a procedure revision."
+        "coverage":"Statement-level structural edges only. Conditions are not evaluated. DM-syntax switch statements model one selector input and ordered non-fallthrough case/default branches; C-like case/fallthrough syntax, expression-level short circuiting, implicit runtime exceptions from expressions and calls, runtime scheduling and opaque subtrees are not modeled. Structured for loops model init/test/increment, one-time iterator input, a per-iteration next/exhausted header, per-variable binding nodes, and break/continue targets; initializer/increment and iterator locations refer to their header. Label nodes expand lexical bodies; labelName records label and jump names. Labeled break exits the nearest enclosing same-name block. Labeled continue targets the next-iteration point only when that label contains exactly one direct loop (including its increment/test or iterator-next header). Nonenclosing labels and other labeled continue shapes remain unsupported with unmodeled edges. Goto resolves a forward or backward target edge only for one unique same-name modeled label in the same lexical block, with no direct declaration between jump and label, matching exception regions, and no opaque spawn present in the procedure. Other goto shapes retain an explicit unmodeled edge and unsupported goto. GotoEvidence inventories up to eight same-name modeled label nodes, lexical block relationships, same exception region and direct same-block declaration counts; resolved targets have status resolved_same_block, while other evidence has status review_only and a structured reason. Opaque spawn bodies are excluded. Try/catch models try and catch entry nodes, catch parameter binding nodes, and explicit throw edges to the nearest enclosing catch; catch clauses are entered only by explicit throws in the modeled CFG, throw edges in a catch block propagate to the next enclosing catch or EXIT, and CRASH always exits without being catchable. Catch parameter type paths are declarations, not exception filters; multiple catch parameters are unsupported. Unreached nodes are not proof of dead code. Node IDs are deterministic within a procedure revision."
     }))
 }
 
@@ -582,8 +634,7 @@ pub(super) fn reaching(ctx:&dm::Context,p:ProcRef,name:&str,binding_node:Option<
     // Discover candidate declaration IDs from exactly the same CFG that
     // callers inspect. Selection must never alter node allocation order.
     let mut discovery=Builder::new(None,None,false);
-    let first=discovery.block(code,EXIT,None,0)?;
-    discovery.edge(ENTRY,first,"enter");
+    discovery.build_body(code)?;
     let mut candidates:Vec<_>=discovery.nodes.iter().enumerate()
         .filter_map(|(id,n)|(n.declared_name.as_deref()==Some(name)).then_some(id)).collect();
     if params==1{candidates.insert(0,ENTRY);}
@@ -603,8 +654,7 @@ pub(super) fn reaching(ctx:&dm::Context,p:ProcRef,name:&str,binding_node:Option<
         id!=selected&&n.location==selected_location&&n.declared_name.as_deref()==Some(name));
     drop(discovery);
     let mut b=Builder::new(Some(name),selected_location,parameter);
-    let first=b.block(code,EXIT,None,0)?;
-    b.edge(ENTRY,first,"enter");
+    b.build_body(code)?;
     b.nodes[EXIT].visible=false;b.nodes[UNKNOWN].visible=false;
     let binding_kind=if parameter{b.nodes[ENTRY].effect.writes=true;"parameter"}else{"local"};
     if duplicate_location||params>1{b.analysis_issues.insert("ambiguous_declaration_location");}
@@ -774,8 +824,7 @@ impl Dominance{
 pub(super) fn dominators(ctx:&dm::Context,p:ProcRef,offset:usize,limit:usize)->Result<Value,String>{
     let code=p.get().code.as_ref().ok_or("Procedure has no parsed body")?;
     let mut b=Builder::new(None,None,false);
-    let first=b.block(code,EXIT,None,0)?;
-    b.edge(ENTRY,first,"enter");
+    b.build_body(code)?;
     let d=Dominance::build(&b)?;
     let mut children=vec![Vec::<usize>::new();b.nodes.len()];
     for (id,parent) in d.idom.iter().enumerate(){
