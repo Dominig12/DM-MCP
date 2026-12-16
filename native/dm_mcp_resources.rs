@@ -54,6 +54,7 @@ fn map_move_shape(map:&Map,q:&Value)->Result<Value,String>{
         _=>return Err("Invalid map shape projection".into())
     };
     let override_values=q["overrideValues"].as_bool().unwrap_or(false);
+    let combined=q["combined"].as_bool().unwrap_or(false);
     fn part(hash:&mut Sha256,value:&str){
         hash.update((value.len() as u64).to_le_bytes());
         hash.update(value.as_bytes());
@@ -70,7 +71,7 @@ fn map_move_shape(map:&Map,q:&Value)->Result<Value,String>{
         for p in objects{
             prefabs+=1;
             if prefabs>100_000{return Err("Map trial prefab capacity exceeded".into());}
-            let path=if let Some((source,destination))=projection.filter(|_|!override_values){
+            let path=if let Some((source,destination))=projection.filter(|_|combined||!override_values){
                 if matches(&p.path,source,true){projected+=1;format!("{}{}",destination,&p.path[source.len()..])}
                 else{p.path.clone()}
             }else{p.path.clone()};
@@ -82,7 +83,7 @@ fn map_move_shape(map:&Map,q:&Value)->Result<Value,String>{
                 // Use canonical tagged literal shapes in BOTH parses, never
                 // textual replacement inside an arbitrary Constant display.
                 let rendered=if let Some(mut shape)=type_constant_paths::literal_path_shape(value,0,&mut 32usize){
-                    if let Some((source,destination))=projection.filter(|_|override_values){
+                    if let Some((source,destination))=projection.filter(|_|combined||override_values){
                         let mut affected=false;
                         let project=|path:&str|if matches(path,source,true){
                             format!("{}{}",destination,&path[source.len()..])

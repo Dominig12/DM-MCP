@@ -8,16 +8,30 @@ internal static class MapTypeMoveTrial
 {
     private sealed record Edit(int startByte,int endByteExclusive,string expectedText,string newText,string sha256);
     internal static object Review(string reason)=>new {status="review_only",reason,complete=false,safeToApply=false,workspaceWritesPerformed=false};
-    internal static async Task<object> Run(Workspace workspace,string file,string hash,string source,string destination,long revision,
-        JsonElement map,JsonElement ranges,CancellationToken token,bool overrideValues=false)
+    private static bool Complete(JsonElement map,JsonElement ranges,out int total)
     {
         var page=map.GetProperty("references");
-        int total=page.GetProperty("totalObserved").GetInt32();
-        if(total<1||total>100||map.GetProperty("scanLimited").GetBoolean()||
-            page.GetProperty("offset").GetInt32()!=0||page.GetProperty("nextOffset").ValueKind!=JsonValueKind.Null||
-            page.GetProperty("oversizedItem").GetBoolean()||page.GetProperty("omittedByInventoryCap").GetInt32()!=0||
-            page.GetProperty("items").GetArrayLength()!=total||ranges.GetProperty("verified").GetInt32()!=total)
+        total=page.GetProperty("totalObserved").GetInt32();
+        return total>=0&&total<=100&&!map.GetProperty("scanLimited").GetBoolean()&&
+            page.GetProperty("offset").GetInt32()==0&&page.GetProperty("nextOffset").ValueKind==JsonValueKind.Null&&
+            !page.GetProperty("oversizedItem").GetBoolean()&&page.GetProperty("omittedByInventoryCap").GetInt32()==0&&
+            page.GetProperty("items").GetArrayLength()==total&&ranges.GetProperty("verified").GetInt32()==total&&
+            ranges.GetProperty("items").GetArrayLength()==total;
+    }
+    internal static async Task<object> Run(Workspace workspace,string file,string hash,string source,string destination,long revision,
+        JsonElement map,JsonElement ranges,CancellationToken token,bool overrideValues=false,JsonElement? overrideMap=null)
+    {
+        bool combined=overrideMap.HasValue;
+        int overrideTotal=0;
+        if(!Complete(map,ranges,out int total)||
+            (combined&&(!Complete(overrideMap!.Value,overrideMap.Value.GetProperty("sourceRanges"),out overrideTotal)||
+                overrideMap.Value.GetProperty("sha256").GetString()!=hash||
+                overrideMap.Value.GetProperty("revision").GetInt64()!=revision))||
+            total+overrideTotal>100||(!combined&&total==0))
             return Review("complete_bounded_prefab_inventory_required");
+        if(total+overrideTotal==0)
+            return new {status="no_map_dependencies_observed",beforeSha256=hash,afterSha256=hash,edits=0,inventoryRows=0,
+                complete=false,safeToApply=false,workspaceWritesPerformed=false};
         DirectoryInfo? temporary=null;
         using var timeout=CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromMinutes(2));
@@ -25,16 +39,17 @@ internal static class MapTypeMoveTrial
         try
         {
             var edits=new List<Edit>();
-            var items=ranges.GetProperty("items");
-            if(items.GetArrayLength()!=total)return Review("map_trial_range_identity_mismatch");
-            foreach(var item in items.EnumerateArray())
+            var rangeSets=combined?new[]{(ranges,false),(overrideMap!.Value.GetProperty("sourceRanges"),true)}:
+                new[]{(ranges,overrideValues)};
+            foreach(var (rangeSet,allowExtras) in rangeSets)
+            foreach(var item in rangeSet.GetProperty("items").EnumerateArray())
             {
                 if(item.GetProperty("status").GetString()!="verified_source_candidate")return Review("map_trial_range_not_verified");
                 var first=item.Deserialize<Edit>()!;
                 edits.Add(first);
                 if(item.TryGetProperty("additionalRanges",out var extras))
                 {
-                    if(!overrideValues||extras.GetArrayLength()>15)return Review("map_trial_extra_range_capacity");
+                    if(!allowExtras||extras.GetArrayLength()>15)return Review("map_trial_extra_range_capacity");
                     foreach(var extra in extras.EnumerateArray())
                     {
                         var edit=extra.Deserialize<Edit>()!;
@@ -84,8 +99,8 @@ internal static class MapTypeMoveTrial
             psi.WorkingDirectory=temporary.FullName;
             using var graph=new GraphSession(psi);
             await graph.Initialize(ct);
-            var baseline=await graph.Query(new {method="map_move_shape",file=before,sha256=hash,source,destination,overrideValues},ct);
-            var actual=await graph.Query(new {method="map_move_shape",file=after,sha256=changedHash,overrideValues},ct);
+            var baseline=await graph.Query(new {method="map_move_shape",file=before,sha256=hash,source,destination,overrideValues,combined},ct);
+            var actual=await graph.Query(new {method="map_move_shape",file=after,sha256=changedHash,overrideValues,combined},ct);
             if(baseline.TryGetProperty("error",out var beforeError))return Review(beforeError.GetString()??"baseline_map_parse_failed");
             if(actual.TryGetProperty("error",out var afterError))return Review(afterError.GetString()??"modified_map_parse_failed");
             if(workspace.CurrentRevision!=revision||workerHash!=await WorkerHash(executable,ct)||
@@ -96,13 +111,16 @@ internal static class MapTypeMoveTrial
                 "dictionarySha256","overridesSha256","gridSha256"})
                 if(baseline.GetProperty(key).GetRawText()!=actual.GetProperty(key).GetRawText())differences.Add(key);
             if(baseline.GetProperty("projectedPrefabs").GetInt32()!=(overrideValues?0:total))differences.Add("projectedPrefabCount");
-            if(baseline.GetProperty("projectedOverrideValues").GetInt32()!=(overrideValues?map.GetProperty("affectedOverrideValues").GetInt32():0))
+            int expectedOverrides=combined?overrideMap!.Value.GetProperty("affectedOverrideValues").GetInt32():
+                overrideValues?map.GetProperty("affectedOverrideValues").GetInt32():0;
+            if(baseline.GetProperty("projectedOverrideValues").GetInt32()!=expectedOverrides)
                 differences.Add("projectedOverrideValueCount");
             return new {status=differences.Count==0?"observed_map_shape_consistent":"map_shape_mismatch_observed",
-                beforeSha256=hash,afterSha256=changedHash,workerSha256=workerHash,edits=edits.Count,inventoryRows=total,
+                beforeSha256=hash,afterSha256=changedHash,workerSha256=workerHash,edits=edits.Count,inventoryRows=total+overrideTotal,combined,prefabRows=overrideValues?0:total,overrideRows=combined?overrideTotal:overrideValues?total:0,
                 beforeBytes=original.Length,afterBytes=changed.Length,differences,baseline,actual,
-                overridesMigrated=overrideValues&&differences.Count==0,complete=false,safeToApply=false,workspaceWritesPerformed=false,
-                coverage=overrideValues?"Isolated override-only projection of supported literal path trees, unchanged outer prefab dictionary/order and grid. Other parsed values compared by display. No moved-DME validation.":
+                overridesMigrated=(overrideValues||combined)&&differences.Count==0,complete=false,safeToApply=false,workspaceWritesPerformed=false,
+                coverage=combined?"Combined isolated map projection of prefab paths and supported override literal shapes. Preserves dictionary order and grid; no moved-DME validation.":
+                    overrideValues?"Isolated override-only projection of supported literal path trees, unchanged outer prefab dictionary/order and grid. Other parsed values compared by display. No moved-DME validation.":
                     "Isolated map-only projected prefab dictionary paths/order, unchanged parsed override evidence, dimensions and grid key sequence. Does not migrate override references or validate projected paths against a moved DME."};
         }
         catch(OperationCanceledException) when(token.IsCancellationRequested){throw;}

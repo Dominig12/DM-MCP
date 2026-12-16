@@ -309,3 +309,7 @@ IMPLEMENTED (pending CI): native override inventory includes bounded literal sha
 ## DMM Type Move: isolated override-only semantic trial
 
 IMPLEMENTED (pending CI): native map fingerprints use tagged pure literal tree shapes for both baseline and modified map, projecting only override paths in override mode. Other parsed values use display evidence, with separate dictionary/grid fingerprints. Host flattens verified repeated ranges, validates original bytes/projection and compares affected override counts. Tests require 4 dependency rows / 5 edits / 3 affected values and unchanged original map bytes. Build #121 and BlueMoon #115 passed on main 482755a.
+
+## DMM Type Move: combined map projection
+
+IMPLEMENTED (pending CI): complete prefab and override inventories from the same semantic revision and map SHA-256 are reconciled into one byte-preserving trial; native baseline projects both roles. Tests expect one prefab row and four override rows / six physical edits in one map, unchanged original. Build #122 failed because dmm-tools-cli lacked a direct SHA-256 dependency; corrected the pinned manifest and lockfile patch in f3e2362.

@@ -43,8 +43,10 @@ internal static class ResourceQueries
         return Convert.ToHexString(await SHA256.HashDataAsync(stream, token)).ToLowerInvariant();
     }
     internal static async Task<string> TypeMoveMap(Workspace workspace,string file,string path,string destinationPath,int offset,int limit,
-        long? expectedRevision,string? expectedSha256,CancellationToken token,bool overrideValues=false,bool includeSourceRanges=false,bool semanticCheck=false)
+        long? expectedRevision,string? expectedSha256,CancellationToken token,bool overrideValues=false,bool includeSourceRanges=false,bool semanticCheck=false,bool combined=false)
     {
+        if(combined&&(overrideValues||!semanticCheck))
+            return JsonSerializer.Serialize(new {error="Combined map mode requires semanticCheck=true and overrideValues=false."});
         // Resolve the source/destination against the same semantic revision
         // before observing map dictionary entries. A prospective target need
         // not exist yet; collisions are evidence, not a map edit decision.
@@ -88,10 +90,19 @@ internal static class ResourceQueries
             output["sourceRanges"]=JsonSerializer.SerializeToElement(await MapTypeMoveRanges.Inspect(full,hash!,map,types,token));
             if(semanticCheck)
             {
+                JsonElement? overrideMap=null;
+                if(combined)
+                {
+                    using var other=JsonDocument.Parse(await TypeMoveMap(workspace,file,path,destinationPath,0,100,revision,hash,token,
+                        overrideValues:true,includeSourceRanges:true));
+                    if(other.RootElement.TryGetProperty("error",out _))return other.RootElement.GetRawText();
+                    overrideMap=other.RootElement.Clone();
+                    output["overrideInventory"]=overrideMap.Value;
+                }
                 output["mapTrial"]=JsonSerializer.SerializeToElement(
                     source.GetProperty("blockingConflicts").GetInt32()!=0||source.GetProperty("parseErrors").GetInt32()!=0?
                         MapTypeMoveTrial.Review("type_move_conflict_or_parse_errors"):
-                        await MapTypeMoveTrial.Run(workspace,full,hash!,path,destinationPath,revision,map,output["sourceRanges"],token,overrideValues));
+                        await MapTypeMoveTrial.Run(workspace,full,hash!,path,destinationPath,revision,map,output["sourceRanges"],token,overrideValues,overrideMap));
             }
             if(workspace.CurrentRevision!=revision||await Fingerprint(full,token)!=hash||workspace.CurrentRevision!=revision)
                 return JsonSerializer.Serialize(new {error="Map or semantic revision changed during source range inspection.",revision=workspace.CurrentRevision});
