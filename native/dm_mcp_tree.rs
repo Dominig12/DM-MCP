@@ -549,7 +549,7 @@ fn rename_member_conflicts(ctx:&dm::Context,tree:&ObjectTree,target:&Value,new_n
         "coverage":"Exact same-kind member names on declaration owner and semantic ancestors/descendants. Same-owner existing member blocks application. Ancestor/descendant names and old procedure family require review. Local/parameter shadowing, macro expansion, dynamic dispatch and changed reference binding are not checked."}))
 }
 
-fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse: &mut call_analysis::ReverseIndex, pp: &preprocessor_index::PreprocessorIndex, diagnostics: &mut diagnostics::Diagnostics, fatal: bool, resources: &mut resource_index::ResourceIndex, history: Option<&dm::preprocessor::DefineHistory>, positions: &mut position_index::PositionIndex) -> Result<Value,String> {
+fn query<'a>(ctx: &'a dm::Context, tree: &'a ObjectTree, q: &Value, errors: usize, reverse: &mut call_analysis::ReverseIndex, pp: &preprocessor_index::PreprocessorIndex, diagnostics: &mut diagnostics::Diagnostics<'a>, fatal: bool, resources: &mut resource_index::ResourceIndex, history: Option<&dm::preprocessor::DefineHistory>, positions: &mut position_index::PositionIndex) -> Result<Value,String> {
     let method=q["method"].as_str().ok_or("Missing method")?;
     if method=="diagnostics" {
         let offset=q["offset"].as_u64().unwrap_or(0).min(u32::MAX as u64) as usize;
@@ -560,6 +560,11 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse
         return constant_values::evaluate(q["name"].as_str().unwrap_or(""));
     }
     if fatal {return Err("Fatal parse: inspect dm_get_diagnostics before semantic queries".into());}
+    if method=="procedure_summary" {
+        let offset=q["offset"].as_u64().unwrap_or(0).min(u32::MAX as u64) as usize;
+        let limit=q["limit"].as_u64().unwrap_or(30).clamp(1,100) as usize;
+        return diagnostics.procedure_summary(ctx,tree,q,offset,limit);
+    }
     if method=="semantic_dependencies" {
         return semantic_dependencies::project(ctx,tree,q["files"].as_array().ok_or("Missing dependency files")?);
     }
@@ -905,7 +910,7 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse
             call_analysis::type_move_expressions(ctx,tree,&ty.path,destination,offset,limit)
         },
         "var_context" | "var_list" => constant_values::query(ctx,tree,q,offset,limit)?,
-        "callees" | "callers" | "callgraph" | "impact" | "dispatch_targets" | "virtual_callers" | "data_flow" | "control_flow" | "reaching_definitions" | "dominators" | "ssa" | "interprocedural_flow" | "procedure_summary" | "signature_change" => call_analysis::query(ctx,tree,q,offset,limit,reverse)?,
+        "callees" | "callers" | "callgraph" | "impact" | "dispatch_targets" | "virtual_callers" | "data_flow" | "control_flow" | "reaching_definitions" | "dominators" | "ssa" | "interprocedural_flow" | "signature_change" => call_analysis::query(ctx,tree,q,offset,limit,reverse)?,
         "context" => {
             let ancestors=chain(ty)?;
             let ancestry:Vec<_>=ancestors.iter().map(|t|json!({

@@ -2,8 +2,7 @@
 // Statement-level CFG. No claim of expression-level or exception completeness.
 use super::{loc,page};
 use super::semantic_ir::{
-    Edge,Effect,GotoResolution,IrChannels,LabelSite,LexicalBlock,Node,ProcedureIr,
-    MAX_IR_EXPR_WORK,ir_branch_op,ir_declare_op,ir_expression_stmt_op,ir_return_op,summarize_structured_subset,
+    Edge,Effect,GotoResolution,LabelSite,LexicalBlock,Node,ProcedureIr,
 };
 use dreammaker as dm;
 use dm::ast::{Block,Statement,Expression,Term,Follow,UnaryOp,AssignOp,Case};
@@ -26,17 +25,17 @@ struct Builder{
     nodes:Vec<Node>,unsupported:BTreeSet<&'static str>,binding:Option<String>,
     selected_declaration:Option<dm::Location>,visible:bool,analysis_issues:BTreeSet<&'static str>,
     throw_scopes:Vec<ThrowScope>,label_scopes:Vec<LabelScope>,
-    lexical_blocks:Vec<LexicalBlock>,current_site:Option<LabelSite>,ir_work:usize
+    lexical_blocks:Vec<LexicalBlock>,current_site:Option<LabelSite>
 }
 impl Builder{
     fn new(binding:Option<&str>,selected_declaration:Option<dm::Location>,visible:bool)->Self{
         Self{nodes:vec![
-            Node{kind:"entry",location:None,edges:vec![],effect:Effect::default(),declared_name:None,label_name:None,label_site:None,goto_resolution:None,visible,scope_id:None,stmt:None},
-            Node{kind:"exit",location:None,edges:vec![],effect:Effect::default(),declared_name:None,label_name:None,label_site:None,goto_resolution:None,visible,scope_id:None,stmt:None},
-            Node{kind:"unknown",location:None,edges:vec![],effect:Effect::default(),declared_name:None,label_name:None,label_site:None,goto_resolution:None,visible,scope_id:None,stmt:None},
+            Node{kind:"entry",location:None,edges:vec![],effect:Effect::default(),declared_name:None,label_name:None,label_site:None,goto_resolution:None,visible,scope_id:None},
+            Node{kind:"exit",location:None,edges:vec![],effect:Effect::default(),declared_name:None,label_name:None,label_site:None,goto_resolution:None,visible,scope_id:None},
+            Node{kind:"unknown",location:None,edges:vec![],effect:Effect::default(),declared_name:None,label_name:None,label_site:None,goto_resolution:None,visible,scope_id:None},
         ],unsupported:BTreeSet::new(),binding:binding.map(str::to_owned),selected_declaration,visible,
             analysis_issues:BTreeSet::new(),throw_scopes:Vec::new(),label_scopes:Vec::new(),
-            lexical_blocks:Vec::new(),current_site:None,ir_work:MAX_IR_EXPR_WORK}
+            lexical_blocks:Vec::new(),current_site:None}
     }
     fn push_scope(&mut self)->Result<usize,String>{
         if self.lexical_blocks.len()>=MAX_NODES{return Err("Control-flow lexical block capacity exceeded".into());}
@@ -49,7 +48,7 @@ impl Builder{
         if self.nodes.len()>=MAX_NODES{return Err("Control-flow node capacity exceeded".into());}
         let id=self.nodes.len();
         let scope_id=self.current_site.map(|site|site.block);
-        self.nodes.push(Node{kind,location:Some(at),edges:vec![],effect:Effect::default(),declared_name:None,label_name:None,label_site:None,goto_resolution:None,visible:self.visible,scope_id,stmt:None});
+        self.nodes.push(Node{kind,location:Some(at),edges:vec![],effect:Effect::default(),declared_name:None,label_name:None,label_site:None,goto_resolution:None,visible:self.visible,scope_id});
         Ok(id)
     }
     fn edge(&mut self,from:usize,to:usize,kind:&'static str){
@@ -189,13 +188,11 @@ impl Builder{
             Statement::Expr(e)=>{
                 let id=self.simple("expression",at,next)?;
                 self.effect(id,e,true);
-                self.nodes[id].stmt=Some(ir_expression_stmt_op(e,&mut self.ir_work));
                 Ok(id)
             }
             Statement::Var(v)=>{
                 let id=self.simple("declaration",at,next)?;
                 self.declaration(id,v);
-                self.nodes[id].stmt=Some(ir_declare_op(v,&mut self.ir_work));
                 Ok(id)
             }
             Statement::Vars(_)=>{self.unsupported_analysis("multiple_declaration");self.simple("declaration",at,next)}
@@ -204,7 +201,6 @@ impl Builder{
             Statement::Return(expression)=>{
                 let id=self.node("return",at)?;
                 if let Some(e)=expression{self.effect(id,e,false);}
-                if let Some(e)=expression{self.nodes[id].stmt=Some(ir_return_op(e,&mut self.ir_work));}
                 self.edge(id,EXIT,"return");Ok(id)
             }
             Statement::Throw(expression)=>{
@@ -232,7 +228,6 @@ impl Builder{
                 for (condition,body) in arms.iter().rev(){
                     let id=self.node("if_condition",condition.location)?;
                     self.effect(id,&condition.elem,false);
-                    self.nodes[id].stmt=Some(ir_branch_op(&condition.elem,next,&mut self.ir_work));
                     let yes=self.block(body,next,loop_targets,depth)?;
                     self.edge(id,yes,"true");self.edge(id,otherwise,"false");otherwise=id;
                 }
@@ -572,20 +567,12 @@ impl Builder{
     pub(super) fn ir<'a>(&'a self,p:ProcRef<'a>)->ProcedureIr<'a>{
         ProcedureIr::new(
             p,
-            p.get().parameters.iter().map(|v|v.name.to_string()).collect(),
             &self.nodes,&self.lexical_blocks,&self.unsupported,&self.analysis_issues,
             ENTRY,EXIT,UNKNOWN,
         )
     }
 }
 
-pub(super) fn summary_subset(p:ProcRef)->Result<IrChannels,&'static str>{
-    let code=p.get().code.as_ref().ok_or("no_body")?;
-    let mut b=Builder::new(None,None,false);
-    b.build_body(code).map_err(|_|"control_flow_capacity")?;
-    let ir=b.ir(p);
-    summarize_structured_subset(&ir)
-}
 // Bounded monotone worklist foundation shared by CFG data-flow analyses.
 // Transfer closures own construct-specific semantics; the worklist owns
 // deterministic ordering, deduplication, reachability and the step budget.

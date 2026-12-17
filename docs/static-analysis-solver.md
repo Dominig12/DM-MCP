@@ -1,5 +1,7 @@
 # Shared static-analysis solver and interprocedural exception channels
 
+**Historical design, superseded:** [reuse-first architecture](reuse-first-architecture.md) retires the custom procedure-summary engines and expression IR. The CFG/dominance/RD/SSA worklist remains; do not continue the migration plan below. This file records previous implementation evidence, not the current public summary contract.
+
 Date: 2026-12-17. Scope: audit of the current CFG and procedure-summary implementations, the bounded solver foundation added in this batch, and the staged path toward one reusable analysis engine. This document records implementation boundaries rather than claiming a finished unified solver.
 
 ## Current architecture audit

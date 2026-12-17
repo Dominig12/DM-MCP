@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::loc;
 use dreammaker as dm;
-use dm::objtree::ObjectTree;
+use dm::objtree::{ObjectTree,ProcRef};
+use dreamchecker::dm_mcp_export::Facts;
 use serde_json::{Value,json};
 use std::collections::{BTreeMap,HashMap};
 use std::path::Path;
 
-pub(super) struct Diagnostics {
+pub(super) struct Diagnostics<'a> {
     parser_count: usize,
     fatal: bool,
     checker_elapsed: Option<u64>,
     checker_runs: u32,
+    facts: Option<Facts<'a>>,
 }
 fn normalized(path:&Path)->String {
     let path=if path.is_absolute(){path.to_path_buf()}else{std::env::current_dir().unwrap_or_default().join(path)};
@@ -30,11 +32,11 @@ fn render(ctx:&dm::Context,e:&dm::DMError,stage:&str)->Value{
         "messageTruncated":e.description().chars().count()>4000,"notes":notes,
         "notesTotal":e.notes().len(),"notesTruncated":e.notes().len()>20})
 }
-impl Diagnostics{
-    pub(super) fn new(ctx:&dm::Context,fatal:bool)->Self{
-        Self{parser_count:ctx.errors().len(),fatal,checker_elapsed:None,checker_runs:0}
+impl<'a> Diagnostics<'a>{
+    pub(super) fn new(ctx:&'a dm::Context,fatal:bool)->Self{
+        Self{parser_count:ctx.errors().len(),fatal,checker_elapsed:None,checker_runs:0,facts:None}
     }
-    pub(super) fn query(&mut self,ctx:&dm::Context,tree:&ObjectTree,q:&Value,offset:usize,limit:usize)->Result<Value,String>{
+    pub(super) fn query(&mut self,ctx:&'a dm::Context,tree:&'a ObjectTree,q:&Value,offset:usize,limit:usize)->Result<Value,String>{
         let mode=q["name"].as_str().unwrap_or("parse");
         if !matches!(mode,"parse"|"check"){return Err("Mode must be parse or check".into());}
         let severity=q["severity"].as_str().unwrap_or("all");
@@ -42,12 +44,7 @@ impl Diagnostics{
         let code=q["code"].as_str().unwrap_or("");
         let file=q["path"].as_str().unwrap_or("");
         let file_key=if file.is_empty(){None}else{Some(normalized(Path::new(file)))};
-        if mode=="check" && !self.fatal && self.checker_elapsed.is_none(){
-            let start=std::time::Instant::now();
-            dreamchecker::run(ctx,tree);
-            self.checker_elapsed=Some(start.elapsed().as_millis().min(u64::MAX as u128) as u64);
-            self.checker_runs+=1;
-        }
+        if mode=="check" && !self.fatal{self.ensure_checker(ctx,tree);}
         let errors=ctx.errors();
         let count=if mode=="parse"{self.parser_count.min(errors.len())}else{errors.len()};
         let mut totals=BTreeMap::from([("error",0usize),("warning",0),("info",0),("hint",0)]);
@@ -80,4 +77,67 @@ impl Diagnostics{
             "diagnostics":{"total":total,"offset":start,"nextOffset":if end<total && end>start{Some(end)}else{None},
                 "oversizedItem":end==start && start<total,"items":items}}))
     }
+
+    fn ensure_checker(&mut self,ctx:&'a dm::Context,tree:&'a ObjectTree){
+        if self.facts.is_none(){
+            let start=std::time::Instant::now();
+            self.facts=Some(dreamchecker::dm_mcp_export::analyze(ctx,tree));
+            self.checker_elapsed=Some(start.elapsed().as_millis().min(u64::MAX as u128) as u64);
+            self.checker_runs+=1;
+        }
+    }
+
+    pub(super) fn procedure_summary(&mut self,ctx:&'a dm::Context,tree:&'a ObjectTree,q:&Value,offset:usize,limit:usize)->Result<Value,String>{
+        if self.fatal{return Err("Fatal parse: inspect dm_get_diagnostics before semantic queries".into());}
+        let path=q["path"].as_str().ok_or("Missing path")?;
+        let name=q["name"].as_str().ok_or("Missing procedure name")?;
+        let ty=tree.find(if path=="/"{""}else{path}).ok_or("Unknown type")?;
+        let proc=if let Some(index)=q["definitionIndex"].as_u64(){
+            ty.iter_self_procs().find(|p|p.name()==name && p.index() as u64==index)
+        }else{ty.get_proc(name)}.ok_or("Unknown procedure or definition index")?;
+        self.ensure_checker(ctx,tree);
+        let facts=self.facts.as_ref().ok_or("DreamChecker facts unavailable")?;
+        let total=facts.call_count(proc);
+        let start=offset.min(total);
+        let mut bytes=0usize;
+        let items:Vec<_>=facts.calls(proc).skip(start).take(limit).map(|edge|json!({
+            "target":procedure_identity(edge.target),
+            "location":loc(ctx,edge.location),
+            "receiverType":if edge.receiver.is_root(){"/"}else{edge.receiver.path.as_str()},
+            "dispatch":if edge.is_exact{"exact_static"}else{"virtual_candidate"},
+            "newContext":edge.new_context,
+            "inheritsReceiver":edge.inherit_receiver
+        })).take_while(|row|{bytes+=row.to_string().len();bytes<=100_000}).collect();
+        let end=start+items.len();
+        let type_evidence=facts.return_type(proc).map(|(kind,path)|json!({"kind":kind,"path":path}));
+        Ok(json!({
+            "procedure":procedure_identity(proc),
+            "source":"dreamchecker",
+            "analysisVersion":1,
+            "checkerRuns":self.checker_runs,
+            "checkerElapsedMs":self.checker_elapsed,
+            "hasBody":proc.get().code.is_some(),
+            "complete":false,
+            "returnTypeEvidence":type_evidence,
+            "calls":{"total":total,"offset":start,"nextOffset":if end<total&&end>start{Some(end)}else{None},
+                "oversizedItem":end==start&&start<total,"items":items},
+            "directSleepEvidence":effect_evidence(ctx,facts.sleep_evidence(proc)),
+            "directImpurityEvidence":effect_evidence(ctx,facts.impurity_evidence(proc)),
+            "waitforDisabledObserved":facts.waitfor_disabled(proc),
+            "unknownEffectsPossible":true,
+            "coverage":"DreamChecker observed static call edges, annotated return-type entries and recorded sleep/impurity violations. Partial evidence only; no complete call inventory, parameter dependency masks, exception flow, purity, scheduling, termination or runtime dispatch proof. Empty evidence is not absence. Use existing call/reference/CFG/source tools for further inspection."
+        }))
+    }
+}
+
+fn procedure_identity(proc:ProcRef<'_>)->Value{
+    let owner=&proc.ty().get().path;
+    json!({"owner":if owner.is_empty(){"/"}else{owner.as_str()},"name":proc.name(),"definitionIndex":proc.index(),
+        "symbolId":if proc.is_builtin(){None}else{Some(super::position_index::proc_id(owner,proc.name(),proc.index()))}})
+}
+fn effect_evidence(ctx:&dm::Context,rows:&[(String,dm::Location)])->Value{
+    let items:Vec<_>=rows.iter().take(32).map(|(name,location)|json!({
+        "operation":bounded(name,256),"location":loc(ctx,*location)
+    })).collect();
+    json!({"total":rows.len(),"truncated":rows.len()>items.len(),"items":items})
 }

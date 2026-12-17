@@ -16,6 +16,25 @@ try {
     $actual = git -C $checkout rev-parse HEAD
     Assert-Native
     if ($actual -ne $revision) { throw 'Unexpected SpacemanDMM source revision' }
+    # Reuse DreamChecker's normal analysis pass and export its existing facts.
+    # No extra dependency or fork checkout; exact anchors fail on upstream drift.
+    $checkerLib = Join-Path $checkout 'crates/dreamchecker/src/lib.rs'
+    $checker = [IO.File]::ReadAllText($checkerLib).Replace("`r`n", "`n")
+    $checkerReplacements = @(
+        @{ Old = 'mod type_expr;'; New = "mod type_expr;`npub mod dm_mcp_export;" }
+        @{ Old = 'run_inner(context, objtree, false)'; New = 'run_inner(context, objtree, false);' }
+        @{ Old = 'run_inner(context, objtree, true)'; New = 'run_inner(context, objtree, true);' }
+        @{ Old = 'fn run_inner(context: &Context, objtree: &ObjectTree, cli: bool) {'; New = "fn run_inner<'o>(context: &'o Context, objtree: &'o ObjectTree, cli: bool) -> AnalyzeObjectTree<'o> {" }
+        @{ Old = "    analyzer.check_proc_call_tree();`n}"; New = "    analyzer.check_proc_call_tree();`n    analyzer`n}" }
+    )
+    foreach ($pair in $checkerReplacements) {
+        if ([regex]::Matches($checker, [regex]::Escape($pair.Old)).Count -ne 1) {
+            throw ('DreamChecker export anchor changed: ' + $pair.Old)
+        }
+        $checker = $checker.Replace($pair.Old, $pair.New)
+    }
+    [IO.File]::WriteAllText($checkerLib, $checker)
+    Copy-Item (Join-Path $PSScriptRoot '../native/dreamchecker_export.rs') (Join-Path $checkout 'crates/dreamchecker/src/dm_mcp_export.rs')
     # Reuse the SHA-256 crate already pinned by the upstream lockfile.
     $crateManifest = Join-Path $checkout 'crates/dreamchecker/Cargo.toml'
     $manifestText = [IO.File]::ReadAllText($crateManifest).Replace("`r`n", "`n")

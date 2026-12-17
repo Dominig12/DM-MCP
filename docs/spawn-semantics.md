@@ -1,5 +1,7 @@
 # Spawn and asynchronous execution semantics (first slice)
 
+**Current contract note:** custom summary refusal and completion masks described below were retired by the [reuse-first cut](reuse-first-architecture.md). DreamChecker summary evidence now exposes upstream new-context call flags; CFG spawn remains opaque. Real BYOND fixture observations remain relevant.
+
 Date: 2026-12-17. This note records local experiments with real BYOND 516.1688 (Windows, pinned DreamMaker/DreamDaemon used by `tests/runtime.py --real`) and the conservative first static-analysis slice. It distinguishes observed runtime behavior from what the analyzer currently models; it is not a scheduler model.
 
 ## Real BYOND observations

@@ -8,6 +8,8 @@ DM-MCP’s Rust worker sources are in this directory. The build script copies th
 
 Run pwsh ./scripts/build-tree.ps1 from a checkout with Git and rustup installed. The script checks out the pinned upstream source, adds the worker as a dreamchecker crate example and builds with Cargo --locked on Rust 1.95.0. The compiled worker is a separate process with a JSON-lines protocol; the C# MCP host does not link the Rust library. The upstream GPL license is included with the binary.
 
+The semantic worker also copies `dreamchecker_export.rs` into the pinned DreamChecker crate and patches its normal entry point to return the existing analyzer internally. Only observed call, annotation and direct violation maps are retained for query/diagnostic reuse. See [reuse-first architecture](../docs/reuse-first-architecture.md). The GPL corresponding source includes this adapter and the exact build-script patch.
+
 The separate resource helper is native/dm_mcp_resources.rs, built as a dmm-tools-cli example in the same pinned upstream checkout. scripts/build-tree.ps1 contains the corresponding DMM parser allocation/coordinate guard patch. Both workers are distributed under GPL-3.0-or-later with the upstream license and source links.
 
 Resource reference index source: native/resource_index.rs.

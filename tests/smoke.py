@@ -535,12 +535,37 @@ try:
     invalid_revision=call(242,"dm_validate_changes",dict(expectedRevision=clean["revision"]+1))
     assert invalid_revision["status"]=="stale" and invalid_revision["diagnostics"] is None,invalid_revision
     with source_file.open("a", encoding="utf-8") as file:
-        file.write("\n/datum/dm_mcp_probe/proc/broken_check()\n    dm_mcp_missing_procedure_123()\n")
+        file.write("\n/datum/dm_mcp_probe/proc/broken_check()\n    dm_mcp_missing_procedure_123()\n"
+                   "/proc/dm_mcp_fact_target() as /datum\n    return null\n"
+                   "/proc/dm_mcp_fact_caller()\n    ::dm_mcp_fact_target()\n    spawn(0)\n        dm_mcp_fact_target()\n    sleep(1)\n"
+                   "/proc/dm_mcp_fact_unknown(x)\n    x:unknown_dynamic()\n")
     call(231, "dm_refresh_index", {})
     parsed = call(232, "dm_get_diagnostics", dict(mode="parse"))
+    # Summary-first must populate the same lazy DreamChecker pass as diagnostics.
+    facts=call(700,"dm_get_procedure_summary",dict(path="/",name="dm_mcp_fact_caller",limit=100,expectedRevision=parsed["revision"]))
     checked = call(233, "dm_get_diagnostics", dict(mode="check", file="probe.dm", limit=100))
     assert checked["checkerRan"] and checked["checkerRuns"] == 1, checked
     assert any("dm_mcp_missing_procedure_123" in v["message"] and v["stage"] == "dreamchecker" for v in checked["diagnostics"]["items"]), checked
+    # The upstream summary shares the same actual DreamChecker analysis pass.
+    assert facts["source"]=="dreamchecker" and facts["checkerRuns"]==1 and not facts["complete"],facts
+    assert facts["hasBody"] and facts["unknownEffectsPossible"],facts
+    targets=[v for v in facts["calls"]["items"] if v["target"]["name"]=="dm_mcp_fact_target"]
+    assert len(targets)==2 and {v["newContext"] for v in targets}=={True,False},facts
+    assert all(v["target"]["symbolId"] for v in targets),facts
+    assert {(v["newContext"],v["dispatch"],v["inheritsReceiver"]) for v in targets}=={(False,"exact_static",False),(True,"virtual_candidate",True)},facts
+    target_facts=call(705,"dm_get_procedure_summary",dict(path="/",name="dm_mcp_fact_target"))
+    assert target_facts["returnTypeEvidence"]=={"kind":"static_annotation","path":"/datum"},target_facts
+    assert target_facts["procedure"]["symbolId"]==targets[0]["target"]["symbolId"] and target_facts["checkerRuns"]==1,target_facts
+    assert facts["directSleepEvidence"]["total"]>0,facts
+    first=call(701,"dm_get_procedure_summary",dict(path="/",name="dm_mcp_fact_caller",limit=1,expectedRevision=facts["revision"]))
+    second=call(702,"dm_get_procedure_summary",dict(path="/",name="dm_mcp_fact_caller",offset=first["calls"]["nextOffset"],limit=1,expectedRevision=facts["revision"]))
+    assert first["calls"]["items"]==facts["calls"]["items"][:1] and second["calls"]["items"]==facts["calls"]["items"][1:2],(first,second)
+    assert first["checkerRuns"]==second["checkerRuns"]==1,(first,second)
+    unknown_facts=call(703,"dm_get_procedure_summary",dict(path="/",name="dm_mcp_fact_unknown"))
+    assert not unknown_facts["complete"] and unknown_facts["unknownEffectsPossible"],unknown_facts
+    assert "cfgDifferential" not in facts and "returnParameterIndices" not in facts,facts
+    stale_facts=call(704,"dm_get_procedure_summary",dict(path="/",name="dm_mcp_fact_caller",expectedRevision=facts["revision"]+1))
+    assert "error" in stale_facts,stale_facts
     failed_validation=call(243,"dm_validate_changes",dict(afterRevision=clean["revision"],expectedRevision=checked["revision"],limit=100,testProfile="pass"))
     assert failed_validation["status"]=="failed" and failed_validation["reason"]=="static_errors",failed_validation
     assert failed_validation["diagnostics"]["summary"]==checked["summary"],failed_validation
