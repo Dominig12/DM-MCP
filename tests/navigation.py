@@ -225,6 +225,16 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         page=call("dm_search_symbols",query="/datum/probe",limit=1)
         next_page=call("dm_search_symbols",query="/datum/probe",limit=1,offset=page["nextOffset"],expectedRevision=page["revision"])
         assert next_page["items"][0]["path"]!=page["items"][0]["path"],next_page
+        exact_search=call("dm_search_symbols",query="/datum/probe",matchMode="exact",compact=True)
+        assert exact_search["total"]==1 and exact_search["items"][0]["path"]=="/datum/probe",exact_search
+        assert exact_search["items"][0]["line"]>=1 and "location" not in exact_search["items"][0] and exact_search["items"][0]["symbolId"]==tree["symbolId"],exact_search
+        prefix_search=call("dm_search_symbols",query="/datum/probe",matchMode="prefix",limit=100)
+        assert prefix_search["total"]==3 and all(v["path"]=="/datum/probe" or v["path"].startswith("/datum/probe/") for v in prefix_search["items"]),prefix_search
+        direct_search=call("dm_search_symbols",query="/datum/probe",matchMode="prefix",directOnly=True,limit=100)
+        assert {v["path"] for v in direct_search["items"]}=={"/datum/probe/child_a","/datum/probe/child_b"},direct_search
+        scoped_search=call("dm_search_symbols",query="var/probe_value",matchMode="exact",file="probe.dm",compact=True)
+        assert scoped_search["total"]==1 and scoped_search["items"][0]["containerName"]=="/datum/probe",scoped_search
+        assert scoped_search["items"][0]["file"].replace("\\","/").endswith("probe.dm"),scoped_search
         status=call("dm_index_status")
         assert status["graphStarts"]==1 and status["workerStarts"]==0 and status["graphCacheHits"]>=1,status
         perf=call("dm_get_performance")

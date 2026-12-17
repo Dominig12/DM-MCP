@@ -81,11 +81,25 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> SnapshotCompare(string? expectedSnapshot=null,string? expectedFingerprint=null,int offset=0,int limit=30,bool compareFresh=false,string? expectedFreshProjectionFingerprint=null,CancellationToken cancellationToken=default)
         =>workspace.Snapshots.Compare(expectedSnapshot,expectedFingerprint,offset,limit,cancellationToken,compareFresh,expectedFreshProjectionFingerprint);
 
-    [McpServerTool(Name = "dm_search_symbols"), Description("Semantic workspace symbol search. Use /type, proc/name, var/name or #macro prefixes. Offset is zero-based. Native navigation mode returns DM one-based point locations instead of LSP locations.")]
-    public Task<string> Search(string query, int offset = 0, int limit = 30, long? expectedRevision = null, CancellationToken cancellationToken = default)
-        => workspace.Options.NavigationBackend=="native"
-            ? workspace.Graph("native_symbols","",query,false,offset,limit,cancellationToken,expectedRevision:expectedRevision)
-            : workspace.Semantic("workspace/symbol", new { query }, null, offset, limit, cancellationToken, expectedRevision:expectedRevision);
+    [McpServerTool(Name = "dm_search_symbols"), Description("Semantic workspace symbol search; cold start may parse the active DME. Use /type, proc/name, var/name or #macro. Native search supports matchMode legacy/exact/prefix/contains (exact/prefix/contains case-sensitive; path prefix respects slash boundaries), directOnly selects immediate lexical children for absolute path prefix queries, file filters exact workspace-relative source file, compact flattens location and omits redundant metadata. Use dm_find_subtypes for semantic parent_type descendants. timeoutSeconds bounds initialization and query. Offset is zero-based.")]
+    public Task<string> Search(string query, int offset = 0, int limit = 30, long? expectedRevision = null,string matchMode="legacy",bool directOnly=false,string? file=null,bool compact=false,int timeoutSeconds=300,CancellationToken cancellationToken = default)
+    {
+        if(matchMode is not ("legacy" or "exact" or "prefix" or "contains")||timeoutSeconds is <1 or >1800)
+            throw new ArgumentException("Invalid matchMode or timeoutSeconds (1..1800).");
+        if(directOnly&&(matchMode!="prefix"||!query.StartsWith('/')))
+            throw new ArgumentException("directOnly requires an absolute type path and matchMode=prefix.");
+        if(file is not null)
+        {
+            file=file.Replace('\\','/');
+            if(file.Length>2048||Path.IsPathRooted(file)||file.Split('/').Any(s=>s is "" or "." or "..")||file.Contains(':'))
+                throw new ArgumentException("file must be a canonical workspace-relative path.");
+        }
+        if(workspace.Options.NavigationBackend=="native")
+            return workspace.Graph("native_symbols",JsonSerializer.Serialize(new{matchMode,directOnly,file,compact}),query,false,offset,limit,cancellationToken,timeoutSeconds:timeoutSeconds,expectedRevision:expectedRevision);
+        if(matchMode!="legacy"||directOnly||file is not null||compact)
+            throw new ArgumentException("Search filters and compact output require native navigation.");
+        return workspace.Semantic("workspace/symbol", new { query }, null, offset, limit, cancellationToken, expectedRevision:expectedRevision,timeoutSeconds:timeoutSeconds);
+    }
 
     [McpServerTool(Name = "dm_preprocessor_info"), Description("Get macro and resolved include counts for the active DME preprocessing environment.")]
     public Task<string> PreprocessorInfo(long? expectedRevision = null, CancellationToken cancellationToken = default)
@@ -150,9 +164,9 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> ControlFlow(string path,string name,int? definitionIndex=null,int offset=0,int limit=30,long? expectedRevision=null,bool includeDominance=false,CancellationToken cancellationToken=default)
         => workspace.Graph("control_flow",path,name,includeDominance,offset,limit,cancellationToken,definitionIndex,expectedRevision:expectedRevision);
 
-    [McpServerTool(Name = "dm_get_procedure_summary"), Description("Get compact procedure context in one revision: source definition/body range, parameter metadata, parent target, DreamChecker call edges, return-type annotations, sleep/impurity evidence and waitfor annotation. Set includeCallers to include the first incoming selected-target page from the same checker pass. Partial evidence, not proof of runtime dispatch, purity, scheduling, exception flow or parameter dependencies. Pass expectedRevision for pages.")]
-    public Task<string> ProcedureSummary(string path,string name,int? definitionIndex=null,int offset=0,int limit=30,long? expectedRevision=null,bool includeCallers=false,CancellationToken cancellationToken=default)
-        => workspace.Graph("procedure_summary",path,name,includeCallers,offset,limit,cancellationToken,definitionIndex,expectedRevision:expectedRevision);
+    [McpServerTool(Name = "dm_get_procedure_summary"), Description("Get compact procedure context in one revision: source definition/body range, parameter metadata, parent target, DreamChecker call edges, return-type annotations, sleep/impurity evidence and waitfor annotation. Set includeCallers to include the first incoming selected-target page from the same checker pass; compact=true flattens outgoing and incoming edges to counterpart owner/name/index and call-site file/line/column, preserving dispatch and effect flags. Partial evidence, not proof of runtime dispatch, purity, scheduling, exception flow or parameter dependencies. Pass expectedRevision for pages.")]
+    public Task<string> ProcedureSummary(string path,string name,int? definitionIndex=null,int offset=0,int limit=30,long? expectedRevision=null,bool includeCallers=false,bool compact=false,CancellationToken cancellationToken=default)
+        => workspace.Graph("procedure_summary",path,name,includeCallers,offset,limit,cancellationToken,definitionIndex,expectedRevision:expectedRevision,compact:compact);
 
     [McpServerTool(Name = "dm_prepare_type_move"), Description("Read-only absolute DM type-path subtree move preview. Reports lexical descendant path projection, existing destination conflicts, external semantic inheritance dependents and potential changes to implicit parent selection. Bounded and incomplete; optional includeSourceRanges probes absolute declaration header candidates. No source edits. Pass expectedRevision for pages.")]
     public async Task<string> PrepareTypeMove(string path,string destinationPath,int offset=0,int limit=30,long? expectedRevision=null,bool includeSourceRanges=false,CancellationToken cancellationToken=default)

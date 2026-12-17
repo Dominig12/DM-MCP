@@ -96,7 +96,11 @@ impl<'a> Diagnostics<'a>{
         let total=facts.call_count(proc);
         let start=offset.min(total);
         let mut bytes=0usize;
-        let items:Vec<_>=facts.calls(proc).skip(start).take(limit).map(|edge|call_value(ctx,edge)).take_while(|row|{bytes+=row.to_string().len();bytes<=100_000}).collect();
+        let compact=q["compact"].as_bool().unwrap_or(false);
+        let items:Vec<_>=facts.calls(proc).skip(start).take(limit).map(|edge|{
+            let row=call_value(ctx,edge);
+            if compact{compact_call(&row,false)}else{row}
+        }).take_while(|row|{bytes+=row.to_string().len();bytes<=100_000}).collect();
         let end=start+items.len();
         let type_evidence=facts.return_type(proc).map(|(kind,path)|json!({"kind":kind,"path":path}));
         let mut result=json!({
@@ -105,7 +109,7 @@ impl<'a> Diagnostics<'a>{
             "analysisVersion":1,
             "checkerRuns":self.checker_runs,
             "checkerElapsedMs":self.checker_elapsed,
-            "hasBody":proc.get().code.is_some(),
+            "hasBody":proc.get().code.is_some(),"compact":compact,
             "definition":definition_value(ctx,proc),
             "complete":false,
             "returnTypeEvidence":type_evidence,
@@ -207,6 +211,20 @@ pub(super) fn call_value(ctx:&dm::Context,edge:CallFact<'_>)->Value{
         "dispatch":if edge.is_exact{"exact_static"}else{"virtual_candidate"},
         "newContext":edge.new_context,"inheritsReceiver":edge.inherit_receiver,
         "builtin":edge.target.is_builtin()})
+}
+// The enclosing summary identifies the other endpoint. Preserve counterpart
+// identity by owner/name/definitionIndex, and call-site evidence, not nested IDs.
+pub(super) fn compact_call(row:&Value,incoming:bool)->Value{
+    let counterpart=&row[if incoming{"source"}else{"target"}];
+    let point=&row["location"];
+    let mut compact=json!({"name":counterpart["name"],"owner":counterpart["owner"],"definitionIndex":counterpart["definitionIndex"],
+        "file":point["file"],"line":point["line"],"column":point["column"],"dispatch":row["dispatch"],
+        "newContext":row["newContext"],"inheritsReceiver":row["inheritsReceiver"],"builtin":row["builtin"]});
+    if incoming{compact["resolution"]=row["resolution"].clone();}
+    if !row["receiverType"].is_null()&&row["receiverType"]!=row["target"]["owner"]{
+        compact["receiverType"]=row["receiverType"].clone();
+    }
+    compact
 }
 pub(super) fn procedure_identity(proc:ProcRef<'_>)->Value{
     let owner=&proc.ty().get().path;

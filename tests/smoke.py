@@ -812,6 +812,15 @@ try:
     assert combined["callers"]==incoming_facts["calls"] and combined["checkerRuns"]==1,combined
     assert combined["callerIndex"]["builds"]==1,combined
     assert "callers" not in target_facts,target_facts
+    compact_facts=call(1793,"dm_get_procedure_summary",dict(path="/",name="dm_mcp_fact_caller",compact=True,limit=100,expectedRevision=facts["revision"]))
+    assert compact_facts["compact"] and not compact_facts["complete"] and compact_facts["calls"]["total"]==facts["calls"]["total"],compact_facts
+    for compact_edge,full_edge in zip(compact_facts["calls"]["items"],facts["calls"]["items"]):
+        assert compact_edge["name"]==full_edge["target"]["name"] and compact_edge["owner"]==full_edge["target"]["owner"] and compact_edge["definitionIndex"]==full_edge["target"]["definitionIndex"],compact_edge
+        assert compact_edge["line"]==full_edge["location"]["line"] and compact_edge["dispatch"]==full_edge["dispatch"] and "target" not in compact_edge,compact_edge
+    compact_incoming=call(1794,"dm_get_procedure_summary",dict(path="/",name="dm_mcp_fact_target",includeCallers=True,compact=True,limit=100,expectedRevision=facts["revision"]))
+    assert compact_incoming["callers"]["total"]==combined["callers"]["total"] and compact_incoming["checkerRuns"]==1,compact_incoming
+    assert all(v["name"]==e["source"]["name"] and v["line"]==e["location"]["line"] and v["resolution"]==e["resolution"] and "source" not in v and "target" not in v for v,e in zip(compact_incoming["callers"]["items"],combined["callers"]["items"])),compact_incoming
+    assert len(json.dumps(compact_incoming["callers"]["items"]))<len(json.dumps(combined["callers"]["items"])),compact_incoming
     combined_page=call(716,"dm_get_procedure_summary",dict(path="/",name="dm_mcp_fact_target",includeCallers=True,limit=1,expectedRevision=facts["revision"]))
     assert combined_page["callers"]["items"]==incoming_facts["calls"]["items"][:1] and combined_page["callers"]["nextOffset"]==1,combined_page
     param_context=call(717,"dm_get_procedure_summary",dict(path="/",name="dm_mcp_fact_unknown"))

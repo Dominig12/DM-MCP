@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Reverse projection of the retained DreamChecker call tree. No AST traversal.
 //! Store source/ordinal handles, not a second copy of the call facts.
-use super::diagnostics::{call_value,procedure_identity};
+use super::diagnostics::{call_value,procedure_identity,compact_call};
 use dreammaker as dm;
 use dm::objtree::{ObjectTree,ProcRef,TypeRef};
 use dreamchecker::dm_mcp_export::{CallFact,Facts};
@@ -108,7 +108,7 @@ impl<'a> CheckerReverse<'a>{
         }
         row
     }
-    fn page(&self,ctx:&dm::Context,facts:&Facts<'a>,target:ProcRef<'a>,virtual_only:bool,offset:usize,limit:usize)->Result<Value,String>{
+    fn page(&self,ctx:&dm::Context,facts:&Facts<'a>,target:ProcRef<'a>,virtual_only:bool,offset:usize,limit:usize,compact:bool)->Result<Value,String>{
         if !virtual_only{
             let sites=self.direct(target);
             let total=sites.len();
@@ -117,6 +117,7 @@ impl<'a> CheckerReverse<'a>{
             let mut bytes=0usize;
             for &site in sites.iter().skip(start).take(limit){
                 let row=Self::row(ctx,site,Self::edge(facts,site)?,target);
+                let row=if compact{compact_call(&row,true)}else{row};
                 let cost=row.to_string().len();
                 if bytes+cost>MAX_BYTES{break;}
                 bytes+=cost;items.push(row);
@@ -208,8 +209,8 @@ impl<'a> CheckerReverse<'a>{
             "coverage":"Reverse projection of retained DreamChecker selected call targets, without another AST traversal. Non-exact edges and optional hierarchy expansion are candidates, not complete runtime dispatch. Unresolved/dynamic calls may be absent; use syntaxCalls or source reference tools for source evidence."});
         match q["method"].as_str(){
             Some("callers")=>{
-                result["calls"]=self.page(ctx,facts,target,false,offset,limit)?;
-                if q["includeVirtual"].as_bool().unwrap_or(false){result["virtualCalls"]=self.page(ctx,facts,target,true,offset,limit)?;}
+                result["calls"]=self.page(ctx,facts,target,false,offset,limit,q["compact"].as_bool().unwrap_or(false))?;
+                if q["includeVirtual"].as_bool().unwrap_or(false){result["virtualCalls"]=self.page(ctx,facts,target,true,offset,limit,false)?;}
             },
             Some("impact")=>result["impact"]=self.impact(ctx,facts,target,q)?,
             _=>return Err("Unknown DreamChecker reverse query".into())

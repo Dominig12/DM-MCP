@@ -80,29 +80,74 @@ pub(super) fn search(ctx:&dm::Context,tree:&ObjectTree,pp:&PreprocessorIndex,q:&
         else if let Some(v)=raw.strip_prefix("var/"){("var",v)}
         else if let Some(v)=raw.strip_prefix("proc/"){("proc",v)}
         else if raw.contains('/'){("type",raw)}else{("all",raw)};
+    let options:Value=serde_json::from_str(q["path"].as_str().filter(|s|!s.is_empty()).unwrap_or("{}")).map_err(|e|e.to_string())?;
+    let match_mode=options["matchMode"].as_str().unwrap_or("legacy");
+    let direct=options["directOnly"].as_bool().unwrap_or(false);
+    let compact=options["compact"].as_bool().unwrap_or(false);
+    let file=options["file"].as_str();
+    if !matches!(match_mode,"legacy"|"exact"|"prefix"|"contains")||
+        (direct&&(mode!="type"||match_mode!="prefix"||!term.starts_with('/'))){
+        return Err("Invalid symbol search mode".into());
+    }
+    let root=std::env::current_dir().ok();
+    let file_matches=|l:dm::Location|{
+        let Some(expected)=file else{return true;};
+        if l.is_builtins()||l.file==dm::FileId::UNKNOWN{return false;}
+        let actual=ctx.file_path(l.file);
+        let relative=root.as_ref().and_then(|r|actual.strip_prefix(r).ok()).unwrap_or(actual);
+        let actual=relative.to_string_lossy().replace('\\',"/");
+        if cfg!(windows){actual.eq_ignore_ascii_case(expected)}else{actual==expected}
+    };
+    let project=|mut row:Value|{
+        if compact{
+            let point=row["location"].clone();
+            let obj=row.as_object_mut().expect("symbol row");
+            obj.remove("kind");
+            obj.remove("location");
+            if obj.get("symbolType").and_then(Value::as_str)==Some("type"){obj.remove("containerName");}
+            obj.insert("file".into(),point["file"].clone());
+            obj.insert("line".into(),point["line"].clone());
+            obj.insert("column".into(),point["column"].clone());
+        }
+        row
+    };
     let needle=simplify(term);let path_query=term.to_lowercase();
     let mut page=Page::new(offset,limit,40_000);
     if !needle.is_empty(){
-        let matches=|v:&str|simplify(v).starts_with(&needle);
+        let matches=|v:&str|match match_mode{
+            "exact"=>v==term,"prefix"=>v.starts_with(term),"contains"=>v.contains(term),
+            _=>simplify(v).starts_with(&needle)
+        };
+        let path_matches=|v:&str|{
+            let base=term.trim_end_matches('/');
+            let tail=v.strip_prefix(base).and_then(|s|s.strip_prefix('/'));
+            match match_mode{
+                "exact"=>v==term,
+                "prefix" if direct=>tail.is_some_and(|s|!s.is_empty()&&!s.contains('/')),
+                "prefix"=>v==base||tail.is_some(),
+                "contains"=>v.contains(term),
+                _=>v.to_lowercase().contains(&path_query),
+            }
+        };
         if matches!(mode,"all"|"macro"){
             pp.visit_macro_symbols(|name,l|{
-                if matches(name){page.add(||json!({"name":name,"kind":14,"location":location(ctx,l),"symbolType":"macro","symbolId":declaration_id("macro",name,&location(ctx,l))}));}
+                if matches(name)&&file_matches(l){page.add(||project(json!({"name":name,"kind":14,"location":location(ctx,l),"symbolType":"macro","symbolId":declaration_id("macro",name,&location(ctx,l))})));}
             });
         }
         if mode!="macro"{
             let mut types:Vec<_>=tree.iter_types().collect();
             types.sort_by(|a,b|a.path.cmp(&b.path));
             for ty in types{
-                if !ty.is_root()&&((mode=="all"&&matches(ty.name()))||(mode=="type"&&ty.path.to_lowercase().contains(&path_query))){
-                    page.add(||json!({"name":ty.name(),"kind":5,"path":ty.path,"containerName":ty.parent_path_str(),
-                        "location":location(ctx,ty.location),"symbolType":"type","symbolId":type_id(&ty.path)}));
+                if !ty.is_root()&&file_matches(ty.location)&&((mode=="all"&&matches(ty.name()))||(mode=="type"&&path_matches(&ty.path))){
+                    page.add(||project(json!({"name":ty.name(),"kind":5,"path":ty.path,"containerName":ty.parent_path_str(),
+                        "location":location(ctx,ty.location),"symbolType":"type","symbolId":type_id(&ty.path)})));
                 }
                 if matches!(mode,"all"|"var"){
                     let mut names:Vec<_>=ty.vars.keys().collect();names.sort_by(|a,b|a.as_str().cmp(b.as_str()));
                     for name in names{
                         if let Some(decl)=ty.vars.get(name.as_str()).and_then(|v|v.declaration.as_ref()){
-                            if matches(name.as_str()){page.add(||json!({"name":name.to_string(),"kind":8,"containerName":ty.path,
-                                "location":location(ctx,decl.location),"symbolType":"var","symbolId":declaration_id("var",name.as_str(),&location(ctx,decl.location))}));}
+                            if matches(name.as_str())&&file_matches(decl.location){page.add(||project(json!({"name":name.to_string(),"kind":8,"containerName":ty.path,
+                                "location":location(ctx,decl.location),"symbolType":"var","symbolId":declaration_id("var",name.as_str(),&location(ctx,decl.location))})));}
                         }
                     }
                 }
@@ -110,8 +155,8 @@ pub(super) fn search(ctx:&dm::Context,tree:&ObjectTree,pp:&PreprocessorIndex,q:&
                     let mut names:Vec<_>=ty.procs.keys().collect();names.sort_by(|a,b|a.as_str().cmp(b.as_str()));
                     for name in names{
                         if let Some(decl)=ty.procs.get(name.as_str()).and_then(|v|v.declaration.as_ref()){
-                            if matches(name.as_str()){page.add(||json!({"name":name.to_string(),"kind":proc_kind(ty,name.as_str()),
-                                "containerName":ty.path,"location":location(ctx,decl.location),"symbolType":"proc","definitionIndex":0,"symbolId":proc_id(&ty.path,name.as_str(),0)}));}
+                            if matches(name.as_str())&&file_matches(decl.location){page.add(||project(json!({"name":name.to_string(),"kind":proc_kind(ty,name.as_str()),
+                                "containerName":ty.path,"location":location(ctx,decl.location),"symbolType":"proc","definitionIndex":0,"symbolId":proc_id(&ty.path,name.as_str(),0)})));}
                         }
                     }
                 }
@@ -120,5 +165,10 @@ pub(super) fn search(ctx:&dm::Context,tree:&ObjectTree,pp:&PreprocessorIndex,q:&
     }
     let mut result=page.meta();
     result["items"]=json!(page.items);
+    result["matchMode"]=json!(match_mode);
+    result["directOnly"]=json!(direct);
+    result["compact"]=json!(compact);
+    result["fileFilter"]=json!(file);
+    result["coverage"]=json!("Type path prefix/directOnly use lexical slash segments, not semantic inheritance. File filter uses retained declaration/type anchor location; reopened type locations may differ.");
     Ok(result)
 }
