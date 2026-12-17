@@ -2539,6 +2539,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         held_request_id=seq
         p.stdin.write(json.dumps(dict(jsonrpc="2.0",id=held_request_id,method="tools/call",
             params=dict(name="dm_get_diagnostics",arguments=dict(mode="parse",timeoutSeconds=300))))+"\n");p.stdin.flush()
+        time.sleep(.3)
         rejected_concurrency=None
         concurrency_deadline=time.monotonic()+5
         while time.monotonic()<concurrency_deadline:

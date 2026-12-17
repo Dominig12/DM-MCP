@@ -44,11 +44,40 @@ using var overInput=new ChunkedStream(Bytes("\"1234567\"\n"),2);
 await Reject<InvalidDataException>(async()=>{await new NativeJsonFrames(overInput,Stream.Null,8).Read(default);});
 using var partialInput=new MemoryStream(Bytes("{}"));
 await Reject<EndOfStreamException>(async()=>{await new NativeJsonFrames(partialInput,Stream.Null).Read(default);});
+using var repeatedPartialInput=new MemoryStream(Bytes("{}"));
+var repeatedPartial=new NativeJsonFrames(repeatedPartialInput,Stream.Null);
+await Reject<EndOfStreamException>(async()=>{await repeatedPartial.Read(default);});
+await Reject<InvalidOperationException>(async()=>{await repeatedPartial.Read(default);});
 using var malformedInput=new MemoryStream(Bytes("{oops}\n"));
 await Reject<JsonException>(async()=>{await new NativeJsonFrames(malformedInput,Stream.Null).Read(default);});
+using var malformedAgainInput=new MemoryStream(Bytes("{oops}\n{\"x\":1}\n"));
+var malformedAgain=new NativeJsonFrames(malformedAgainInput,Stream.Null);
+await Reject<JsonException>(async()=>{await malformedAgain.Read(default);});
+await Reject<InvalidOperationException>(async()=>{await malformedAgain.Read(default);});
+var accumulatedMalformed=new NativeJsonFrames(new ChunkedStream(Bytes("{oops}\n{\"x\":1}\n"),2),Stream.Null);
+await Reject<JsonException>(async()=>{await accumulatedMalformed.Read(default);});
+await Reject<InvalidOperationException>(async()=>{await accumulatedMalformed.Read(default);});
+var oversizedAgain=new NativeJsonFrames(new ChunkedStream(Bytes("\"1234567\"\n"),2),Stream.Null,8);
+await Reject<InvalidDataException>(async()=>{await oversizedAgain.Read(default);});
+await Reject<InvalidOperationException>(async()=>{await oversizedAgain.Read(default);});
+using var cleanEofInput=new MemoryStream();
+var cleanEof=new NativeJsonFrames(cleanEofInput,Stream.Null);
+await Reject<EndOfStreamException>(async()=>{await cleanEof.Read(default);});
+await Reject<EndOfStreamException>(async()=>{await cleanEof.Read(default);});
+using var failedWriteOutput=new FailSecondWriteStream();
+var failedWriteFrames=new NativeJsonFrames(Stream.Null,failedWriteOutput);
+await Reject<IOException>(()=>failedWriteFrames.Write(new {x=1},default));
+await Reject<InvalidOperationException>(()=>failedWriteFrames.Write(new {x=2},default));
+Check(failedWriteOutput.WriteCalls==2,"Poisoned write reached the output stream again");
+Check(JsonSerializer.SerializeToElement(failedWriteFrames.Traffic()).GetProperty("queryCount").GetInt64()==0,"Failed write counted as a query");
 using var writeLimit=new MemoryStream();
 await Reject<InvalidDataException>(()=>new NativeJsonFrames(Stream.Null,writeLimit,8).Write("1234567",default));
 Check(writeLimit.Length==0,"Oversized request partially written");
+using var recoverRequestOutput=new MemoryStream();
+var recoverRequestFrames=new NativeJsonFrames(Stream.Null,recoverRequestOutput,8);
+await Reject<InvalidDataException>(()=>recoverRequestFrames.Write("1234567",default));
+await recoverRequestFrames.Write("x",default);
+Check(recoverRequestOutput.ToArray()[^1]==(byte)'\n',"Rejected oversized request poisoned the output stream");
 using var canceled=new CancellationTokenSource();
 canceled.Cancel();
 await Reject<OperationCanceledException>(async()=>{await buffered.Read(canceled.Token);});
@@ -104,4 +133,15 @@ sealed class ChunkedStream(byte[] data,int chunk):MemoryStream(data)
 {
     public override ValueTask<int> ReadAsync(Memory<byte> buffer,CancellationToken cancellationToken=default)
         =>base.ReadAsync(buffer[..Math.Min(chunk,buffer.Length)],cancellationToken);
+}
+
+sealed class FailSecondWriteStream:MemoryStream
+{
+    internal int WriteCalls;
+    public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer,CancellationToken cancellationToken=default)
+    {
+        WriteCalls++;
+        if(WriteCalls==2)return ValueTask.FromException(new IOException("simulated request flush failure"));
+        return base.WriteAsync(buffer,cancellationToken);
+    }
 }
