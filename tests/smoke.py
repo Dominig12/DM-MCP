@@ -553,6 +553,13 @@ try:
     assert files["probe.dm"] == "observed_in_active_includes" and files["unused.dm"] == "not_observed", inventory
     inv_page = call(295, "dm_list_project_files", dict(extension="dm", classifyIncludes=True, limit=1, expectedSnapshot=inventory["snapshot"], expectedRevision=inventory["revision"]))
     assert inv_page["files"]["items"] == inventory["files"]["items"][:1], inv_page
+    glob_inventory=call(1790,"dm_list_project_files",dict(include=["*.dme"]))
+    assert glob_inventory["files"]["total"]==1 and glob_inventory["files"]["items"][0]["file"]=="probe.dme",glob_inventory
+    glob_dm=call(1791,"dm_list_project_files",dict(include=["*.dm"],exclude=["unused.dm"],extension="dm"))
+    assert glob_dm["files"]["total"]>=1 and all(v["file"]!="unused.dm" and v["file"].endswith(".dm") for v in glob_dm["files"]["items"]),glob_dm
+    assert sum(v["files"] for v in glob_dm["filteredTotals"])==glob_dm["files"]["total"],glob_dm
+    no_inventory=call(1792,"dm_list_project_files",dict(include=["not-present/**"]))
+    assert no_inventory["files"]["total"]==0,no_inventory
     paths = call(296, "dm_validate_resource_paths", dict(query="probe.dmi"))
     assert any(v["resource"] == "probe.dmi" and any(p["status"] == "found" for p in v["probes"]) for v in paths["resources"]["items"]), paths
     state = call(297, "dm_validate_icon_state", dict(file="probe.dmi", state="idle"))

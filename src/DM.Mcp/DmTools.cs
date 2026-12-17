@@ -50,9 +50,9 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> Refresh(CancellationToken cancellationToken = default)
         => workspace.IndexStatus(true, cancellationToken);
 
-    [McpServerTool(Name = "dm_list_project_files"), Description("Inventory BYOND project files and totals by extension. Optional active include membership for the current page; not observed does not mean unused. Bounded traversal without following links.")]
-    public Task<string> ProjectFiles(string extension = "", string query = "", bool classifyIncludes = false, int offset = 0, int limit = 30, string? expectedSnapshot = null, long? expectedRevision = null, CancellationToken cancellationToken = default)
-        => ProjectInventory.List(workspace, extension, query, classifyIncludes, offset, limit, expectedSnapshot, expectedRevision, cancellationToken);
+    [McpServerTool(Name = "dm_list_project_files"), Description("Inventory BYOND project files and totals by extension. include/exclude repository-relative globs combine with extension and query before pagination; filteredTotals describe matches, totals describe inventory. Optional active include membership for current page (may cold-start the semantic worker); not observed does not mean unused. Bounded traversal without following links.")]
+    public Task<string> ProjectFiles(string extension = "", string query = "", bool classifyIncludes = false, int offset = 0, int limit = 30, string? expectedSnapshot = null, long? expectedRevision = null, string[]? include=null, string[]? exclude=null, CancellationToken cancellationToken = default)
+        => ProjectInventory.List(workspace, extension, query, classifyIncludes, offset, limit, expectedSnapshot, expectedRevision, cancellationToken,include,exclude);
 
     [McpServerTool(Name = "dm_get_file_dependencies"), Description("Traverse active resolved include dependencies or reverse dependents with shortest witness paths, bounded depth and scan size. Read-only and paginated.")]
     public Task<string> FileDependencies(string file, string direction = "outgoing", int maxDepth = 16, int offset = 0, int limit = 30, long? expectedRevision = null, CancellationToken cancellationToken = default)
@@ -134,9 +134,9 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> EvaluateConstant(string expression, CancellationToken cancellationToken = default)
         => workspace.Graph("const_eval", "", expression, false, 0, 1, cancellationToken);
 
-    [McpServerTool(Name = "dm_get_type_context"), Description("Get actual semantic parent_type ancestry and paginated effective vars/procs with declaring or overriding owner and source location. Uses native SpacemanDMM tree.")]
-    public Task<string> Context(string path, int offset = 0, int limit = 30, long? expectedRevision = null, CancellationToken cancellationToken = default)
-        => workspace.Graph("context", path, null, false, offset, limit, cancellationToken, expectedRevision: expectedRevision);
+    [McpServerTool(Name = "dm_get_type_context"), Description("Get actual semantic parent_type ancestry and paginated effective vars/procs. Own declarations and overrides first by default; declaredOnly selects own members including overrides, nameFilter is case-insensitive substring, includeBuiltins=false hides builtin effective locations, sort ownFirst or name. Uses retained native SpacemanDMM tree. Ancestry locations are retained tree anchors, not necessarily original declarations.")]
+    public Task<string> Context(string path, int offset = 0, int limit = 30, long? expectedRevision = null, bool declaredOnly=false,string? nameFilter=null,bool includeBuiltins=false,string sort="ownFirst",CancellationToken cancellationToken = default)
+        => workspace.Graph("context", path, JsonSerializer.Serialize(new{declaredOnly,nameFilter,includeBuiltins,sort}), false, offset, limit, cancellationToken, expectedRevision: expectedRevision);
 
     [McpServerTool(Name = "dm_get_proc_context"), Description("Get effective proc or verb by type path and name, parameters, declaration, implementation chain including same-type overrides and immediate parent proc target. Does not assert that a body actually calls parent.")]
     public Task<string> ProcContext(string path, string name, int offset = 0, int limit = 20, long? expectedRevision = null, CancellationToken cancellationToken = default)
@@ -260,12 +260,16 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> Overrides(string path, string name, int offset = 0, int limit = 30, long? expectedRevision = null, CancellationToken cancellationToken = default)
         => workspace.Graph("overrides", path, name, false, offset, limit, cancellationToken, expectedRevision: expectedRevision);
 
-    [McpServerTool(Name = "dm_document_symbols"), Description("List semantic symbols for a .dm source file relative to the project root.")]
-    public Task<string> Symbols(string file, int offset = 0, int limit = 30, long? expectedRevision = null, CancellationToken cancellationToken = default)
+    [McpServerTool(Name = "dm_document_symbols"), Description("List active source annotations for a .dm file. Native outline defaults to excluding locals; kinds filters type/proc/var/local/macro, declaredOnly keeps source-verified members, compact omits duplicate range locations, includeDiagnostics returns bounded annotation-branch diagnostic messages. Filters require native navigation.")]
+    public Task<string> Symbols(string file, int offset = 0, int limit = 30, long? expectedRevision = null, bool? includeLocals=null,string[]? kinds=null,bool declaredOnly=false,bool compact=false,bool includeDiagnostics=false,CancellationToken cancellationToken = default)
     {
         var full = workspace.FileInRoot(file, ".dm");
+        if(kinds is not null&&(kinds.Length>5||kinds.Any(k=>k is not ("type" or "proc" or "var" or "local" or "macro"))))
+            throw new ArgumentException("Invalid document symbol kinds.");
         if(workspace.Options.NavigationBackend=="native")
-            return workspace.Graph("native_document",full,null,false,offset,limit,cancellationToken,expectedRevision:expectedRevision);
+            return workspace.Graph("native_document",full,JsonSerializer.Serialize(new{includeLocals=includeLocals??false,kinds,declaredOnly,compact,includeDiagnostics}),false,offset,limit,cancellationToken,expectedRevision:expectedRevision);
+        if(includeLocals.HasValue||kinds is not null||declaredOnly||compact||includeDiagnostics)
+            throw new ArgumentException("Document symbol filters require native navigation.");
         return workspace.Semantic("textDocument/documentSymbol", new { textDocument = new { uri = new Uri(full).AbsoluteUri } }, full, offset, limit, cancellationToken,expectedRevision:expectedRevision);
     }
 

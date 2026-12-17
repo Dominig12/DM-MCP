@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Security.Cryptography;
+using Microsoft.Extensions.FileSystemGlobbing;
 
 internal static class ProjectInventory
 {
@@ -11,8 +12,9 @@ internal static class ProjectInventory
     private static readonly HashSet<string> SkippedDirectories = new(StringComparer.OrdinalIgnoreCase)
     { ".git", ".svn", ".hg", "node_modules", ".vs", ".idea", "bin", "obj", ".cache" };
     private sealed record Entry(string file, string extension, long bytes);
-    internal static async Task<string> List(Workspace workspace, string extension, string query, bool classifyIncludes, int offset, int limit, string? expectedSnapshot, long? expectedRevision, CancellationToken token)
+    internal static async Task<string> List(Workspace workspace, string extension, string query, bool classifyIncludes, int offset, int limit, string? expectedSnapshot, long? expectedRevision, CancellationToken token, string[]? include=null, string[]? exclude=null)
     {
+        var matcher=RepositorySurvey.Globs(include,exclude);
         if (extension.Length != 0 && !Extensions.Contains(extension.StartsWith('.') ? extension : "." + extension))
             throw new ArgumentException("Unsupported inventory extension.");
         if (extension.Length != 0 && !extension.StartsWith('.')) extension = "." + extension;
@@ -56,7 +58,7 @@ internal static class ProjectInventory
         if (expectedSnapshot is not null && !string.Equals(expectedSnapshot,snapshot,StringComparison.OrdinalIgnoreCase))
             return JsonSerializer.Serialize(new { error = "Inventory changed; restart pagination.", snapshot });
         var matches = entries.Where(e => (extension.Length == 0 || e.extension.Equals(extension,StringComparison.OrdinalIgnoreCase))
-            && e.file.Contains(query,StringComparison.OrdinalIgnoreCase)).ToArray();
+            && e.file.Contains(query,StringComparison.OrdinalIgnoreCase)&&matcher.Match(e.file).HasMatches).ToArray();
         var start = Math.Clamp(offset,0,matches.Length);
         var page = matches.Skip(start).Take(Math.Clamp(limit,1,100)).ToArray();
         var membership = new Dictionary<string,bool>(StringComparer.Ordinal);
@@ -74,7 +76,8 @@ internal static class ProjectInventory
             membership = root.GetProperty("files").EnumerateArray().ToDictionary(v=>v.GetProperty("file").GetString()!,v=>v.GetProperty("observedInIncludes").GetBoolean(),StringComparer.Ordinal);
         }
         return JsonSerializer.Serialize(new {
-            snapshot, revision, semanticPartial, activeDme, examined, skipped, inaccessible, truncated,
+            snapshot, revision, semanticPartial, activeDme, examined, skipped, inaccessible, truncated, include, exclude,
+            filteredTotals = matches.GroupBy(e=>e.extension).OrderBy(g=>g.Key).Select(g=>new { extension=g.Key, files=g.Count(), bytes=g.Sum(e=>e.bytes) }),
             totals = entries.GroupBy(e=>e.extension).OrderBy(g=>g.Key).Select(g=>new { extension=g.Key, files=g.Count(), bytes=g.Sum(e=>e.bytes) }),
             files = new { total=matches.Length, offset=start, nextOffset=start+page.Length<matches.Length?(int?)(start+page.Length):null,
                 items=page.Select(e=>new { e.file,e.extension,e.bytes, inclusion=!classifyIncludes?"not_checked":

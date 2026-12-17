@@ -56,7 +56,7 @@ internal static class RepositorySurvey
         RefactoringText.RejectLinkedPath(full);
         return full;
     }
-    private static Matcher Globs(string[]? include,string[]? exclude)
+    internal static Matcher Globs(string[]? include,string[]? exclude)
     {
         var matcher=new Matcher(OperatingSystem.IsWindows()?StringComparison.OrdinalIgnoreCase:StringComparison.Ordinal);
         var patterns=include is {Length:>0}?include:new[]{"**/*"};

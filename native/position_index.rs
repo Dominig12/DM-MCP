@@ -17,6 +17,7 @@ struct FileAnnotations {
     annotations:AnnotationTree,
     key:PathBuf,
     errors:usize,
+    diagnostic_items:Vec<Value>,
     branch_includes:bool,
     source:Vec<u8>,
     line_starts:Vec<usize>,
@@ -748,6 +749,20 @@ fn symbol_id(v:&Value)->Option<String>{
         _=>None,
     }
 }
+fn document_var_owner<'a>(tree:&'a ObjectTree,f:&FileAnnotations,start:dm::Location,end:dm::Location,parts:&[Ident])->Option<TypeRef<'a>>{
+    let name=parts.last()?.as_str();
+    let within=|l:dm::Location|l.file==f.file&&start<=l&&l<=end;
+    let mut found=None;
+    for count in 0..parts.len(){
+        let Some(ty)=type_for(tree,&parts[..count]) else{continue;};
+        let Some(v)=ty.get().vars.get(name) else{continue;};
+        if within(v.value.location)||v.declaration.as_ref().is_some_and(|d|within(d.location)){
+            if found.is_some(){return None;}
+            found=Some(ty);
+        }
+    }
+    found
+}
 fn document_symbol_id(ctx:&dm::Context,tree:&ObjectTree,f:&FileAnnotations,start:dm::Location,end:dm::Location,a:&Annotation)->Option<String>{
     match a{
         Annotation::TreeBlock(parts)=>type_for(tree,parts).map(|t|type_id(&t.path)),
@@ -761,17 +776,9 @@ fn document_symbol_id(ctx:&dm::Context,tree:&ObjectTree,f:&FileAnnotations,start
         }
         Annotation::Variable(parts)=>{
             let name=parts.last()?.as_str();
-            let within=|location:dm::Location|location.file==f.file&&start<=location&&location<=end;
-            let mut found=None;
-            for count in 0..parts.len(){
-                let Some(ty)=type_for(tree,&parts[..count]) else{continue;};
-                let Some(v)=ty.get().vars.get(name) else{continue;};
-                if within(v.value.location)||ty.get_var_declaration(name).is_some_and(|d|within(d.location)){
-                    if found.is_some(){return None;}
-                    found=symbol_id(&var_value(ctx,ty,name,v.value.location,"field_declaration"));
-                }
-            }
-            found
+            let ty=document_var_owner(tree,f,start,end,parts)?;
+            let v=ty.get().vars.get(name)?;
+            symbol_id(&var_value(ctx,ty,name,v.value.location,"field_declaration"))
         }
         Annotation::LocalVarScope(_,name)=>declaration_id("local",name,&loc(ctx,start)),
         Annotation::MacroDefinition(name)=>declaration_id("macro",name,&loc(ctx,start)),
@@ -1145,10 +1152,14 @@ impl PositionIndex{
         drop(pp);
         let branch_ms=branch_started.elapsed().as_secs_f64()*1000.0;
         let errors=branch_ctx.errors().len().saturating_sub(before);
+        let diagnostic_items=branch_ctx.errors().iter().skip(before).take(20).map(|e|json!({
+            "severity":e.severity().to_string(),"code":e.errortype(),"location":loc(&branch_ctx,e.location()),
+            "message":bounded(e.description(),1000)
+        })).collect();
         self.annotation_loads+=1;
         self.last_cache_hit=false;
         self.last_load_ms=branch_ms;
-        self.cached=Some(FileAnnotations{file:id,context:branch_ctx,annotations,key:requested,errors,branch_includes,source:bytes,line_starts});
+        self.cached=Some(FileAnnotations{file:id,context:branch_ctx,annotations,key:requested,errors,diagnostic_items,branch_includes,source:bytes,line_starts});
         Ok(self.cached.as_ref().unwrap())
     }
     // ObjectTree retains one type location. Independently inventory
@@ -1783,6 +1794,11 @@ impl PositionIndex{
         let f=self.load(ctx,history,path)?;
         let ctx=&f.context;
         if q["method"]=="native_document"{
+            let options:Value=serde_json::from_str(q["name"].as_str().unwrap_or("{}")).map_err(|e|e.to_string())?;
+            let include_locals=options["includeLocals"].as_bool().unwrap_or(false);
+            let declared_only=options["declaredOnly"].as_bool().unwrap_or(false);
+            let compact=options["compact"].as_bool().unwrap_or(false);
+            let kinds=options["kinds"].as_array();
             let start=dm::Location{file:f.file,line:1,column:1};
             let end=dm::Location{file:f.file,line:u32::MAX,column:u16::MAX};
             let mut rows=Vec::new();
@@ -1796,20 +1812,33 @@ impl PositionIndex{
                     Annotation::MacroDefinition(name)=>("macro",name.to_string(),None),
                     _=>continue
                 };
+                if kind=="local"&&!include_locals{continue;}
+                if kinds.is_some_and(|ks|!ks.iter().any(|k|k.as_str()==Some(kind))){continue;}
                 let symbol_id=document_symbol_id(ctx,tree,f,span.start,span.end,a);
-                rows.push((span.start,span.end,kind,name,path,symbol_id));
+                let owner_path=match a{
+                    Annotation::Variable(p)=>document_var_owner(tree,f,span.start,span.end,p).map(|t|owner(t).to_owned()),
+                    Annotation::ProcHeader(p,_)=>proc_owner(tree,p).map(|(t,_)|owner(t).to_owned()),
+                    _=>None,
+                };
+                if declared_only&&matches!(kind,"var"|"proc")&&symbol_id.is_none(){continue;}
+                let path=if kind=="var"||kind=="proc"{owner_path.clone()}else{path};
+                rows.push((span.start,span.end,kind,name,path,symbol_id,owner_path));
             }
             rows.sort();rows.dedup();
             let total=rows.len();let start=offset.min(total);let mut bytes=0;
-            let items:Vec<_>=rows.into_iter().skip(start).take(limit).map(|(a,b,kind,name,path,symbol_id)|json!({
-                "kind":kind,"name":name,"path":path,"symbolId":symbol_id,
-                "location":loc(ctx,a),"range":{"start":loc(ctx,a),"endInclusive":loc(ctx,b)}
-            })).take_while(|v|{bytes+=v.to_string().len();bytes<=80_000}).collect();
+            let items:Vec<_>=rows.into_iter().skip(start).take(limit).map(|(a,b,kind,name,path,symbol_id,owner_path)|{
+                let mut row=json!({"kind":kind,"name":name,"path":path,"owner":owner_path,"symbolId":symbol_id,"location":loc(ctx,a)});
+                if compact{row["endLine"]=json!(b.line);}
+                else{row["range"]=json!({"start":loc(ctx,a),"endInclusive":loc(ctx,b)});}
+                row
+            }).take_while(|v|{bytes+=v.to_string().len();bytes<=80_000}).collect();
             let next=start+items.len();
             return Ok(json!({"file":path,"total":total,"offset":start,"returned":items.len(),
                 "nextOffset":if next<total&&next>start{Some(next)}else{None},"oversizedItem":next==start&&start<total,
                 "items":items,"annotationCount":f.annotations.len(),"annotationDiagnostics":f.errors,
-                "coverage":"Flat source annotations for active preprocessor branch; ranges are inclusive. Tree blocks and var paths reflect syntactic annotations."}));
+                "annotationDiagnosticItems":if options["includeDiagnostics"].as_bool().unwrap_or(false){Some(&f.diagnostic_items)}else{None},
+                "annotationDiagnosticsTruncated":f.errors>f.diagnostic_items.len(),
+                "coverage":"Active-branch source annotations; locals opt-in. Member paths are verified object-tree owners where available, not declaration syntax. declaredOnly excludes unresolved member annotations; reopened type blocks may still appear. Branch diagnostics are distinct from full project parse errors."}));
         }
         let point:Value=serde_json::from_str(q["name"].as_str().unwrap_or("{}")).map_err(|e|e.to_string())?;
         if q["method"]=="native_source_origin"{

@@ -929,6 +929,12 @@ fn query<'a>(ctx: &'a dm::Context, tree: &'a ObjectTree, q: &Value, errors: usiz
         "var_context" | "var_list" => constant_values::query(ctx,tree,q,offset,limit)?,
         "callees" | "dispatch_targets" | "control_flow" | "signature_change" => call_analysis::query(ctx,tree,q,offset,limit,reverse)?,
         "context" => {
+            let options:Value=serde_json::from_str(q["name"].as_str().unwrap_or("{}")).map_err(|e|e.to_string())?;
+            let declared_only=options["declaredOnly"].as_bool().unwrap_or(false);
+            let include_builtins=options["includeBuiltins"].as_bool().unwrap_or(false);
+            let name_filter=options["nameFilter"].as_str().unwrap_or("").to_lowercase();
+            let sort=options["sort"].as_str().unwrap_or("ownFirst");
+            if name_filter.len()>512||!matches!(sort,"ownFirst"|"name"){return Err("Invalid member filter or sort".into());}
             let ancestors=chain(ty)?;
             let ancestry:Vec<_>=ancestors.iter().map(|t|json!({
                 "path":t.path,"parentType":t.parent_type_without_root().map(|p|p.path.clone()),
@@ -946,8 +952,18 @@ fn query<'a>(ctx: &'a dm::Context, tree: &'a ObjectTree, q: &Value, errors: usiz
                     if !effective.contains_key(&key) { if let Some(v)=member(ctx,t,name.as_ref(),true) {effective.insert(key,v);} }
                 }
             }
-            json!({"path":path,"symbolId":position_index::type_id(&ty.path),
-                "ancestry":ancestry,"members":page(effective.into_values().collect(),offset,limit)})
+            let mut rows:Vec<_>=effective.into_values().filter(|v|{
+                (!declared_only||v["owner"].as_str()==Some(ty.path.as_str()))&&
+                (include_builtins||v["location"]["file"].as_str()!=Some("(builtins)"))&&
+                v["name"].as_str().is_some_and(|n|n.to_lowercase().contains(&name_filter))
+            }).collect();
+            rows.sort_by(|a,b|{
+                let own=|v:&Value|v["owner"].as_str()==Some(ty.path.as_str());
+                let priority=if sort=="ownFirst"{own(b).cmp(&own(a))}else{std::cmp::Ordering::Equal};
+                priority.then_with(||a["name"].as_str().cmp(&b["name"].as_str())).then_with(||a["kind"].as_str().cmp(&b["kind"].as_str()))
+            });
+            json!({"path":path,"symbolId":position_index::type_id(&ty.path),"ancestryLocationKind":"retained_tree_anchor",
+                "ancestry":ancestry,"declaredOnly":declared_only,"includeBuiltins":include_builtins,"sort":sort,"members":page(rows,offset,limit)})
         },
         "proc" => {
             let name=q["name"].as_str().ok_or("Missing procedure name")?;

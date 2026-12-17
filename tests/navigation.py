@@ -240,6 +240,10 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert doc_second["items"]==doc["items"][1:2],doc_second
         stale_doc=call("dm_document_symbols",file="probe.dm",limit=1,expectedRevision=doc["revision"]+1)
         assert "error" in stale_doc,stale_doc
+        outline=call("dm_document_symbols",file="probe.dm",kinds=["proc","type"],declaredOnly=True,compact=True,includeDiagnostics=True,limit=100)
+        assert outline["items"] and all(v["kind"] in ("proc","type") and "range" not in v and "endLine" in v for v in outline["items"]),outline
+        assert isinstance(outline["annotationDiagnosticItems"],list),outline
+        assert all(v["kind"]!="local" for v in doc["items"]),doc
         full_tree=call("dm_get_type",path="/datum/probe",limit=100)
         probe_proc_tree=next(v for v in full_tree["procs"] if v["name"]=="probe_run")
         invoke_tree=next(v for v in full_tree["procs"] if v["name"]=="invoke_probe")
@@ -282,6 +286,9 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert context_page["members"]["nextOffset"]==1,context_page
         context_second=call("dm_get_type_context",path="/datum/probe",limit=1,offset=1,expectedRevision=context_page["revision"])
         assert context_second["members"]["items"]==type_context["members"]["items"][1:2],context_second
+        own=call("dm_get_type_context",path="/datum/probe",declaredOnly=True,nameFilter="probe",limit=100)
+        assert own["members"]["items"] and all(v["owner"]=="/datum/probe" and "probe" in v["name"].lower() for v in own["members"]["items"]),own
+        assert type_context["members"]["items"][0]["owner"]=="/datum/probe",type_context
         stale_context=call("dm_get_type_context",path="/datum/probe",expectedRevision=type_context["revision"]+1)
         assert "error" in stale_context,stale_context
         subtypes=call("dm_find_subtypes",path="/datum/probe",limit=100)
