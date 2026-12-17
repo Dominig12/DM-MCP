@@ -21,8 +21,13 @@ with tempfile.TemporaryDirectory() as temp:
     if real:
         fixture = Path(__file__).resolve().parent / "fixtures" / "control_flow_labels.dm"
         (root / fixture.name).write_bytes(fixture.read_bytes())
+        exceptions_fixture = Path(__file__).resolve().parent / "fixtures" / "interprocedural_exceptions.dm"
+        (root / exceptions_fixture.name).write_bytes(exceptions_fixture.read_bytes())
         (root / "probe.dm").write_text('/datum/proc/runtime_probe()\n    return 1\n\n/proc/profile_probe()\n    var/total = 0\n    for(var/i in 1 to 1000)\n        total += i\n    return total\n\n/world/New()\n    ..()\n    if(control_flow_labels_verified() != 1)\n        CRASH("DM_MCP_LABELS_FAILED verification did not return")\n    world.log << "DM_MCP_LABELS_VERIFIED"\n    world.Profile(PROFILE_START)\n    for(var/i in 1 to 20)\n        profile_probe()\n    var/profile_data = world.Profile(PROFILE_STOP, format="json")\n    text2file(profile_data, "native_profile.json")\n    world.log << "DM_MCP_RUNTIME_READY"\n    spawn(1)\n        var/datum/missing = null\n        missing.runtime_probe()\n', encoding="utf-8")
-        (root / "probe.dme").write_text('#include "control_flow_labels.dm"\n#include "probe.dm"\n', encoding="utf-8")
+        probe_source = (root / "probe.dm").read_text(encoding="utf-8")
+        probe_source = probe_source.replace('    world.log << "DM_MCP_LABELS_VERIFIED"', '    if(interprocedural_exceptions_verified() != 1)\n        CRASH("DM_MCP_EXCEPTIONS_FAILED verification did not return")\n    world.log << "DM_MCP_LABELS_VERIFIED"', 1)
+        (root / "probe.dm").write_text(probe_source, encoding="utf-8")
+        (root / "probe.dme").write_text('#include "control_flow_labels.dm"\n#include "interprocedural_exceptions.dm"\n#include "probe.dm"\n', encoding="utf-8")
         subprocess.run(["DreamMaker", "probe.dme"], cwd=root, check=True, timeout=60)
         assert artifact.is_file()
     else:

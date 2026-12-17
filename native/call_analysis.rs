@@ -912,6 +912,7 @@ impl SummaryExit{
         }
     }
 }
+#[derive(Clone)]
 struct SummaryThrow{values:BTreeMap<String,u32>,control:u32,value:u32}
 impl SummaryThrow{
     fn merge(target:&mut Option<Self>,mut source:Self,visible:Option<&BTreeMap<String,u32>>){
@@ -928,21 +929,70 @@ impl SummaryThrow{
 struct SummaryBlock{returns:u32,falls_through:bool,may_return:bool,control:u32,
     breaks:Option<SummaryExit>,continues:Option<SummaryExit>,
     throws:Option<SummaryThrow>,may_crash:bool}
+#[derive(Clone,Copy,Default,PartialEq,Eq)]
+struct SummaryChannels{
+    normal:bool,
+    return_mask:u32,
+    throw:bool,
+    throw_mask:u32,
+    crash:bool,
+}
+impl SummaryChannels{
+    fn bottom()->Self{Self::default()}
+    fn join_monotone(self,previous:Self)->Self{
+        Self{
+            normal:self.normal||previous.normal,
+            return_mask:self.return_mask|previous.return_mask,
+            throw:self.throw||previous.throw,
+            throw_mask:self.throw_mask|previous.throw_mask,
+            crash:self.crash||previous.crash,
+        }
+    }
+}
+#[derive(Clone)]
+struct ExprOutcome{
+    value:u32,
+    normal:bool,
+    throws:Option<SummaryThrow>,
+    crash:bool,
+}
+impl ExprOutcome{
+    fn pure(value:u32)->Self{Self{value,normal:true,throws:None,crash:false}}
+}
 #[derive(Clone)]
 struct ProcedureSummary{
     params:Vec<String>,
     parameter_count:usize,
-    result:Result<u32,&'static str>,
+    result:Result<SummaryChannels,&'static str>,
     calls:BTreeSet<Key>,
 }
 impl ProcedureSummary{
     fn value(&self,key:&Key)->Value{
-        let (status,reason,indices)=match self.result{
-            Ok(mask)=>("analyzed",None,Some((0..self.params.len()).filter(|&i|mask&(1u32<<i)!=0).collect::<Vec<_>>())),
-            Err(reason)=>("unsupported",Some(reason),None),
+        let indices=|mask:u32| (0..self.params.len()).filter(|&i|mask&(1u32<<i)!=0).collect::<Vec<_>>();
+        let (status,reason,return_indices,throw_indices,channels)=match self.result{
+            Ok(found)=>{
+                let observed=|value:bool|if value{"observed"}else{"not_observed"};
+                ("analyzed",None,Some(indices(found.return_mask)),Some(indices(found.throw_mask)),json!({
+                    "normalReturn":{"status":observed(found.normal),"parameterIndices":indices(found.return_mask)},
+                    "explicitThrow":{"status":observed(found.throw),"parameterIndices":indices(found.throw_mask)},
+                    "crash":{"status":observed(found.crash)},
+                    "unknownExceptional":{"status":"unmodeled","possible":true,
+                        "reason":"Implicit runtime exceptions, dynamic dispatch and unmodeled effects are outside this summary."}
+                }))
+            }
+            Err(reason)=>{
+                let unsupported=||json!({"status":"unsupported","parameterIndices":null});
+                ("unsupported",Some(reason),None,None,json!({
+                    "normalReturn":unsupported(),
+                    "explicitThrow":unsupported(),
+                    "crash":{"status":"unsupported"},
+                    "unknownExceptional":{"status":"unmodeled","possible":true}
+                }))
+            }
         };
         json!({"procedure":key.value(),"status":status,"reason":reason,
-            "parameters":self.params,"parameterCount":self.parameter_count,"returnParameterIndices":indices,
+            "parameters":self.params,"parameterCount":self.parameter_count,"returnParameterIndices":return_indices,
+            "throwParameterIndices":throw_indices,"completionChannels":channels,
             "directCallees":self.calls.iter().map(Key::value).collect::<Vec<_>>(),
             "sideEffectsAnalyzed":false})
     }
@@ -960,7 +1010,7 @@ struct SummaryAnalysis<'a>{
     limits:BTreeSet<&'static str>,
 }
 impl<'a> SummaryAnalysis<'a>{
-    fn visit(&mut self,p:ProcRef<'a>,depth:usize)->Result<u32,&'static str>{
+    fn visit(&mut self,p:ProcRef<'a>,depth:usize)->Result<SummaryChannels,&'static str>{
         let key=Key::of(p);
         // During discovery a backedge starts at bottom. During replay
         // all calls read the previous round's immutable summary table.
@@ -968,7 +1018,7 @@ impl<'a> SummaryAnalysis<'a>{
             self.hits+=1;
             return self.memo.get(&key).map(|s|s.result).unwrap_or(Err("summary_graph_incomplete"));
         }
-        if self.active.contains(&key){self.recursive=true;return Ok(0);}
+        if self.active.contains(&key){self.recursive=true;return Ok(SummaryChannels::bottom());}
         if depth>=MAX_SUMMARY_DEPTH{self.limits.insert("call_depth");return Err("call_depth");}
         if let Some(summary)=self.memo.get(&key){self.hits+=1;return summary.result;}
         if self.memo.len()+self.active.len()>=MAX_SUMMARY_PROCS{
@@ -1022,7 +1072,7 @@ impl<'a> SummaryAnalysis<'a>{
                 if let Ok(old)=previous.result{
                     let mut calls=BTreeSet::new();
                     let result=if let Some(p)=find(self.tree,&key){
-                        self.body(p,&previous.params,0,&mut calls).map(|mask|mask|old)
+                        self.body(p,&previous.params,0,&mut calls).map(|channels|channels.join_monotone(old))
                     }else{Err("summary_graph_incomplete")};
                     changed|=result!=previous.result;
                     previous.result=result;
@@ -1041,7 +1091,7 @@ impl<'a> SummaryAnalysis<'a>{
             }
         }
     }
-    fn body(&mut self,p:ProcRef<'a>,params:&[String],depth:usize,calls:&mut BTreeSet<Key>)->Result<u32,&'static str>{
+    fn body(&mut self,p:ProcRef<'a>,params:&[String],depth:usize,calls:&mut BTreeSet<Key>)->Result<SummaryChannels,&'static str>{
         if p.is_varargs(){return Err("varargs");}
         if p.get().parameters.len()>MAX_BOUNDARY_ARGS{return Err("parameter_capacity");}
         let mut env=BTreeMap::new();
@@ -1054,8 +1104,14 @@ impl<'a> SummaryAnalysis<'a>{
         let mut statements=0;
         let result=self.block_summary(p,code,&mut env,depth,0,0,false,&mut statements,calls)?;
         if result.breaks.is_some()||result.continues.is_some(){return Err("jump_outside_loop");}
-        if result.falls_through||!result.may_return{return Err("no_explicit_final_return");}
-        Ok(result.returns)
+        if result.falls_through{return Err("no_explicit_final_return");}
+        Ok(SummaryChannels{
+            normal:result.may_return,
+            return_mask:result.returns,
+            throw:result.throws.is_some(),
+            throw_mask:result.throws.as_ref().map_or(0,|throw|throw.value),
+            crash:result.may_crash,
+        })
     }
     // Structured for loops use the same bounded monotone iteration as
     // while/do-while. Init/header-local declarations are scoped to the
@@ -1066,24 +1122,36 @@ impl<'a> SummaryAnalysis<'a>{
         let outer=env.clone();
         let outer_keys:Vec<String>=outer.keys().cloned().collect();
         let mut loop_env=outer.clone();
+        let mut loop_throws=None;
+        let mut loop_may_crash=false;
         if let Some(init)=init{
             if *statements>=MAX_SUMMARY_STMTS{self.limits.insert("statement_capacity");return Err("statement_capacity");}
             *statements+=1;
-            self.update_statement(p,init,&mut loop_env,control,depth,calls,true)?;
+            let outcome=self.update_statement(p,init,&mut loop_env,control,depth,calls,true)?;
+            if let Some(throw)=outcome.throws.clone(){SummaryThrow::merge(&mut loop_throws,throw,Some(&outer));}
+            loop_may_crash|=outcome.crash;
+            if !outcome.normal{
+                return Ok(SummaryBlock{returns:0,falls_through:false,may_return:false,control,breaks:None,continues:None,throws:loop_throws,may_crash:loop_may_crash});
+            }
         }
         let mut head=loop_env;
         let mut loop_control=control;
         let mut exits:Option<SummaryExit>=None;
         let mut loop_returns=0u32;
         let mut loop_may_return=false;
-        let mut loop_throws=None;
-        let mut loop_may_crash=false;
         let mut converged=false;
         for _ in 0..MAX_SUMMARY_LOOP_ITERATIONS{
             self.loop_iterations+=1;
-            let predicate=loop_control|if let Some(e)=test{
-                self.expression(p,e,&head,depth,0,calls)?
-            }else{0};
+            let mut predicate=loop_control;
+            if let Some(e)=test{
+                let outcome=self.expression(p,e,&head,loop_control,depth,0,calls)?;
+                if let Some(throw)=outcome.throws.clone(){SummaryThrow::merge(&mut loop_throws,throw,Some(&outer));}
+                loop_may_crash|=outcome.crash;
+                if !outcome.normal{
+                    return Ok(SummaryBlock{returns:loop_returns,falls_through:false,may_return:loop_may_return,control,breaks:None,continues:None,throws:loop_throws,may_crash:loop_may_crash});
+                }
+                predicate|=outcome.value;
+            }
             if test.is_some(){
                 SummaryExit::merge(&mut exits,SummaryExit{values:head.clone(),control:0});
             }
@@ -1102,22 +1170,30 @@ impl<'a> SummaryAnalysis<'a>{
             if branch.falls_through{
                 let mut values=head.keys().map(|name|(name.clone(),local[name])).collect();
                 let state_control=branch.control;
+                let mut continues=true;
                 if let Some(step)=inc{
                     if *statements>=MAX_SUMMARY_STMTS{self.limits.insert("statement_capacity");return Err("statement_capacity");}
                     *statements+=1;
-                    self.update_statement(p,step,&mut values,state_control,depth,calls,false)?;
+                    let outcome=self.update_statement(p,step,&mut values,state_control,depth,calls,false)?;
+                    if let Some(throw)=outcome.throws.clone(){SummaryThrow::merge(&mut loop_throws,throw,Some(&outer));}
+                    loop_may_crash|=outcome.crash;
+                    continues=outcome.normal;
                 }
-                SummaryExit::merge(&mut back,SummaryExit{values,control:state_control});
+                if continues{SummaryExit::merge(&mut back,SummaryExit{values,control:state_control});}
             }
             if let Some(exit)=branch.continues{
                 let mut values=head.keys().map(|name|(name.clone(),0)).collect();
                 exit.join_bindings(&mut values,true);
+                let mut continues=true;
                 if let Some(step)=inc{
                     if *statements>=MAX_SUMMARY_STMTS{self.limits.insert("statement_capacity");return Err("statement_capacity");}
                     *statements+=1;
-                    self.update_statement(p,step,&mut values,exit.control,depth,calls,false)?;
+                    let outcome=self.update_statement(p,step,&mut values,exit.control,depth,calls,false)?;
+                    if let Some(throw)=outcome.throws.clone(){SummaryThrow::merge(&mut loop_throws,throw,Some(&outer));}
+                    loop_may_crash|=outcome.crash;
+                    continues=outcome.normal;
                 }
-                SummaryExit::merge(&mut back,SummaryExit{values,control:exit.control});
+                if continues{SummaryExit::merge(&mut back,SummaryExit{values,control:exit.control});}
             }
             let mut next=head.clone();
             let mut next_control=loop_control;
@@ -1149,7 +1225,21 @@ impl<'a> SummaryAnalysis<'a>{
         bindings:&[(&str,bool)],block:&Block,env:&mut BTreeMap<String,u32>,depth:usize,nesting:usize,
         mut control:u32,statements:&mut usize,calls:&mut BTreeSet<Key>)->Result<SummaryBlock,&'static str>{
         let mut input_mask=0u32;
-        for input in inputs{input_mask|=self.expression(p,input,env,depth,0,calls)?;}
+        let mut input_throws=None;
+        let mut input_crash=false;
+        let mut inputs_normal=true;
+        for input in inputs{
+            let outcome=self.expression(p,input,env,control,depth,0,calls)?;
+            if inputs_normal{
+                if let Some(throw)=outcome.throws.clone(){SummaryThrow::merge(&mut input_throws,throw,None);}
+                input_crash|=outcome.crash;
+                input_mask|=outcome.value;
+                inputs_normal=outcome.normal;
+            }
+        }
+        if !inputs_normal{
+            return Ok(SummaryBlock{returns:0,falls_through:false,may_return:false,control,breaks:None,continues:None,throws:input_throws,may_crash:input_crash});
+        }
         let outer=env.clone();
         let outer_keys:Vec<String>=outer.keys().cloned().collect();
         let mut loop_env=outer.clone();
@@ -1168,8 +1258,8 @@ impl<'a> SummaryAnalysis<'a>{
         let mut exits:Option<SummaryExit>=None;
         let mut loop_returns=0u32;
         let mut loop_may_return=false;
-        let mut loop_throws=None;
-        let mut loop_may_crash=false;
+        let mut loop_throws=input_throws;
+        let mut loop_may_crash=input_crash;
         let mut converged=false;
         for _ in 0..MAX_SUMMARY_LOOP_ITERATIONS{
             self.loop_iterations+=1;
@@ -1222,7 +1312,7 @@ impl<'a> SummaryAnalysis<'a>{
     // dependencies and the RHS; increment/decrement has the same scalar
     // dependency as a read-modify-write.
     fn update_statement(&mut self,p:ProcRef<'a>,statement:&Statement,env:&mut BTreeMap<String,u32>,
-        control:u32,depth:usize,calls:&mut BTreeSet<Key>,allow_declarations:bool)->Result<(),&'static str>{
+        control:u32,depth:usize,calls:&mut BTreeSet<Key>,allow_declarations:bool)->Result<ExprOutcome,&'static str>{
         match statement{
             Statement::Var(v) if allow_declarations=>{
                 if v.var_type.flags.is_static()||v.var_type.flags.is_const(){return Err("nonlocal_storage");}
@@ -1231,16 +1321,16 @@ impl<'a> SummaryAnalysis<'a>{
                     return Err("ambiguous_local");
                 }
                 if env.len()>=MAX_SUMMARY_LOCALS{return Err("local_capacity");}
-                let mask=if let Some(e)=&v.value{self.expression(p,e,env,depth,0,calls)?}else{0};
-                env.insert(name,mask|control);
-                Ok(())
+                let outcome=if let Some(e)=&v.value{self.expression(p,e,env,control,depth,0,calls)?}else{ExprOutcome::pure(0)};
+                if outcome.normal{env.insert(name,outcome.value|control);}
+                Ok(outcome)
             }
             Statement::Expr(e)=>self.update_expression(p,e,env,control,depth,calls),
             _=>Err("unsupported_statement"),
         }
     }
     fn update_expression(&mut self,p:ProcRef<'a>,e:&Expression,env:&mut BTreeMap<String,u32>,
-        control:u32,depth:usize,calls:&mut BTreeSet<Key>)->Result<(),&'static str>{
+        control:u32,depth:usize,calls:&mut BTreeSet<Key>)->Result<ExprOutcome,&'static str>{
         match e{
             Expression::AssignOp{op,lhs,rhs}=>{
                 let Expression::Base{term,follow}=&**lhs else{return Err("indirect_write");};
@@ -1249,21 +1339,24 @@ impl<'a> SummaryAnalysis<'a>{
                 if matches!(op,AssignOp::AssignInto|AssignOp::AndAssign|AssignOp::OrAssign){
                     return Err("unsupported_statement");
                 }
-                let rhs=self.expression(p,rhs,env,depth,0,calls)?;
-                let mask=if matches!(op,AssignOp::Assign){rhs}else{rhs|env[name.as_str()]};
-                env.insert(name.to_string(),mask|control);
-                Ok(())
+                let outcome=self.expression(p,rhs,env,control,depth,0,calls)?;
+                if outcome.normal{
+                    let mask=if matches!(op,AssignOp::Assign){outcome.value}else{outcome.value|env[name.as_str()]};
+                    env.insert(name.to_string(),mask|control);
+                }
+                Ok(outcome)
             }
             Expression::Base{term,follow}=>{
-                let Term::Ident(name)=&term.elem else{return Err("indirect_write");};
-                if follow.len()!=1||!matches!(&follow[0].elem,Follow::Unary(UnaryOp::PreIncr|UnaryOp::PostIncr|UnaryOp::PreDecr|UnaryOp::PostDecr)){
-                    return Err("unsupported_statement");
+                if follow.len()==1&&matches!(&follow[0].elem,Follow::Unary(UnaryOp::PreIncr|UnaryOp::PostIncr|UnaryOp::PreDecr|UnaryOp::PostDecr)){
+                    let Term::Ident(name)=&term.elem else{return Err("indirect_write");};
+                    let Some(old)=env.get(name.as_str()).copied()else{return Err("nonlocal_or_indirect_write");};
+                    env.insert(name.to_string(),old|control);
+                    Ok(ExprOutcome::pure(0))
+                }else{
+                    self.expression(p,e,env,control,depth,0,calls)
                 }
-                let Some(old)=env.get(name.as_str()).copied()else{return Err("nonlocal_or_indirect_write");};
-                env.insert(name.to_string(),old|control);
-                Ok(())
             }
-            _=>Err("unsupported_statement"),
+            _=>self.expression(p,e,env,control,depth,0,calls),
         }
     }
     // Structured control flow. Each arm gets its own lexical
@@ -1285,20 +1378,40 @@ impl<'a> SummaryAnalysis<'a>{
             *statements+=1;
             match &statement.elem{
                 Statement::Var(_)|Statement::Expr(_)=>{
-                    self.update_statement(p,&statement.elem,env,control,depth,calls,true)?;
+                    let outcome=self.update_statement(p,&statement.elem,env,control,depth,calls,true)?;
+                    if let Some(throw)=outcome.throws.clone(){SummaryThrow::merge(&mut throws,throw,None);}
+                    may_crash|=outcome.crash;
+                    if !outcome.normal{
+                        return Ok(SummaryBlock{returns,falls_through:false,may_return,control,breaks,continues,throws,may_crash});
+                    }
                 }
                 Statement::Return(Some(e))=>{
-                    returns|=control|self.expression(p,e,env,depth,0,calls)?;
-                    return Ok(SummaryBlock{returns,falls_through:false,may_return:true,control,breaks,continues,throws,may_crash});
+                    let outcome=self.expression(p,e,env,control,depth,0,calls)?;
+                    if let Some(throw)=outcome.throws.clone(){SummaryThrow::merge(&mut throws,throw,None);}
+                    may_crash|=outcome.crash;
+                    if outcome.normal{
+                        returns|=control|outcome.value;
+                        may_return=true;
+                    }
+                    return Ok(SummaryBlock{returns,falls_through:false,may_return,control,breaks,continues,throws,may_crash});
                 }
                 Statement::Throw(e)=>{
-                    let value=self.expression(p,e,env,depth,0,calls)?;
-                    SummaryThrow::merge(&mut throws,SummaryThrow{values:env.clone(),control,value},None);
+                    let outcome=self.expression(p,e,env,control,depth,0,calls)?;
+                    if let Some(throw)=outcome.throws.clone(){SummaryThrow::merge(&mut throws,throw,None);}
+                    may_crash|=outcome.crash;
+                    if outcome.normal{
+                        SummaryThrow::merge(&mut throws,SummaryThrow{values:env.clone(),control,value:outcome.value},None);
+                    }
                     return Ok(SummaryBlock{returns,falls_through:false,may_return,control,breaks,continues,throws,may_crash});
                 }
                 Statement::Crash(e)=>{
-                    if let Some(e)=e{self.expression(p,e,env,depth,0,calls)?;}
-                    return Ok(SummaryBlock{returns,falls_through:false,may_return,control,breaks,continues,throws,may_crash:true});
+                    if let Some(e)=e{
+                        let outcome=self.expression(p,e,env,control,depth,0,calls)?;
+                        if let Some(throw)=outcome.throws.clone(){SummaryThrow::merge(&mut throws,throw,None);}
+                        may_crash|=outcome.crash;
+                        if outcome.normal{may_crash=true;}
+                    }else{may_crash=true;}
+                    return Ok(SummaryBlock{returns,falls_through:false,may_return,control,breaks,continues,throws,may_crash});
                 }
                 Statement::Break(None)|Statement::Continue(None)=>{
                     if !in_loop{return Err("jump_outside_loop");}
@@ -1312,8 +1425,18 @@ impl<'a> SummaryAnalysis<'a>{
                     let mut fallthrough=false;let mut arm_exits=false;
                     let mut predicates=control;
                     let mut continuing_control=control;
+                    let mut chain_continues=true;
                     for (condition,block) in arms{
-                        predicates|=self.expression(p,&condition.elem,env,depth,0,calls)?;
+                        if !chain_continues{break;}
+                        let outcome=self.expression(p,&condition.elem,env,predicates,depth,0,calls)?;
+                        if let Some(throw)=outcome.throws.clone(){SummaryThrow::merge(&mut throws,throw,Some(env));}
+                        may_crash|=outcome.crash;
+                        predicates|=outcome.value;
+                        if !outcome.normal{
+                            chain_continues=false;
+                            arm_exits=true;
+                            break;
+                        }
                         let mut local=env.clone();
                         let branch=self.block_summary(p,block,&mut local,depth,nesting+1,predicates,in_loop,statements,calls)?;
                         returns|=branch.returns;may_return|=branch.may_return;may_crash|=branch.may_crash;
@@ -1327,19 +1450,21 @@ impl<'a> SummaryAnalysis<'a>{
                             for name in env.keys(){*joined.entry(name.clone()).or_default()|=local[name];}
                         }
                     }
-                    let mut local=env.clone();
-                    let branch=if let Some(block)=else_arm{
-                        self.block_summary(p,block,&mut local,depth,nesting+1,predicates,in_loop,statements,calls)?
-                    }else{SummaryBlock{returns:0,falls_through:true,may_return:false,control:predicates,breaks:None,continues:None,throws:None,may_crash:false}};
-                    returns|=branch.returns;may_return|=branch.may_return;may_crash|=branch.may_crash;
-                    arm_exits|=branch.may_return||branch.may_crash||branch.throws.is_some()||
-                        branch.breaks.is_some()||branch.continues.is_some()||!branch.falls_through;
-                    if let Some(throw)=branch.throws{SummaryThrow::merge(&mut throws,throw,Some(env));}
-                    if let Some(exit)=branch.breaks{SummaryExit::merge(&mut breaks,exit);}
-                    if let Some(exit)=branch.continues{SummaryExit::merge(&mut continues,exit);}
-                    if branch.falls_through{
-                        fallthrough=true;continuing_control|=branch.control;
-                        for name in env.keys(){*joined.entry(name.clone()).or_default()|=local[name];}
+                    if chain_continues{
+                        let mut local=env.clone();
+                        let branch=if let Some(block)=else_arm{
+                            self.block_summary(p,block,&mut local,depth,nesting+1,predicates,in_loop,statements,calls)?
+                        }else{SummaryBlock{returns:0,falls_through:true,may_return:false,control:predicates,breaks:None,continues:None,throws:None,may_crash:false}};
+                        returns|=branch.returns;may_return|=branch.may_return;may_crash|=branch.may_crash;
+                        arm_exits|=branch.may_return||branch.may_crash||branch.throws.is_some()||
+                            branch.breaks.is_some()||branch.continues.is_some()||!branch.falls_through;
+                        if let Some(throw)=branch.throws{SummaryThrow::merge(&mut throws,throw,Some(env));}
+                        if let Some(exit)=branch.breaks{SummaryExit::merge(&mut breaks,exit);}
+                        if let Some(exit)=branch.continues{SummaryExit::merge(&mut continues,exit);}
+                        if branch.falls_through{
+                            fallthrough=true;continuing_control|=branch.control;
+                            for name in env.keys(){*joined.entry(name.clone()).or_default()|=local[name];}
+                        }
                     }
                     if !fallthrough{return Ok(SummaryBlock{returns,falls_through:false,may_return,control,breaks,continues,throws,may_crash});}
                     *env=joined;
@@ -1360,9 +1485,19 @@ impl<'a> SummaryAnalysis<'a>{
                     let mut converged=false;
                     for _ in 0..MAX_SUMMARY_LOOP_ITERATIONS{
                         self.loop_iterations+=1;
-                        let predicate=if post_test{loop_control}else{
-                            loop_control|self.expression(p,&condition.elem,&head,depth,0,calls)?
-                        };
+                        let mut predicate=loop_control;
+                        if !post_test{
+                            let outcome=self.expression(p,&condition.elem,&head,loop_control,depth,0,calls)?;
+                            if let Some(throw)=outcome.throws.clone(){SummaryThrow::merge(&mut loop_throws,throw,Some(env));}
+                            loop_may_crash|=outcome.crash;
+                            if !outcome.normal{
+                                returns|=loop_returns;may_return|=loop_may_return;
+                                if let Some(throw)=loop_throws{SummaryThrow::merge(&mut throws,throw,None);}
+                                may_crash|=loop_may_crash;
+                                return Ok(SummaryBlock{returns,falls_through:false,may_return,control,breaks,continues,throws,may_crash});
+                            }
+                            predicate|=outcome.value;
+                        }
                         if !post_test{
                             SummaryExit::merge(&mut exits,SummaryExit{values:head.clone(),control:0});
                         }
@@ -1392,14 +1527,24 @@ impl<'a> SummaryAnalysis<'a>{
                         let mut next=head.clone();
                         let mut next_control=loop_control;
                         if let Some(mut back)=back{
+                            let mut keep_back=true;
                             if post_test{
-                                back.control|=self.expression(p,&condition.elem,&back.values,depth,0,calls)?;
-                                // A do-while normal exit must pass through
-                                // the body at least once, unlike while.
-                                SummaryExit::merge(&mut exits,SummaryExit{values:back.values.clone(),control:0});
+                                let outcome=self.expression(p,&condition.elem,&back.values,back.control,depth,0,calls)?;
+                                if let Some(throw)=outcome.throws.clone(){SummaryThrow::merge(&mut loop_throws,throw,Some(env));}
+                                loop_may_crash|=outcome.crash;
+                                if outcome.normal{
+                                    back.control|=outcome.value;
+                                    // A do-while normal exit must pass through
+                                    // the body at least once, unlike while.
+                                    SummaryExit::merge(&mut exits,SummaryExit{values:back.values.clone(),control:0});
+                                }else{
+                                    keep_back=false;
+                                }
                             }
-                            back.join_bindings(&mut next,false);
-                            next_control|=back.control;
+                            if keep_back{
+                                back.join_bindings(&mut next,false);
+                                next_control|=back.control;
+                            }
                         }
                         if next==head&&next_control==loop_control{
                             converged=true;
@@ -1469,7 +1614,13 @@ impl<'a> SummaryAnalysis<'a>{
                     // DM syntax is an ordered if/else-if chain without
                     // fallthrough. A switch is not a break/continue target:
                     // unlabeled jumps keep targeting the enclosing loop.
-                    let input_mask=self.expression(p,input,env,depth,0,calls)?;
+                    let input_outcome=self.expression(p,input,env,control,depth,0,calls)?;
+                    if let Some(throw)=input_outcome.throws.clone(){SummaryThrow::merge(&mut throws,throw,Some(env));}
+                    may_crash|=input_outcome.crash;
+                    if !input_outcome.normal{
+                        return Ok(SummaryBlock{returns,falls_through:false,may_return,control,breaks,continues,throws,may_crash});
+                    }
+                    let input_mask=input_outcome.value;
                     let mut joined=BTreeMap::<String,u32>::new();
                     let mut fallthrough=false;let mut arm_exits=false;
                     let mut predicates=control|input_mask;
@@ -1478,10 +1629,23 @@ impl<'a> SummaryAnalysis<'a>{
                         let mut case_mask=0u32;
                         for case in &case_list.elem{
                             match case{
-                                Case::Exact(e)=>{case_mask|=self.expression(p,e,env,depth,0,calls)?;},
+                                Case::Exact(e)=>{
+                                    let outcome=self.expression(p,e,env,predicates,depth,0,calls)?;
+                                    if let Some(throw)=outcome.throws.clone(){SummaryThrow::merge(&mut throws,throw,Some(env));}
+                                    may_crash|=outcome.crash;
+                                    if !outcome.normal{return Err("nonnormal_case_expression");}
+                                    case_mask|=outcome.value;
+                                },
                                 Case::Range(a,b)=>{
-                                    case_mask|=self.expression(p,a,env,depth,0,calls)?;
-                                    case_mask|=self.expression(p,b,env,depth,0,calls)?;
+                                    let first=self.expression(p,a,env,predicates,depth,0,calls)?;
+                                    if let Some(throw)=first.throws.clone(){SummaryThrow::merge(&mut throws,throw,Some(env));}
+                                    may_crash|=first.crash;
+                                    if !first.normal{return Err("nonnormal_case_expression");}
+                                    let second=self.expression(p,b,env,predicates,depth,0,calls)?;
+                                    if let Some(throw)=second.throws.clone(){SummaryThrow::merge(&mut throws,throw,Some(env));}
+                                    may_crash|=second.crash;
+                                    if !second.normal{return Err("nonnormal_case_expression");}
+                                    case_mask|=first.value|second.value;
                                 }
                             }
                         }
@@ -1615,31 +1779,49 @@ impl<'a> SummaryAnalysis<'a>{
         }
         Ok(SummaryBlock{returns,falls_through:true,may_return,control,breaks,continues,throws,may_crash})
     }
-    fn expression(&mut self,p:ProcRef<'a>,e:&Expression,env:&BTreeMap<String,u32>,depth:usize,nesting:usize,calls:&mut BTreeSet<Key>)->Result<u32,&'static str>{
+    fn expression(&mut self,p:ProcRef<'a>,e:&Expression,env:&BTreeMap<String,u32>,control:u32,depth:usize,nesting:usize,calls:&mut BTreeSet<Key>)->Result<ExprOutcome,&'static str>{
         if nesting>=64||self.work>=MAX_SUMMARY_EXPR{
             self.limits.insert("expression_budget");return Err("expression_budget");
         }
         self.work+=1;
         match e{
             Expression::BinaryOp{lhs,rhs,..}=>{
-                let a=self.expression(p,lhs,env,depth,nesting+1,calls)?;
-                let b=self.expression(p,rhs,env,depth,nesting+1,calls)?;
-                Ok(a|b)
+                let a=self.expression(p,lhs,env,control,depth,nesting+1,calls)?;
+                let b=self.expression(p,rhs,env,control,depth,nesting+1,calls)?;
+                let normal=a.normal&&b.normal;
+                let mut throws=a.throws.clone();
+                let mut crash=a.crash;
+                if a.normal{
+                    if let Some(throw)=b.throws.clone(){SummaryThrow::merge(&mut throws,throw,None);}
+                    crash|=b.crash;
+                }
+                Ok(ExprOutcome{value:if normal{a.value|b.value}else{0},normal,throws,crash})
             }
             Expression::TernaryOp{cond,if_,else_}=>{
-                let a=self.expression(p,cond,env,depth,nesting+1,calls)?;
-                let b=self.expression(p,if_,env,depth,nesting+1,calls)?;
-                let c=self.expression(p,else_,env,depth,nesting+1,calls)?;
-                Ok(a|b|c)
+                let condition=self.expression(p,cond,env,control,depth,nesting+1,calls)?;
+                let left=self.expression(p,if_,env,control,depth,nesting+1,calls)?;
+                let right=self.expression(p,else_,env,control,depth,nesting+1,calls)?;
+                let mut throws=condition.throws.clone();
+                let mut crash=condition.crash;
+                if condition.normal{
+                    if let Some(throw)=left.throws.clone(){SummaryThrow::merge(&mut throws,throw,None);}
+                    if let Some(throw)=right.throws.clone(){SummaryThrow::merge(&mut throws,throw,None);}
+                    crash|=left.crash|right.crash;
+                }
+                let normal=condition.normal&&(left.normal||right.normal);
+                let value=if condition.normal{
+                    (if left.normal{left.value}else{0})|(if right.normal{right.value}else{0})
+                }else{0};
+                Ok(ExprOutcome{value,normal,throws,crash})
             }
             Expression::Base{term,follow}=>{
                 if !follow.iter().all(|f|matches!(&f.elem,Follow::Unary(UnaryOp::Neg|UnaryOp::Not|UnaryOp::BitNot))){
                     return Err("indirect_expression");
                 }
                 match &term.elem{
-                    Term::Ident(n)=>env.get(n.as_str()).copied().ok_or("external_or_unknown_read"),
-                    Term::Null|Term::Int(_)|Term::Float(_)|Term::String(_)|Term::Resource(_)=>Ok(0),
-                    Term::Expr(inner)=>self.expression(p,inner,env,depth,nesting+1,calls),
+                    Term::Ident(n)=>env.get(n.as_str()).copied().map(ExprOutcome::pure).ok_or("external_or_unknown_read"),
+                    Term::Null|Term::Int(_)|Term::Float(_)|Term::String(_)|Term::Resource(_)=>Ok(ExprOutcome::pure(0)),
+                    Term::Expr(inner)=>self.expression(p,inner,env,control,depth,nesting+1,calls),
                     Term::Call(name,args)|Term::GlobalCall(name,args)=>{
                         if name.as_str()=="arglist"{return Err("expanded_arguments");}
                         let target=if matches!(&term.elem,Term::GlobalCall(..)){
@@ -1655,18 +1837,41 @@ impl<'a> SummaryAnalysis<'a>{
                         if args.len()!=target.get().parameters.len()||args.len()>MAX_BOUNDARY_ARGS{
                             return Err("nonexact_argument_arity");
                         }
-                        let mut masks=Vec::with_capacity(args.len());
+                        let mut outcomes=Vec::with_capacity(args.len());
                         for arg in args.iter(){
                             // All argument expressions must be supported,
                             // even if the callee never reads a parameter.
-                            masks.push(self.expression(p,arg,env,depth,nesting+1,calls)?);
+                            outcomes.push(self.expression(p,arg,env,control,depth,nesting+1,calls)?);
                         }
                         let summary=self.visit(target,depth+1)?;
-                        let mut result=0;
-                        for (i,mask) in masks.into_iter().enumerate(){
-                            if summary&(1u32<<i)!=0{result|=mask;}
+                        let mut masks=Vec::with_capacity(outcomes.len());
+                        let mut args_normal=true;
+                        let mut throws:Option<SummaryThrow>=None;
+                        let mut crash=false;
+                        for outcome in &outcomes{
+                            masks.push(outcome.value);
+                            if args_normal{
+                                if let Some(throw)=outcome.throws.clone(){SummaryThrow::merge(&mut throws,throw,None);}
+                                crash|=outcome.crash;
+                                args_normal=outcome.normal;
+                            }
                         }
-                        Ok(result)
+                        let map_mask=|mask:u32|{
+                            let mut result=0u32;
+                            for (i,arg_mask) in masks.iter().enumerate(){
+                                if mask&(1u32<<i)!=0{result|=*arg_mask;}
+                            }
+                            result
+                        };
+                        if args_normal{
+                            if summary.throw{
+                                SummaryThrow::merge(&mut throws,SummaryThrow{values:env.clone(),control,value:map_mask(summary.throw_mask)},None);
+                            }
+                            crash|=summary.crash;
+                            Ok(ExprOutcome{value:map_mask(summary.return_mask),normal:summary.normal,throws,crash})
+                        }else{
+                            Ok(ExprOutcome{value:0,normal:false,throws,crash})
+                        }
                     }
                     _=>Err("opaque_term"),
                 }
@@ -1696,7 +1901,7 @@ fn procedure_summary(ctx:&dm::Context,tree:&ObjectTree,p:ProcRef,offset:usize,li
         "terminationProven":false,"limitsReached":analysis.limits,
         "maxProcedures":MAX_SUMMARY_PROCS,"maxCallDepth":MAX_SUMMARY_DEPTH,"maxStatementsPerProcedure":MAX_SUMMARY_STMTS,
         "maxLocalSlots":MAX_SUMMARY_LOCALS,"maxExpressions":MAX_SUMMARY_EXPR,"maxBlockDepth":MAX_SUMMARY_BLOCK_DEPTH,"maxLoopIterations":MAX_SUMMARY_LOOP_ITERATIONS,"maxRecursionRounds":MAX_SUMMARY_RECURSION_ROUNDS,
-        "coverage":"Transitive syntactic may-dependencies on explicit parameters through locals, if/else joins, ordered non-fallthrough DM-syntax switch case/default joins, bounded while/do-while and structured for-loop fixed points (infinite, C-style init/test/increment, list/key-value/range iterators) with unlabeled break/continue, compound assignments, scalar increments, early returns, explicit throw/try-catch joins (catch parameter is catch-scoped, thrown expression dependencies bind to it, rethrows propagate outward, CRASH is an uncatchable non-normal exit; a catch clause is reachable only from an explicit throw in its try block), scalar expressions and exactly resolved global calls with full positional arity. Includes predicate dependencies conservatively. Recursive exact-global-call SCCs use bounded synchronous monotone summary rounds. Masks describe possible normal returns only; an empty mask does not establish that a normal return exists. Rejects labeled jumps/goto, C-like switch syntax, multiple catch parameters, virtual/dynamic dispatch, defaults/omitted arguments, named arguments, implicit return and nonlocal writes/reads. Loop termination and exact iteration counts are not proven. Operator/runtime side effects, implicit expression/call exceptions and cross-procedure thrown-value propagation are not modeled. Per-query memo only; no purity or runtime guarantee."}))
+        "coverage":"Interprocedural syntactic may-dependency summaries on explicit parameters. Normal-return masks propagate through exactly resolved global calls with full positional arity; uncaught explicit throws propagate as thrown-value parameter dependencies through nested calls, try/catch binding, rethrows and exactly resolved cycles, while normal-return, explicit-throw and uncatchable CRASH channels stay separate. completionChannels reports observed/not_observed normalReturn, explicitThrow and crash channels plus an always-unmodeled unknownExceptional channel for implicit runtime exceptions, dynamic dispatch and unmodeled effects; unsupported summaries expose null channel masks instead of assuming no exception. Supports locals, if/else joins, ordered non-fallthrough DM-syntax switch case/default joins, bounded while/do-while and structured for-loop fixed points (infinite, C-style init/test/increment, list/key-value/range iterators) with unlabeled break/continue, compound assignments, scalar increments, early returns, bare call statements, explicit throw/try-catch joins with catch-scoped parameters and thrown-value masks, scalar expressions and exactly resolved global calls. Includes predicate dependencies conservatively. Recursive exact-global-call SCCs use bounded synchronous monotone summary rounds across all channels. Parameter indices are may-dependency masks, not runtime proof; an empty mask or not_observed channel does not establish absence or termination. Rejects labeled jumps/goto, C-like switch syntax, multiple catch parameters, virtual/dynamic dispatch, defaults/omitted arguments, named arguments, implicit return and nonlocal writes/reads. Loop termination, exact iteration counts, alias analysis, purity, operator/runtime side effects and implicit expression/call exceptions are not proven or modeled. Per-query memo only; no purity or runtime guarantee."}))
 }
 fn find<'a>(tree:&'a ObjectTree,key:&Key)->Option<ProcRef<'a>>{
     tree.find(&key.owner)?.iter_self_procs().find(|p|p.name()==key.name && p.index()==key.index)

@@ -95,6 +95,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         fixture.write("/proc/return_isolated_move() as /datum/type_move_isolated\n    return null\n")
         fixture.write("/datum/type_move_binding_base\n    var/inherited_move_value = 1\n    proc/inherited_move_proc()\n        return inherited_move_value\n/datum/type_move_binding_base/leaf\n    inherited_move_value = 2\n    proc/read_binding()\n        return inherited_move_value + inherited_move_proc()\n/datum/type_move_binding_destination\n    var/inherited_move_value = 3\n    proc/inherited_move_proc()\n        return inherited_move_value\n")
         fixture.write("/datum/access_probe\n    var/access_value = 0\n    proc/test_access()\n        access_value = 1\n        access_value += 2\n        ++access_value\n        if(access_value > 0)\n            src.access_value = access_value + 1\n        return access_value * 2\n")
+        fixture.write("/proc/inter_throw_value(x,y)\n    throw x\n/proc/inter_throw_constant(x)\n    throw 7\n/proc/inter_catch_value(a,b)\n    try\n        inter_throw_value(a,b)\n    catch(var/e)\n        return e\n    return b\n/proc/inter_catch_constant(x)\n    try\n        inter_throw_constant(x)\n    catch(var/e)\n        return 5\n    return x\n/proc/inter_maybe_throw(flag,x)\n    if(flag)\n        throw x\n    return flag\n/proc/inter_catch_maybe(flag,x)\n    var/result = flag\n    try\n        result = inter_maybe_throw(flag,x)\n    catch(var/e)\n        result = e\n    return result\n/proc/inter_propagate(flag,x,y)\n    var/result = y\n    try\n        inter_maybe_throw(flag,x)\n    catch(var/e)\n        throw e\n    return result\n/proc/inter_inner(x)\n    inter_throw_value(x,x)\n/proc/inter_outer(x)\n    inter_inner(x)\n    return 1\n/proc/inter_nested_rethrow(a,b,c)\n    try\n        inter_throw_value(a,b)\n    catch(var/first)\n        try\n            throw first + c\n        catch(var/second)\n            return second\n    return b\n/proc/inter_mutual_a(flag,x)\n    if(flag)\n        throw x\n    return inter_mutual_b(1,x)\n/proc/inter_mutual_b(flag,x)\n    if(flag)\n        throw x\n    return inter_mutual_a(1,x)\n/proc/inter_crash_callee(flag)\n    CRASH(\"stop\")\n/proc/inter_crash_caller(flag)\n    try\n        inter_crash_callee(flag)\n    catch(var/e)\n        return 1\n    return 2\n/proc/inter_dynamic_caller(target)\n    return target.inter_dynamic_target()\n")
     # Dedicated fixtures for semantically consistent write/recovery paths.
     with (root/"probe.dm").open("a",encoding="utf-8") as fixture:
         fixture.write("/datum/type_move_transaction\n    var/transaction_probe = 1\n")
@@ -876,6 +877,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
             label_graphs[proc_name]=graph
         rd=call("dm_get_reaching_definitions",path="/",name="rd_probe",variable="value",limit=100)
         assert rd["status"]=="analyzed" and rd["bindingKind"]=="local" and len(rd["definitions"])==4,rd
+        assert rd["solver"]=="monotone-worklist-v1" and rd["iterations"]>=1,rd
         assert rd["procedure"]["symbolId"],rd
         rd_nodes={v["id"]:v for v in rd["nodes"]["items"]}
         ret=next(v for v in rd_nodes.values() if v["kind"]=="return")
@@ -1084,6 +1086,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
             if binding is not None:args["bindingNodeId"]=binding
             ssa=call("dm_get_ssa",**args)
             assert ssa["status"]=="analyzed" and ssa["undefinedVersion"]==0 and not ssa["complete"],ssa
+            assert ssa["solver"]=="monotone-worklist-v1" and ssa["work"]>=1,ssa
             assert ssa["procedure"]["symbolId"]==reference["procedure"]["symbolId"],ssa
             ss_nodes={n["id"]:n for n in ssa["nodes"]["items"]}
             rr_nodes={n["id"]:n for n in reference["nodes"]["items"]}
@@ -1739,11 +1742,70 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
             assert not try_summary["complete"],try_summary
         for proc,reason in (("summary_try_unsupported","multiple_catch_parameters"),
                             ("summary_try_bad_read","external_or_unknown_read"),
-                            ("summary_try_bad_throw","external_or_unknown_read"),
-                            ("summary_throw_uncaught","no_explicit_final_return"),
-                            ("summary_crash_only","no_explicit_final_return")):
+                            ("summary_try_bad_throw","external_or_unknown_read")):
             try_rejected=call("dm_get_procedure_summary",path="/",name=proc)
             assert try_rejected["summary"]["status"]=="unsupported" and try_rejected["summary"]["reason"]==reason,try_rejected
+        uncaught_throw=call("dm_get_procedure_summary",path="/",name="summary_throw_uncaught")
+        assert uncaught_throw["summary"]["status"]=="analyzed" and uncaught_throw["summary"]["returnParameterIndices"]==[],uncaught_throw
+        assert uncaught_throw["summary"]["throwParameterIndices"]==[0],uncaught_throw
+        uncaught_channels=uncaught_throw["summary"]["completionChannels"]
+        assert uncaught_channels["normalReturn"]=={"status":"not_observed","parameterIndices":[]},uncaught_channels
+        assert uncaught_channels["explicitThrow"]=={"status":"observed","parameterIndices":[0]},uncaught_channels
+        assert uncaught_channels["crash"]["status"]=="not_observed" and uncaught_channels["unknownExceptional"]["status"]=="unmodeled",uncaught_channels
+        crash_only=call("dm_get_procedure_summary",path="/",name="summary_crash_only")
+        assert crash_only["summary"]["status"]=="analyzed" and crash_only["summary"]["returnParameterIndices"]==[],crash_only
+        assert crash_only["summary"]["throwParameterIndices"]==[],crash_only
+        crash_channels=crash_only["summary"]["completionChannels"]
+        assert crash_channels["normalReturn"]["status"]=="not_observed" and crash_channels["explicitThrow"]["status"]=="not_observed",crash_channels
+        assert crash_channels["crash"]["status"]=="observed" and crash_channels["unknownExceptional"]["status"]=="unmodeled",crash_channels
+        # Interprocedural exception channels through exactly resolved global
+        # calls: thrown-value dependencies bind catch parameters, rethrows and
+        # nested calls propagate, recursion converges, CRASH is not catchable,
+        # and unsupported dynamic dispatch remains explicitly unknown.
+        inter_throw=call("dm_get_procedure_summary",path="/",name="inter_throw_value")
+        assert inter_throw["summary"]["throwParameterIndices"]==[0],inter_throw
+        assert inter_throw["summary"]["completionChannels"]["normalReturn"]["status"]=="not_observed",inter_throw
+        inter_catch=call("dm_get_procedure_summary",path="/",name="inter_catch_value")
+        assert inter_catch["summary"]["status"]=="analyzed" and inter_catch["summary"]["returnParameterIndices"]==[0],inter_catch
+        assert inter_catch["summary"]["throwParameterIndices"]==[],inter_catch
+        assert inter_catch["summary"]["completionChannels"]["explicitThrow"]["status"]=="not_observed",inter_catch
+        inter_constant=call("dm_get_procedure_summary",path="/",name="inter_catch_constant")
+        assert inter_constant["summary"]["returnParameterIndices"]==[] and inter_constant["summary"]["throwParameterIndices"]==[],inter_constant
+        inter_constant_callee=call("dm_get_procedure_summary",path="/",name="inter_throw_constant")
+        assert inter_constant_callee["summary"]["completionChannels"]["explicitThrow"]=={"status":"observed","parameterIndices":[]},inter_constant_callee
+        inter_maybe=call("dm_get_procedure_summary",path="/",name="inter_maybe_throw")
+        assert inter_maybe["summary"]["returnParameterIndices"]==[0] and inter_maybe["summary"]["throwParameterIndices"]==[1],inter_maybe
+        assert inter_maybe["summary"]["completionChannels"]["normalReturn"]["status"]=="observed",inter_maybe
+        assert inter_maybe["summary"]["completionChannels"]["explicitThrow"]["status"]=="observed",inter_maybe
+        inter_catch_maybe=call("dm_get_procedure_summary",path="/",name="inter_catch_maybe")
+        assert inter_catch_maybe["summary"]["status"]=="analyzed" and inter_catch_maybe["summary"]["returnParameterIndices"]==[0,1],inter_catch_maybe
+        assert inter_catch_maybe["summary"]["throwParameterIndices"]==[] and inter_catch_maybe["summary"]["completionChannels"]["explicitThrow"]["status"]=="not_observed",inter_catch_maybe
+        inter_propagate=call("dm_get_procedure_summary",path="/",name="inter_propagate")
+        assert inter_propagate["summary"]["returnParameterIndices"]==[2] and inter_propagate["summary"]["throwParameterIndices"]==[1],inter_propagate
+        inter_outer=call("dm_get_procedure_summary",path="/",name="inter_outer",limit=100)
+        assert inter_outer["summary"]["returnParameterIndices"]==[] and inter_outer["summary"]["throwParameterIndices"]==[0],inter_outer
+        assert inter_outer["summary"]["completionChannels"]["normalReturn"]["status"]=="not_observed",inter_outer
+        inter_outer_names={v["procedure"]["name"] for v in inter_outer["summaries"]["items"]}
+        assert {"inter_outer","inter_inner","inter_throw_value"}<=inter_outer_names,inter_outer
+        inter_nested=call("dm_get_procedure_summary",path="/",name="inter_nested_rethrow")
+        assert inter_nested["summary"]["returnParameterIndices"]==[0,2] and inter_nested["summary"]["throwParameterIndices"]==[],inter_nested
+        assert inter_nested["summary"]["completionChannels"]["normalReturn"]["status"]=="observed",inter_nested
+        inter_mutual=call("dm_get_procedure_summary",path="/",name="inter_mutual_a",limit=100)
+        assert inter_mutual["summary"]["returnParameterIndices"]==[] and inter_mutual["summary"]["throwParameterIndices"]==[1],inter_mutual
+        assert inter_mutual["summary"]["completionChannels"]["normalReturn"]["status"]=="not_observed",inter_mutual
+        assert inter_mutual["recursionRounds"]>=1 and len(inter_mutual["recursiveComponents"])==1,inter_mutual
+        assert {v["name"] for v in inter_mutual["recursiveComponents"][0]}=={"inter_mutual_a","inter_mutual_b"},inter_mutual
+        inter_crash=call("dm_get_procedure_summary",path="/",name="inter_crash_caller",limit=100)
+        assert inter_crash["summary"]["returnParameterIndices"]==[] and inter_crash["summary"]["throwParameterIndices"]==[],inter_crash
+        crash_caller_channels=inter_crash["summary"]["completionChannels"]
+        assert crash_caller_channels["normalReturn"]["status"]=="not_observed" and crash_caller_channels["explicitThrow"]["status"]=="not_observed",crash_caller_channels
+        assert crash_caller_channels["crash"]["status"]=="observed",crash_caller_channels
+        inter_dynamic=call("dm_get_procedure_summary",path="/",name="inter_dynamic_caller")
+        assert inter_dynamic["summary"]["status"]=="unsupported" and inter_dynamic["summary"]["returnParameterIndices"] is None,inter_dynamic
+        assert inter_dynamic["summary"]["throwParameterIndices"] is None,inter_dynamic
+        dynamic_channels=inter_dynamic["summary"]["completionChannels"]
+        assert dynamic_channels["normalReturn"]["status"]=="unsupported" and dynamic_channels["explicitThrow"]["status"]=="unsupported",dynamic_channels
+        assert dynamic_channels["crash"]["status"]=="unsupported" and dynamic_channels["unknownExceptional"]["status"]=="unmodeled",dynamic_channels
         for proc,reason in (("summary_omitted","nonexact_argument_arity"),("summary_named","unsupported_expression"),
                             ("summary_missing","no_explicit_final_return"),("summary_shadow","ambiguous_local")):
             rejected=call("dm_get_procedure_summary",path="/",name=proc)
@@ -2540,30 +2602,27 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         # while one hung request occupies the single configured slot, another
         # call fails immediately with structured tool_concurrency_limit JSON.
         # Cancelling the holder must release the slot for the next call.
-        restart_host({"DM_MCP_TEST_HANG_NATIVE_WORKER_QUERIES":"2","DM_MCP_MAX_CONCURRENT_TOOL_CALLS":"1"})
+        concurrency_marker=root/"concurrency_admission.signal"
+        restart_host({"DM_MCP_TEST_HANG_NATIVE_WORKER_QUERIES":"2","DM_MCP_MAX_CONCURRENT_TOOL_CALLS":"1",
+            "DM_MCP_TEST_HANG_SIGNAL_FILE":str(concurrency_marker)})
         concurrency_warm=call("dm_search_symbols",query="long_origin")
         assert concurrency_warm.get("backend")=="native" and "error" not in concurrency_warm,concurrency_warm
         seq+=1
         held_request_id=seq
         p.stdin.write(json.dumps(dict(jsonrpc="2.0",id=held_request_id,method="tools/call",
             params=dict(name="dm_get_diagnostics",arguments=dict(mode="parse",timeoutSeconds=300))))+"\n");p.stdin.flush()
-        rejected_concurrency=None
-        concurrency_deadline=time.monotonic()+5
-        while time.monotonic()<concurrency_deadline:
-            seq+=1
-            probe_id=seq
-            p.stdin.write(json.dumps(dict(jsonrpc="2.0",id=probe_id,method="tools/call",
-                params=dict(name="dm_index_status",arguments={})))+"\n");p.stdin.flush()
-            while True:
-                probe_resource=q.get(timeout=10)
-                assert probe_resource is not None,"MCP exited during concurrency probe"
-                if probe_resource.get("id")==probe_id:break
-            if probe_resource["result"].get("isError"):
-                error_text=json.loads(probe_resource["result"]["content"][0]["text"])
-                if error_text.get("code")=="tool_concurrency_limit":
-                    rejected_concurrency=error_text
-                    break
-        assert rejected_concurrency is not None,"second concurrent call was not rejected at configured limit"
+        wait_for_signal(concurrency_marker)
+        seq+=1
+        probe_id=seq
+        p.stdin.write(json.dumps(dict(jsonrpc="2.0",id=probe_id,method="tools/call",
+            params=dict(name="dm_index_status",arguments={})))+"\n");p.stdin.flush()
+        while True:
+            probe_resource=q.get(timeout=10)
+            assert probe_resource is not None,"MCP exited during concurrency probe"
+            if probe_resource.get("id")==probe_id:break
+        assert probe_resource["result"].get("isError"),probe_resource
+        rejected_concurrency=json.loads(probe_resource["result"]["content"][0]["text"])
+        assert rejected_concurrency.get("code")=="tool_concurrency_limit",rejected_concurrency
         assert rejected_concurrency["maxConcurrentCalls"]==1 and rejected_concurrency["queued"] is False,rejected_concurrency
         p.stdin.write(json.dumps(dict(jsonrpc="2.0",method="notifications/cancelled",
             params=dict(requestId=held_request_id,reason="release tool admission slot")))+"\n");p.stdin.flush()

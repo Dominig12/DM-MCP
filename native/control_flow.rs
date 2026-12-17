@@ -536,6 +536,72 @@ impl Builder{
         seen
     }
 }
+// Bounded monotone worklist foundation shared by CFG data-flow analyses.
+// Transfer closures own construct-specific semantics; the worklist owns
+// deterministic ordering, deduplication, reachability and the step budget.
+fn solve_forward_monotone<S:Copy+PartialEq>(
+    b:&Builder,roots:&[usize],initial:S,budget:usize,budget_message:&str,
+    mut join:impl FnMut(&mut S,&S)->bool,
+    transfer:impl Fn(usize,&S)->S,
+)->Result<(Vec<S>,Vec<bool>,usize),String>{
+    let mut states=vec![initial;b.nodes.len()];
+    let mut seen=vec![false;b.nodes.len()];
+    let mut queued=vec![false;b.nodes.len()];
+    let mut queue=VecDeque::new();
+    for &root in roots{
+        seen[root]=true;
+        if !queued[root]{queued[root]=true;queue.push_back(root);}
+    }
+    let mut steps=0usize;
+    while let Some(id)=queue.pop_front(){
+        queued[id]=false;
+        steps+=1;
+        if steps>budget{return Err(budget_message.into());}
+        let out=transfer(id,&states[id]);
+        for edge in &b.nodes[id].edges{
+            let target=edge.target;
+            let mut changed=!seen[target];
+            seen[target]=true;
+            changed|=join(&mut states[target],&out);
+            if changed&&!queued[target]{queued[target]=true;queue.push_back(target);}
+        }
+    }
+    Ok((states,seen,steps))
+}
+fn solve_backward_monotone<S:Copy+PartialEq>(
+    b:&Builder,predecessors:&[Vec<usize>],seeds:&[usize],initial:S,budget:usize,budget_message:&str,
+    mut join:impl FnMut(&mut S,S),
+    transfer:impl Fn(usize,&S)->S,
+)->Result<(Vec<S>,Vec<S>,usize),String>{
+    let mut states=vec![initial;b.nodes.len()];
+    let mut outputs=vec![initial;b.nodes.len()];
+    let mut queued=vec![false;b.nodes.len()];
+    let mut queue=VecDeque::new();
+    for &seed in seeds{
+        if !queued[seed]{queued[seed]=true;queue.push_back(seed);}
+    }
+    let mut steps=0usize;
+    while let Some(id)=queue.pop_front(){
+        queued[id]=false;
+        steps+=1;
+        if steps>budget{return Err(budget_message.into());}
+        let mut out=initial;
+        for edge in &b.nodes[id].edges{
+            let successor=states[edge.target];
+            join(&mut out,successor);
+        }
+        outputs[id]=out;
+        let input=transfer(id,&out);
+        if input!=states[id]{
+            states[id]=input;
+            for &pred in &predecessors[id]{
+                if !queued[pred]{queued[pred]=true;queue.push_back(pred);}
+            }
+        }
+    }
+    Ok((states,outputs,steps))
+}
+
 pub(super) fn query(ctx:&dm::Context,p:ProcRef,offset:usize,limit:usize)->Result<Value,String>{
     let mut b=Builder::new(None,None,false);
     let has_body=p.get().code.is_some();
@@ -681,27 +747,19 @@ pub(super) fn reaching(ctx:&dm::Context,p:ProcRef,name:&str,binding_node:Option<
     for (bit,id) in defs.iter().enumerate(){def_bits[*id][bit/64]|=1u64<<(bit%64);}
     // May analysis: IN is the union of predecessor OUT; a definite slot
     // write kills all previous definitions of this binding and generates self.
-    let mut incoming=vec![[0u64;4];b.nodes.len()];
-    let mut seen=vec![false;b.nodes.len()];
-    let mut queued=vec![false;b.nodes.len()];
-    let mut queue=VecDeque::from([ENTRY]);
-    seen[ENTRY]=true;queued[ENTRY]=true;
-    let mut steps=0usize;
-    while let Some(id)=queue.pop_front(){
-        queued[id]=false;steps+=1;
-        if steps>MAX_STEPS{return Err("Reaching-definition convergence budget exceeded".into());}
-        let out=if b.nodes[id].effect.writes{def_bits[id]}else{incoming[id]};
-        for edge in &b.nodes[id].edges{
-            let target=edge.target;
-            let mut changed=!seen[target];seen[target]=true;
+    let (incoming,seen,steps)=solve_forward_monotone(
+        &b,&[ENTRY],[0u64;4],MAX_STEPS,"Reaching-definition convergence budget exceeded",
+        |target,source|{
+            let mut changed=false;
             for k in 0..4{
-                let merged=incoming[target][k]|out[k];
-                changed|=merged!=incoming[target][k];
-                incoming[target][k]=merged;
+                let merged=target[k]|source[k];
+                changed|=merged!=target[k];
+                target[k]=merged;
             }
-            if changed&&!queued[target]{queued[target]=true;queue.push_back(target);}
-        }
-    }
+            changed
+        },
+        |id,incoming|if b.nodes[id].effect.writes{def_bits[id]}else{*incoming},
+    )?;
     // Use-def and def-use are inverse relations over reachable reads.
     // Keep each node response bounded; large inverse lists are returned
     // as review hints with an explicit count and truncation flag.
@@ -726,6 +784,7 @@ pub(super) fn reaching(ctx:&dm::Context,p:ProcRef,name:&str,binding_node:Option<
     }).collect();
     Ok(json!({"procedure":procedure,"variable":name,"bindingKind":binding_kind,"bindingNodeId":selected,
         "bindingCandidates":candidates,"status":"analyzed","complete":false,
+        "solver":"monotone-worklist-v1",
         "definitions":defs,"iterations":steps,"maxDefinitions":MAX_DEFINITIONS,"maxIterations":MAX_STEPS,"nodes":page(rows,offset,limit),
         "coverage":"May-reaching definitions before statement execution, on the modeled CFG only. Definition IDs equal CFG node IDs. Supports explicitly selected lexical declarations and parameters; rejects duplicate same-block declarations, self-referencing initializers, unsupported statements, ambiguous identity, complex expressions and indirect writes. No constant condition evaluation, implicit exception/control transfer, operator side effects or runtime proof."}))
 }
@@ -864,30 +923,15 @@ fn ssa_tick(work:&mut usize)->Result<(),String>{
 fn ssa_binding(ctx:&dm::Context,b:&Builder,offset:usize,limit:usize)->Result<Value,String>{
     let d=Dominance::build(b)?;
     let count=b.nodes.len();
-    let mut work=0usize;
     // Backward liveness of the selected binding. A definite write kills
     // prior values; compound assignments read before they write. Do not
     // kill the outer binding merely because a nested scope shadows it.
-    let mut live_in=vec![false;count];
-    let mut live_out=vec![false;count];
-    let mut queued=vec![false;count];
-    let mut queue=VecDeque::new();
-    for &id in d.rpo.iter().rev(){queue.push_back(id);queued[id]=true;}
-    while let Some(id)=queue.pop_front(){
-        queued[id]=false;
-        ssa_tick(&mut work)?;
-        let n=&b.nodes[id];
-        let out=n.edges.iter().any(|e|live_in[e.target]);
-        let input=n.effect.reads||(out&&!n.effect.writes);
-        live_out[id]=out;
-        if input!=live_in[id]{
-            live_in[id]=input;
-            for &pred in &d.predecessors[id]{
-                ssa_tick(&mut work)?;
-                if !queued[pred]{queued[pred]=true;queue.push_back(pred);}
-            }
-        }
-    }
+    let seed_order:Vec<usize>=d.rpo.iter().rev().copied().collect();
+    let (live_in,live_out,mut work)=solve_backward_monotone(
+        &b,&d.predecessors,&seed_order,false,MAX_SSA_WORK,"SSA analysis work budget exceeded",
+        |target,source|*target|=source,
+        |id,out|{let n=&b.nodes[id];n.effect.reads||(*out&&!n.effect.writes)},
+    )?;
     // Iterated dominance frontier, pruned by live-in. A phi is itself a
     // definition and can induce further phi placement at loop joins.
     let mut phi=vec![false;count];
@@ -953,7 +997,7 @@ fn ssa_binding(ctx:&dm::Context,b:&Builder,offset:usize,limit:usize)->Result<Val
             "readVersion":read_version[id],"writeVersion":write_version[id],
             "phi":phi_version[id].map(|version|json!({"version":version,"operands":operands}))})
     }).collect();
-    Ok(json!({"status":"analyzed","complete":false,"undefinedVersion":0,
+    Ok(json!({"status":"analyzed","complete":false,"solver":"monotone-worklist-v1","undefinedVersion":0,
         "undefinedReads":undefined_reads,"undefinedPhiInputs":undefined_phi_inputs,
         "versionCount":next_version-1,"phiCount":phi.iter().filter(|v|**v).count(),
         "phiOperandCount":operand_count,"nodes":page(rows,offset,limit),
