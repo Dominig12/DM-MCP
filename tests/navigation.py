@@ -2345,7 +2345,40 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert "error" not in map_retried and map_retried["tileCount"]==1,map_retried
         map_retried_status=call("dm_index_status")
         assert map_retried_status["resourceStarts"]==3,map_retried_status
-        print("Native navigation, reviewed rename, signature and type move application, multi-file recovery, fail-closed origin, real crash recovery, worker restart and single residency passed",flush=True)
+        # A hung semantic worker query must hit the bounded host timeout,
+        # return a structured timeout error (no transparent retry), discard
+        # the worker, and recover with a fresh worker on the next request.
+        restart_host({"DM_MCP_TEST_HANG_NATIVE_WORKER_QUERIES":"2"})
+        timed_graph_first=call("dm_search_symbols",query="long_origin")
+        assert timed_graph_first.get("backend")=="native" and "error" not in timed_graph_first,timed_graph_first
+        old_timed_graph_pid=call("dm_get_performance")["processes"]["semanticWorker"]["pid"]
+        timed_graph_status=call("dm_index_status")
+        assert timed_graph_status["graphStarts"]==1 and not timed_graph_status["graphDirty"],timed_graph_status
+        timed_graph=call("dm_get_diagnostics",mode="parse",timeoutSeconds=1)
+        assert timed_graph.get("timedOut") is True and timed_graph.get("workerTimedOut") is True,timed_graph
+        assert "Native semantic worker query timed out after 1s" in timed_graph["error"],timed_graph
+        timed_graph_after=call("dm_index_status")
+        assert timed_graph_after["graphStarts"]==1 and timed_graph_after["graphDirty"],timed_graph_after
+        assert timed_graph["revision"]==timed_graph_after["revision"],(timed_graph,timed_graph_after)
+        assert call("dm_get_performance")["processes"]["semanticWorker"] is None
+        recovered_after_timeout=call("dm_search_symbols",query="long_origin")
+        assert recovered_after_timeout.get("backend")=="native" and "error" not in recovered_after_timeout,recovered_after_timeout
+        recovered_timeout_status=call("dm_index_status")
+        assert recovered_timeout_status["graphStarts"]==2 and not recovered_timeout_status["graphDirty"],recovered_timeout_status
+        assert call("dm_get_performance")["processes"]["semanticWorker"]["pid"]!=old_timed_graph_pid
+        # The resource worker uses the same bounded no-retry timeout behavior.
+        restart_host({"DM_MCP_TEST_HANG_NATIVE_WORKER_QUERIES":"1","DM_MCP_TEST_RESOURCE_TIMEOUT_SECONDS":"1"})
+        timed_map=call("dm_get_map_info",file="type_move_transaction.dmm",limit=1)
+        assert "error" in timed_map and timed_map.get("timedOut") is True and timed_map.get("workerTimedOut") is True,timed_map
+        assert "Native resource worker query timed out" in timed_map["error"],timed_map
+        timed_map_status=call("dm_index_status")
+        assert timed_map_status["resourceStarts"]==1 and not timed_map_status["resourceAlive"],timed_map_status
+        assert call("dm_get_performance")["processes"]["resourceWorker"] is None
+        recovered_timed_map=call("dm_get_map_info",file="type_move_transaction.dmm",limit=1)
+        assert "error" not in recovered_timed_map and recovered_timed_map["tileCount"]==1,recovered_timed_map
+        recovered_map_status=call("dm_index_status")
+        assert recovered_map_status["resourceStarts"]==2 and recovered_map_status["resourceAlive"],recovered_map_status
+        print("Native navigation, reviewed rename, signature and type move application, multi-file recovery, fail-closed origin, real crash recovery, worker timeout recovery and single residency passed",flush=True)
     finally:
         if p.poll() is None:
             p.stdin.close()

@@ -270,10 +270,13 @@ public sealed class Workspace : IDisposable
         => metrics.Track("resource", () => ResourceCore(query, token));
     private static bool IsTransientWorkerQueryFailure(Exception e)
         =>e is IOException or JsonException or InvalidDataException or ObjectDisposedException or InvalidOperationException;
+    private static readonly int TestResourceTimeoutSeconds=
+        int.TryParse(Environment.GetEnvironmentVariable("DM_MCP_TEST_RESOURCE_TIMEOUT_SECONDS"),out var testTimeout)&&
+        testTimeout is >=1 and <=120?testTimeout:0;
     private async Task<JsonElement> ResourceCore(object query, CancellationToken token)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-        timeout.CancelAfter(TimeSpan.FromSeconds(120));
+        timeout.CancelAfter(TimeSpan.FromSeconds(TestResourceTimeoutSeconds>0?TestResourceTimeoutSeconds:120));
         await gate.WaitAsync(timeout.Token);
         try
         {
@@ -300,6 +303,13 @@ public sealed class Workspace : IDisposable
                 }
             }
         }
+        catch(OperationCanceledException) when(!token.IsCancellationRequested&&timeout.IsCancellationRequested)
+        {
+            DropResources();
+            return JsonSerializer.SerializeToElement(new {error="Native resource worker query timed out; worker discarded.",
+                revision=CurrentRevision,timedOut=true,workerTimedOut=true,
+                recovery="The timed-out worker was discarded. A later request starts a fresh worker."});
+        }
         catch { DropResources(); throw; }
         finally { gate.Release(); }
     }
@@ -316,7 +326,8 @@ public sealed class Workspace : IDisposable
     private async Task<string> GraphCore(string method, string path, string? name, bool direct, int offset, int limit, CancellationToken token, int? definitionIndex, int depth, string? severity, string? code, int timeoutSeconds, long? expectedRevision, bool includeVirtual)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-        timeout.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(timeoutSeconds, 1, 1800)));
+        var effectiveTimeoutSeconds=Math.Clamp(timeoutSeconds,1,1800);
+        timeout.CancelAfter(TimeSpan.FromSeconds(effectiveTimeoutSeconds));
         await gate.WaitAsync(timeout.Token);
         try
         {
@@ -387,6 +398,14 @@ public sealed class Workspace : IDisposable
                 return CacheGraphResult(cacheKey,JsonSerializer.Serialize(data));
             }
             throw new InvalidOperationException("Workspace changed during graph analysis; retry after edits settle.");
+        }
+        catch(OperationCanceledException) when(!token.IsCancellationRequested&&timeout.IsCancellationRequested)
+        {
+            DropGraph();
+            var current=Interlocked.Read(ref revision);
+            return JsonSerializer.Serialize(new {error="Native semantic worker query timed out after "+effectiveTimeoutSeconds+"s; worker discarded.",
+                revision=current,timedOut=true,workerTimedOut=true,
+                recovery="The timed-out worker was discarded. A later request starts a fresh worker."});
         }
         catch { DropGraph(); throw; }
         finally { gate.Release(); }

@@ -11,6 +11,12 @@ internal sealed class GraphSession : IDisposable
     private static readonly int TestKillQueries=
         int.TryParse(Environment.GetEnvironmentVariable("DM_MCP_TEST_KILL_NATIVE_WORKER_QUERIES"),out var count)&&
         count is >=1 and <=16?count:0;
+    // Operator-only hang injection: the selected global Query ordinal in
+    // this host waits on the caller's cancellation token without sending a
+    // request. Tests use it to exercise bounded host timeouts and disposal.
+    private static readonly int TestHangQuery=
+        int.TryParse(Environment.GetEnvironmentVariable("DM_MCP_TEST_HANG_NATIVE_WORKER_QUERIES"),out var ordinal)&&
+        ordinal is >=1 and <=16?ordinal:0;
     private static int testQueryAttempts;
     internal object Traffic()=>frames.Traffic();
     public bool IsAlive => !process.HasExited;
@@ -34,8 +40,12 @@ internal sealed class GraphSession : IDisposable
     }
     public async Task<JsonElement> Query(object args, CancellationToken token)
     {
-        if(TestKillQueries>0&&Interlocked.Increment(ref testQueryAttempts)<=TestKillQueries)
-            Workspace.Kill(process);
+        if(TestKillQueries>0||TestHangQuery>0)
+        {
+            var attempt=Interlocked.Increment(ref testQueryAttempts);
+            if(TestKillQueries>0&&attempt<=TestKillQueries)Workspace.Kill(process);
+            if(TestHangQuery>0&&attempt==TestHangQuery)await Task.Delay(Timeout.Infinite,token);
+        }
         await frames.Write(args,token);
         return await Read(token);
     }
