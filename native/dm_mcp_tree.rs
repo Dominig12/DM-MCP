@@ -927,7 +927,7 @@ fn query<'a>(ctx: &'a dm::Context, tree: &'a ObjectTree, q: &Value, errors: usiz
             call_analysis::type_move_expressions(ctx,tree,&ty.path,destination,offset,limit)
         },
         "var_context" | "var_list" => constant_values::query(ctx,tree,q,offset,limit)?,
-        "callees" | "dispatch_targets" | "data_flow" | "control_flow" | "dominators" | "interprocedural_flow" | "signature_change" => call_analysis::query(ctx,tree,q,offset,limit,reverse)?,
+        "callees" | "dispatch_targets" | "data_flow" | "control_flow" | "dominators" | "signature_change" => call_analysis::query(ctx,tree,q,offset,limit,reverse)?,
         "context" => {
             let ancestors=chain(ty)?;
             let ancestry:Vec<_>=ancestors.iter().map(|t|json!({

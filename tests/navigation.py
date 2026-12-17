@@ -973,18 +973,17 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
             assert dom["unsupportedConstructs"]==graph["unsupportedConstructs"],dom
             dom_page=call("dm_get_dominators",path="/",name=proc_name,offset=1,limit=1,expectedRevision=dom["revision"])
             assert dom_page["nodes"]["items"]==dom["nodes"]["items"][1:2],dom_page
-        boundaries=call("dm_get_interprocedural_flow",path="/",name="boundary_caller",limit=100)
+        boundaries=call("dm_get_callees",includeArguments=True,path="/",name="boundary_caller",limit=100)
         assert boundaries["hasBody"] and not boundaries["complete"] and boundaries["calls"]["total"]==2,boundaries
         first,second=boundaries["calls"]["items"]
         assert first["resolution"]=="exact" and first["target"]["name"]=="boundary_add",first
         b1,b2=first["boundary"],second["boundary"]
         assert b1["mappingStatus"]==b2["mappingStatus"]=="positional_candidate",boundaries
         assert [a["parameter"]["name"] for a in b1["arguments"]]==["a","b"],b1
-        assert b1["returnDependency"]["status"]=="direct_parameter_expression",b1
-        assert b1["returnDependency"]["parameterIndices"]==[0,1] and b1["returnDependency"]["providedArgumentInputs"]==["x","y"],b1
-        assert b2["omittedParameters"]==["b"] and b2["returnDependency"]["status"]=="omitted_parameter_dependency",b2
-        assert b2["returnDependency"]["omittedParameterIndices"]==[1],b2
-        bpage=call("dm_get_interprocedural_flow",path="/",name="boundary_caller",offset=1,limit=1,expectedRevision=boundaries["revision"])
+        assert boundaries["source"]=="syntax" and "returnDependency" not in b1 and "returnDependency" not in b2,boundaries
+        assert b2["omittedParameters"]==["b"],b2
+        assert b1["arguments"][0]["inputs"]==["x"] and b1["arguments"][1]["inputs"]==["y"],b1
+        bpage=call("dm_get_callees",includeArguments=True,path="/",name="boundary_caller",offset=1,limit=1,expectedRevision=boundaries["revision"])
         assert bpage["calls"]["items"]==[second],bpage
         move=call("dm_prepare_type_move",path="/datum/type_move_source",destinationPath="/datum/type_move_destination_parent/moved",limit=100)
         assert not move["complete"] and not move["writesPerformed"] and not move["safeToApply"],move
@@ -1503,16 +1502,16 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert "error" in invalid_add,invalid_add
         invalid_signature=call("dm_prepare_signature_change",path="/",name="boundary_add",newOrder=[0,0])
         assert "error" in invalid_signature,invalid_signature
-        named=call("dm_get_interprocedural_flow",path="/",name="boundary_named")
+        named=call("dm_get_callees",includeArguments=True,path="/",name="boundary_named")
         assert named["calls"]["items"][0]["boundary"]["mappingStatus"]=="opaque_arguments",named
         named_labels=[arg["namedLabel"] for arg in named["calls"]["items"][0]["boundary"]["arguments"]]
         assert [v["name"] for v in named_labels]==["a","b"],named_labels
         assert [v["parameterIndices"] for v in named_labels]==[[0],[1]],named_labels
         assert all(v["resolution"]=="syntactic_candidate" for v in named_labels),named_labels
         assert all(arg["namedLabel"] is None for arg in b1["arguments"]),b1
-        nested=call("dm_get_interprocedural_flow",path="/",name="boundary_nested")
+        nested=call("dm_get_callees",includeArguments=True,path="/",name="boundary_nested")
         assert nested["calls"]["total"]==2 and nested["calls"]["items"][0]["boundary"]["mappingStatus"]=="opaque_arguments",nested
-        forwarded=call("dm_get_interprocedural_flow",path="/datum/probe/child_a",name="probe_run")
+        forwarded=call("dm_get_callees",includeArguments=True,path="/datum/probe/child_a",name="probe_run")
         assert forwarded["calls"]["items"][0]["boundary"]["mappingStatus"]=="implicit_arguments",forwarded
         spawn_callees=call("dm_get_callees",path="/",name="spawn_inventory_probe",limit=100)
         spawn_callee_rows=spawn_callees["calls"]["items"]

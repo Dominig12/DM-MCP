@@ -227,28 +227,6 @@ fn expression_inputs(e:&Expression,location:dm::Location)->(Vec<String>,bool,boo
     }
     (labels,site.opaque,site.truncated)
 }
-// Only scalar expressions over named parameters and literals can support
-// the initial return-dependency projection. No guessed locals, call
-// results, member access, mutations or implicit result-slot writes.
-fn direct_return_inputs(e:&Expression,names:&[String],inputs:&mut BTreeSet<usize>,depth:usize,budget:&mut usize)->bool{
-    if depth>=64||*budget==0{return false;}
-    *budget-=1;
-    match e{
-        Expression::BinaryOp{lhs,rhs,..}=>direct_return_inputs(lhs,names,inputs,depth+1,budget)&&direct_return_inputs(rhs,names,inputs,depth+1,budget),
-        Expression::Base{term,follow}=>{
-            if !follow.iter().all(|f|matches!(&f.elem,Follow::Unary(UnaryOp::Neg|UnaryOp::Not|UnaryOp::BitNot))){return false;}
-            match &term.elem{
-                Term::Ident(n) if !matches!(n.as_str(),"args"|"arglist"|"src"|"usr")=>{
-                    if let Some(i)=names.iter().position(|v|v==n.as_str()){inputs.insert(i);true}else{false}
-                }
-                Term::Null|Term::Int(_)|Term::Float(_)|Term::String(_)|Term::Resource(_)=>true,
-                Term::Expr(inner)=>direct_return_inputs(inner,names,inputs,depth+1,budget),
-                _=>false,
-            }
-        }
-        _=>false,
-    }
-}
 // DM named arguments share assignment AST syntax. Report only a bare
 // identifier on the left of a direct argument assignment; not a text edit.
 fn named_argument_label(e:&Expression)->Option<(&str,dm::Location)>{
@@ -404,37 +382,13 @@ fn boundary_details(target:Option<ProcRef<'_>>,args:Option<&[Expression]>,kind:&
         else if argument_count.unwrap_or(0)>params.len(){"extra_arguments"}
         else if params.iter().collect::<BTreeSet<_>>().len()!=params.len(){"ambiguous_parameters"}
         else{"positional_candidate"};
-    let mut return_projection=json!({"status":"unsupported"});
     if status=="positional_candidate"{
         for (i,row) in summaries.iter_mut().enumerate(){row["parameter"]=json!({"index":i,"name":params[i]});}
-        if let Some(p)=target{
-            if let Some(code)=&p.get().code{
-                if code.len()==1{
-                    if let Statement::Return(Some(e))=&code[0].elem{
-                        let mut inputs=BTreeSet::new();let mut budget=128;
-                        if direct_return_inputs(e,&params,&mut inputs,0,&mut budget){
-                            let omitted:Vec<_>=inputs.iter().copied().filter(|&i|i>=summaries.len()).collect();
-                            let mut caller_inputs=BTreeSet::<String>::new();
-                            for &i in &inputs{
-                                if let Some(row)=summaries.get(i){
-                                    if let Some(labels)=row["inputs"].as_array(){
-                                        for label in labels{if let Some(label)=label.as_str(){caller_inputs.insert(label.to_owned());}}
-                                    }
-                                }
-                            }
-                            return_projection=json!({"status":if omitted.is_empty(){"direct_parameter_expression"}else{"omitted_parameter_dependency"},
-                                "parameterIndices":inputs,"providedArgumentInputs":caller_inputs,"omittedParameterIndices":omitted});
-                        }
-                    }
-                }
-            }
-        }
     }
     json!({"mappingStatus":status,"argumentCount":argument_count,"parameterCount":parameter_count,
         "arguments":summaries,"argumentsTruncated":argument_count.is_some_and(|n|n>MAX_BOUNDARY_ARGS),
         "parameters":params,"parametersTruncated":parameter_count.is_some_and(|n|n>MAX_BOUNDARY_ARGS),
-        "omittedParameters":if status=="positional_candidate"{json!(&params[argument_count.unwrap_or(0)..])}else{Value::Null},
-        "returnDependency":return_projection})
+        "omittedParameters":if status=="positional_candidate"{json!(&params[argument_count.unwrap_or(0)..])}else{Value::Null}})
 }
 // Optional bounded type-path collector. It reuses the ordinary AST visitor
 // but does not collect calls or infer dynamic type expressions.
@@ -873,7 +827,7 @@ fn data_flow(ctx:&dm::Context,tree:&ObjectTree,p:ProcRef,offset:usize,limit:usiz
         "truncated":flow.truncated,"containsOpaqueOrTruncatedInputs":incomplete,"complete":false,
         "maxEvents":MAX_FLOW_EVENTS,"coverage":"Syntactic RHS dependencies, local initializers, explicit assignments and returns in a single parsed procedure. Compound assignments include destination as an input. Names are not resolved binding identities. No CFG, reaching definitions, alias analysis, implicit writes, parameter defaults, loop initializer inventory or interprocedural propagation. Complex destinations and opaque expressions require review."})
 }
-fn interprocedural(ctx:&dm::Context,tree:&ObjectTree,p:ProcRef,offset:usize,limit:usize)->Value{
+fn callees_with_arguments(ctx:&dm::Context,tree:&ObjectTree,p:ProcRef,offset:usize,limit:usize)->Value{
     let key=Key::of(p);
     let mut v=Visitor{tree,type_paths:None,proc:p,sites:Vec::new(),resource_literals:None,accesses:None,flow:None,
         boundaries:Some(BoundaryCollector::default()),scopes:vec![BTreeMap::new()],binding_probe:None,async_depth:0};
@@ -889,7 +843,7 @@ fn interprocedural(ctx:&dm::Context,tree:&ObjectTree,p:ProcRef,offset:usize,limi
     json!({"procedure":key.value(),"hasBody":p.get().code.is_some(),"complete":false,
         "truncated":b.truncated,"maxCallSites":MAX_BOUNDARIES,"maxArguments":MAX_BOUNDARY_ARGS,
         "calls":page(rows,offset,limit),
-        "coverage":"One-hop syntactic argument-to-parameter candidates and single-return scalar parameter expression dependencies in the statically selected callee. Body calls only; no default evaluation, named/expanded argument resolution, implicit parent/self argument forwarding, constructor mapping, runtime dispatch guarantee, semantic caller binding IDs, side-effect or transitive propagation. Unresolved and opaque cases are explicit."})
+        "source":"syntax","coverage":"Bounded body call argument-to-parameter candidates, named label evidence and conservative argument effects. No return dependency solver, default evaluation, named/expanded argument resolution, implicit parent/self forwarding, runtime dispatch guarantee or semantic caller binding IDs. Unresolved and opaque cases are explicit."})
 }
 fn find<'a>(tree:&'a ObjectTree,key:&Key)->Option<ProcRef<'a>>{
     tree.find(&key.owner)?.iter_self_procs().find(|p|p.name()==key.name && p.index()==key.index)
@@ -1427,8 +1381,8 @@ pub(super) fn query(ctx:&dm::Context,tree:&ObjectTree,q:&Value,offset:usize,limi
         "control_flow"=>super::control_flow::query(ctx,proc,offset,limit)?,
         "dominators"=>super::control_flow::dominators(ctx,proc,offset,limit)?,
         "data_flow"=>data_flow(ctx,tree,proc,offset,limit),
-        "interprocedural_flow"=>interprocedural(ctx,tree,proc,offset,limit),
         "signature_change"=>reverse.signature_change(ctx,tree,proc,q,offset,limit)?,
+        "callees" if q["direct"].as_bool().unwrap_or(false)=>callees_with_arguments(ctx,tree,proc,offset,limit),
         "callees"=>json!({"procedure":key.value(),"coverage":coverage,"calls":page(sites(tree,proc).iter().map(|s|s.value(ctx,&key)).collect(),offset,limit)}),
         "syntax_callers"=>{
             reverse.ensure(tree)?;

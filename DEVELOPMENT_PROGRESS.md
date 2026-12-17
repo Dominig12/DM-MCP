@@ -1,5 +1,10 @@
 # Development progress
 
+## Reuse-first cut 6 — standard response cache and consolidated argument inventory (2026-12-17)
+
+Fifth cut 5c9bc8d passed Ubuntu Core #189 at preparation; Windows/BlueMoon pending. Replace both host response dictionary caches with a shared typed adapter over Microsoft.Extensions.Caching.Memory 10.0.0. Keep separate worker lifetimes, revision checks and drop invalidation. Library size limit/compaction replace custom eviction, minimum charge enforces max entries; telemetry reports charged characters, not actual memory. Retire dm_get_interprocedural_flow, move useful argument evidence to dm_get_callees(includeArguments: true), delete direct scalar return dependency evaluation. Signature/parameter review argument/effect/label/literal evidence and all write gates retained. 115 tools. Tests keep relevant argument cases, assert retired tools absent and cache pressure/repeat equivalence. Local toolchain unavailable; new SHA CI pending.
+
+
 ## Reuse-first cut 5 — retire compiler-only solvers, consolidate procedure context (2026-12-17)
 
 Fourth cut `b72008d` passed [Core #188](https://github.com/Dominig12/DM-MCP/actions/runs/50137889836) Windows/Linux and [BlueMoon #175](https://github.com/Dominig12/DM-MCP/actions/runs/50137889927). Remove dm_get_ssa and dm_get_reaching_definitions from tools/groups/native routing, delete worklist, SSA and selected-binding effect/visibility analysis. Keep structural CFG, Petgraph dominance, lexical/goto/exception/iterator evidence, syntax inventory, one-hop argument evidence and all source/write/recovery gates. Former RD/SSA fixtures retained for independent CFG/dominance checks; removed assertions only target retired contracts. Extend existing procedure summary with bounded definition/body/parameter/parent context and optional incoming page sharing the same checker pass; tests verify context and reuse. 116 tools. This is intentional functionality reduction, not an equivalent library replacement. No new dependencies. Local toolchain unavailable; new SHA CI pending.

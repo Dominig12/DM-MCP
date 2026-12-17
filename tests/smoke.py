@@ -55,7 +55,8 @@ try:
     send(dict(method="notifications/initialized"))
     tools = request(2, "tools/list", {})["tools"]
     names = {t["name"] for t in tools}
-    assert {"dm_get_ssa","dm_get_reaching_definitions"}.isdisjoint(names),names
+    assert {"dm_get_ssa","dm_get_reaching_definitions","dm_get_interprocedural_flow"}.isdisjoint(names),names
+    assert len(names)==115,names
     assert {"dm_search_symbols", "dm_get_type", "dm_find_references", "dm_check_errors", "dm_compile"} <= names, names
     info = call(3, "dm_workspace_info", {})
     assert "probe.dme" in info["environments"], info
@@ -83,7 +84,8 @@ try:
     status = call(60, "dm_index_status", {})
     assert status["workerStarts"] == 1 and not status["dirty"], status
     assert status["semanticRequests"] == 2, status
-    assert status["cacheEntries"] == 2, status
+    assert status["cacheEntries"] == 2 and status["cacheBackend"]=="MemoryCache", status
+    assert 2*15625<=status["cacheChargedChars"]<=2_000_000,status
     again = call(66, "dm_get_type", dict(path="/datum/dm_mcp_probe"))
     assert again == tree
     assert call(67, "dm_index_status", {})["cacheHits"] == 1
@@ -456,6 +458,15 @@ try:
     repeated=call(362,"dm_get_file_dependencies",dict(file="nested.dm",direction="incoming",expectedRevision=baseline["revision"]))
     hit=call(363,"dm_index_status",{})
     assert repeated==baseline and hit["graphCacheHits"]==initial["graphCacheHits"]+1,hit
+    # Distinct small keys force the bounded library cache to admit/evict;
+    # do not assert which entries survive asynchronous compaction.
+    for i in range(140):
+        call(800+i,"dm_get_file_dependencies",dict(file="nested.dm",direction="incoming",offset=i,expectedRevision=baseline["revision"]))
+    bounded=call(950,"dm_index_status",{})
+    assert bounded["cacheBackend"]=="MemoryCache" and bounded["graphCacheEntries"]<=128,bounded
+    assert 0<=bounded["graphCacheChargedChars"]<=2_000_000 and bounded["graphStarts"]==hit["graphStarts"],bounded
+    assert call(951,"dm_get_file_dependencies",dict(file="nested.dm",direction="incoming",expectedRevision=baseline["revision"]))==baseline
+    hit=call(952,"dm_index_status",{})
     # Change a nested include after retaining the old graph; inspect before rebuilding.
     base_revision=hit["graphRevision"]
     (root/"nested.dm").write_text((root/"nested.dm").read_text(encoding="utf-8")+"\n// changed for impact\n",encoding="utf-8")

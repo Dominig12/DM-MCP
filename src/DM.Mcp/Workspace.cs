@@ -43,14 +43,10 @@ public sealed class Workspace : IDisposable
     private int starts;
     private int requests;
     private long cacheHits;
-    private int cacheChars;
-    private readonly Dictionary<string,string> graphCache = new(StringComparer.Ordinal);
-    private int graphCacheChars;
     private long graphCacheHits;
     private long graphCacheMisses;
-    private readonly Dictionary<string, (JsonElement Value, int Chars)> cache = new();
-    private const int CacheBudget = 2_000_000;
-    private const int CacheEntries = 128;
+    private readonly RevisionResponseCache<string> graphCache = new();
+    private readonly RevisionResponseCache<JsonElement> cache = new();
     private DateTime lastStartUtc;
     private TimeSpan MaxIndexAge => TimeSpan.FromSeconds(Options.MaxIndexAgeSeconds);
 
@@ -187,7 +183,7 @@ public sealed class Workspace : IDisposable
                     lastLanguageServerMs=lastLspInitMs,lastSemanticWorkerMs=lastGraphInitMs,lastResourceWorkerMs=lastResourceInitMs},
                 invalidation=new {watcherEvents=Interlocked.Read(ref watcherEvents),watcherErrors=Interlocked.Read(ref watcherErrors),
                     manualInvalidations=Interlocked.Read(ref manualInvalidations),editSettleMilliseconds=Options.EditSettleMilliseconds,maxIndexAgeSeconds=Options.MaxIndexAgeSeconds},
-                cache=new {hits=cacheHits,entries=cache.Count,chars=cacheChars,graphHits=graphCacheHits,graphMisses=graphCacheMisses,graphEntries=graphCache.Count,graphChars=graphCacheChars},
+                cache=new {hits=cacheHits,entries=cache.Count,chargedChars=cache.ChargedChars,graphHits=graphCacheHits,graphMisses=graphCacheMisses,graphEntries=graphCache.Count,graphChargedChars=graphCache.ChargedChars,backend="MemoryCache"},
                 operations=metrics.Snapshot(),
                 coverage="Process snapshots are OS-reported cumulative CPU time and current/peak memory, not sampled CPU utilization. Operations include gate waiting and worker initialization; faulted counts exceptions, not tool-level diagnostic results."
             });
@@ -202,9 +198,9 @@ public sealed class Workspace : IDisposable
             if (refresh) { Invalidate(); DropWorker(); DropGraph(); DropResources(); }
             return JsonSerializer.Serialize(new {
                 revision = Interlocked.Read(ref revision), indexedRevision, workerStarts = starts,
-                semanticRequests = requests, cacheHits, cacheEntries = cache.Count, cacheChars, workerPid = worker?.Pid, dirty = worker is null || !worker.IsAlive || indexedRevision != Interlocked.Read(ref revision) || DateTime.UtcNow - lastStartUtc >= MaxIndexAge,
+                semanticRequests = requests, cacheHits, cacheEntries = cache.Count, cacheChargedChars=cache.ChargedChars, workerPid = worker?.Pid, dirty = worker is null || !worker.IsAlive || indexedRevision != Interlocked.Read(ref revision) || DateTime.UtcNow - lastStartUtc >= MaxIndexAge,
                 navigationBackend=Options.NavigationBackend, semanticResidency=Options.SemanticResidency, residencyEvictions,
-                graphCacheHits, graphCacheMisses, graphCacheEntries=graphCache.Count, graphCacheChars,
+                graphCacheHits, graphCacheMisses, graphCacheEntries=graphCache.Count, graphCacheChargedChars=graphCache.ChargedChars, cacheBackend="MemoryCache",
                 graphStarts, snapshotParseStarts, graphRevision, graphDirty = graph is null || !graph.IsAlive || graphRevision != Interlocked.Read(ref revision) || DateTime.UtcNow - graphStartedUtc >= MaxIndexAge,
                 resourceStarts, resourceAlive = resources is not null && resources.IsAlive,
                 mode = "persistent-worker/full-reparse-on-invalidation"
@@ -218,7 +214,6 @@ public sealed class Workspace : IDisposable
         worker = null;
         indexedRevision = -1;
         cache.Clear();
-        cacheChars = 0;
     }
     public void Dispose()
     {
@@ -228,6 +223,8 @@ public sealed class Workspace : IDisposable
         DropWorker();
         DropGraph();
         DropResources();
+        cache.Dispose();
+        graphCache.Dispose();
         gate.Dispose();
     }
     private async Task<LspSession> GetWorker(CancellationToken token)
@@ -338,7 +335,6 @@ public sealed class Workspace : IDisposable
         graph = null;
         graphRevision = -1;
         graphCache.Clear();
-        graphCacheChars=0;
     }
     public Task<string> Graph(string method, string path, string? name, bool direct, int offset, int limit, CancellationToken token, int? definitionIndex = null, int depth = 2, string? severity = null, string? code = null, int timeoutSeconds = 300, long? expectedRevision = null, bool includeVirtual = false)
         => metrics.Track("graph/" + method, () => GraphCore(method, path, name, direct, offset, limit, token, definitionIndex, depth, severity, code, timeoutSeconds, expectedRevision, includeVirtual));
@@ -633,13 +629,7 @@ public sealed class Workspace : IDisposable
     }
     private string CacheGraphResult(string? key,string result)
     {
-        if(key is null||key.Length+result.Length>CacheBudget/2)return result;
-        var size=key.Length+result.Length;
-        if(graphCache.Count>=CacheEntries||graphCacheChars+size>CacheBudget)
-        {
-            graphCache.Clear();graphCacheChars=0;
-        }
-        if(graphCache.TryAdd(key,result))graphCacheChars+=size;
+        if(key is not null)graphCache.Store(key,result,result.Length);
         return result;
     }
     public string Dme()
@@ -878,7 +868,7 @@ public sealed class Workspace : IDisposable
                     ? method + "\n" + JsonSerializer.Serialize(parameters) : null;
                 if (key is not null && cache.TryGetValue(key, out var cached) && indexedRevision == Interlocked.Read(ref revision))
                 {
-                    value = cached.Value;
+                    value = cached;
                     cacheHits++;
                     break;
                 }
@@ -893,23 +883,7 @@ public sealed class Workspace : IDisposable
                     await lsp.Notify("textDocument/didClose", new { textDocument = new { uri } }, timeout.Token);
                 if (indexedRevision == Interlocked.Read(ref revision))
                 {
-                    if (key is not null)
-                    {
-                        var size = value.GetRawText().Length + key.Length;
-                        if (size <= CacheBudget / 2)
-                        {
-                            if (cache.Count >= CacheEntries || cacheChars + size > CacheBudget)
-                            {
-                                cache.Clear();
-                                cacheChars = 0;
-                            }
-                            if (!cache.ContainsKey(key))
-                            {
-                                cache.Add(key, (value, size));
-                                cacheChars += size;
-                            }
-                        }
-                    }
+                    if(key is not null)cache.Store(key,value,value.GetRawText().Length);
                     break;
                 }
                 if (attempt == 1) throw new InvalidOperationException("Workspace changed during analysis; retry after edits settle.");

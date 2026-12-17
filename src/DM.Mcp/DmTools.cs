@@ -222,17 +222,13 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> ApplySignaturePatch(string planId,string semanticValidationId,Dictionary<string,string> expectedAfterHashes,bool acknowledgeCoverage=false,CancellationToken cancellationToken=default)
         =>workspace.SignaturePatches.Apply(planId,semanticValidationId,expectedAfterHashes,acknowledgeCoverage,cancellationToken);
 
-    [McpServerTool(Name = "dm_get_interprocedural_flow"), Description("Inspect bounded outgoing call argument-to-parameter candidates and direct single-return parameter expression dependencies in statically selected callees. Dynamic targets, opaque/named/expanded arguments and unsupported return bodies are explicit. One-hop syntactic evidence, not transitive or runtime data flow. Pass expectedRevision for pages.")]
-    public Task<string> InterproceduralFlow(string path,string name,int? definitionIndex=null,int offset=0,int limit=30,long? expectedRevision=null,CancellationToken cancellationToken=default)
-        => workspace.Graph("interprocedural_flow",path,name,false,offset,limit,cancellationToken,definitionIndex,expectedRevision:expectedRevision);
-
     [McpServerTool(Name = "dm_get_data_flow"), Description("List bounded intraprocedural AST assignment, initializer and return dependencies. Input labels are syntactic, not resolved symbol identities. No control-flow or interprocedural guarantees. Pass expectedRevision for subsequent pages.")]
     public Task<string> DataFlow(string path,string name,int? definitionIndex=null,int offset=0,int limit=30,long? expectedRevision=null,CancellationToken cancellationToken=default)
         => workspace.Graph("data_flow",path,name,false,offset,limit,cancellationToken,definitionIndex,expectedRevision:expectedRevision);
 
-    [McpServerTool(Name = "dm_get_callees"), Description("List AST call sites in the effective procedure or a specific same-type definitionIndex. Exact parent/global/self targets, declared receiver type static candidates and unresolved calls are explicitly distinguished. Use / for global procs.")]
-    public Task<string> Callees(string path, string name, int? definitionIndex = null, int offset = 0, int limit = 30, long? expectedRevision = null, CancellationToken cancellationToken = default)
-        => workspace.Graph("callees", path, name, false, offset, limit, cancellationToken, definitionIndex, expectedRevision: expectedRevision);
+    [McpServerTool(Name = "dm_get_callees"), Description("List syntactic call sites in a procedure. Exact, static-candidate and unresolved targets are distinguished. Set includeArguments for bounded argument-to-parameter candidates, named labels and argument effect evidence. This mode is partial, not runtime binding or return-value analysis. Use / for global procs.")]
+    public Task<string> Callees(string path, string name, int? definitionIndex = null, int offset = 0, int limit = 30, long? expectedRevision = null, bool includeArguments = false, CancellationToken cancellationToken = default)
+        => workspace.Graph("callees", path, name, includeArguments, offset, limit, cancellationToken, definitionIndex, expectedRevision: expectedRevision);
 
     [McpServerTool(Name = "dm_get_callers"), Description("Find incoming selected-target DreamChecker edges from the shared checker pass. Lazy reverse projection; incomplete. includeUnresolved adds a separate syntaxCalls page (resolved and unresolved syntactic matches), not extra semantic edges. Optional includeVirtual adds hierarchy candidates.")]
     public Task<string> Callers(string path, string name, int? definitionIndex = null, bool includeUnresolved = false, int offset = 0, int limit = 30, bool includeVirtual = false, long? expectedRevision = null, CancellationToken cancellationToken = default)
