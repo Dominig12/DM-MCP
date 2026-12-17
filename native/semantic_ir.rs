@@ -16,19 +16,15 @@ pub(super) struct LexicalBlock{
     pub(super) declarations:Vec<usize>,
 }
 pub(super) struct Edge{pub(super) target:usize,pub(super) kind:&'static str}
-#[derive(Clone,Copy,Default,PartialEq,Eq)]
-pub(super) struct Effect{pub(super) reads:bool,pub(super) writes:bool}
 
 pub(super) struct Node{
     pub(super) kind:&'static str,
     pub(super) location:Option<dm::Location>,
     pub(super) edges:Vec<Edge>,
-    pub(super) effect:Effect,
     pub(super) declared_name:Option<String>,
     pub(super) label_name:Option<String>,
     pub(super) label_site:Option<LabelSite>,
     pub(super) goto_resolution:Option<GotoResolution>,
-    pub(super) visible:bool,
     pub(super) scope_id:Option<usize>,
 }
 
@@ -65,7 +61,6 @@ pub(super) struct ProcedureIr<'a>{
     pub(super) nodes:&'a [Node],
     pub(super) lexical_blocks:&'a [LexicalBlock],
     pub(super) unsupported:&'a BTreeSet<&'static str>,
-    pub(super) analysis_issues:&'a BTreeSet<&'static str>,
     pub(super) entry:usize,
     pub(super) exit:usize,
     pub(super) unknown:usize,
@@ -76,7 +71,6 @@ impl<'a> ProcedureIr<'a>{
         nodes:&'a [Node],
         lexical_blocks:&'a [LexicalBlock],
         unsupported:&'a BTreeSet<&'static str>,
-        analysis_issues:&'a BTreeSet<&'static str>,
         entry:usize,exit:usize,unknown:usize,
     )->Self{
         let owner=if p.ty().is_root(){"/".to_owned()}else{p.ty().path.clone()};
@@ -84,7 +78,7 @@ impl<'a> ProcedureIr<'a>{
         Self{
             procedure:ProcedureIdentity{owner:owner.clone(),name:p.name().to_owned(),definition_index:p.index(),symbol_id},
             domains:vec![ExecutionDomain{id:0,parent_id:None,kind:"synchronous_root",entry,exit,unknown,launch_node:None}],
-            nodes,lexical_blocks,unsupported,analysis_issues,entry,exit,unknown,
+            nodes,lexical_blocks,unsupported,entry,exit,unknown,
         }
     }
     pub(super) fn domains_value(&self)->Value{

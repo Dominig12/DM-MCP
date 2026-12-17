@@ -99,13 +99,14 @@ impl<'a> Diagnostics<'a>{
         let items:Vec<_>=facts.calls(proc).skip(start).take(limit).map(|edge|call_value(ctx,edge)).take_while(|row|{bytes+=row.to_string().len();bytes<=100_000}).collect();
         let end=start+items.len();
         let type_evidence=facts.return_type(proc).map(|(kind,path)|json!({"kind":kind,"path":path}));
-        Ok(json!({
+        let mut result=json!({
             "procedure":procedure_identity(proc),
             "source":"dreamchecker",
             "analysisVersion":1,
             "checkerRuns":self.checker_runs,
             "checkerElapsedMs":self.checker_elapsed,
             "hasBody":proc.get().code.is_some(),
+            "definition":definition_value(ctx,proc),
             "complete":false,
             "returnTypeEvidence":type_evidence,
             "calls":{"total":total,"offset":start,"nextOffset":if end<total&&end>start{Some(end)}else{None},
@@ -114,8 +115,19 @@ impl<'a> Diagnostics<'a>{
             "directImpurityEvidence":effect_evidence(ctx,facts.impurity_evidence(proc)),
             "waitforDisabledObserved":facts.waitfor_disabled(proc),
             "unknownEffectsPossible":true,
-            "coverage":"DreamChecker observed static call edges, annotated return-type entries and recorded sleep/impurity violations. Partial evidence only; no complete call inventory, parameter dependency masks, exception flow, purity, scheduling, termination or runtime dispatch proof. Empty evidence is not absence. Use existing call/reference/CFG/source tools for further inspection."
-        }))
+            "coverage":"DreamChecker observed static call edges, annotated return-type entries and recorded sleep/impurity violations, with Object Tree definition metadata. Partial evidence only; no complete call inventory, parameter dependency masks, exception flow, purity, scheduling, termination or runtime dispatch proof. Empty evidence is not absence. Use source/reference/CFG tools for further inspection."
+        });
+        if q["direct"].as_bool().unwrap_or(false){
+            self.reverse.ensure(tree,facts)?;
+            let mut incoming=q.clone();
+            incoming["method"]=json!("callers");
+            incoming["offset"]=json!(0);
+            incoming["includeVirtual"]=json!(false);
+            let page=self.reverse.query(ctx,facts,proc,&incoming)?;
+            result["callers"]=page["calls"].clone();
+            result["callerIndex"]=page["index"].clone();
+        }
+        Ok(result)
     }
     pub(super) fn reverse_query(&mut self,ctx:&'a dm::Context,tree:&'a ObjectTree,q:&Value)->Result<Value,String>{
         let proc=select_procedure(tree,q)?;
@@ -200,6 +212,26 @@ pub(super) fn procedure_identity(proc:ProcRef<'_>)->Value{
     let owner=&proc.ty().get().path;
     json!({"owner":if owner.is_empty(){"/"}else{owner.as_str()},"name":proc.name(),"definitionIndex":proc.index(),
         "symbolId":if proc.is_builtin(){None}else{Some(super::position_index::proc_id(owner,proc.name(),proc.index()))}})
+}
+// Compact source-oriented projection; full chain in dm_get_proc_context.
+fn definition_value(ctx:&dm::Context,proc:ProcRef<'_>)->Value{
+    let v=proc.get();
+    let mut parameters=Vec::new();
+    let mut bytes=0usize;
+    for param in v.parameters.iter().take(32){
+        let row=json!({"name":param.name.to_string(),
+            "typePath":param.var_type.type_path.iter().map(|part|part.to_string()).collect::<Vec<_>>(),
+            "hasDefault":param.default.is_some(),"hasInList":param.in_list.is_some(),
+            "location":loc(ctx,param.location)});
+        let cost=row.to_string().len();
+        if bytes+cost>16_000{break;}
+        bytes+=cost;parameters.push(row);
+    }
+    json!({"location":loc(ctx,v.location),
+        "bodyRange":v.body_range.as_ref().map(|r|json!({"start":loc(ctx,r.start),"end":loc(ctx,r.end)})),
+        "parameterCount":v.parameters.len(),"parametersTruncated":parameters.len()<v.parameters.len(),
+        "parameters":parameters,"isBuiltin":proc.is_builtin(),"isVarargs":proc.is_varargs(),
+        "parentTarget":proc.parent_proc().map(procedure_identity)})
 }
 fn effect_evidence(ctx:&dm::Context,rows:&[(String,dm::Location)])->Value{
     let items:Vec<_>=rows.iter().take(32).map(|(name,location)|json!({

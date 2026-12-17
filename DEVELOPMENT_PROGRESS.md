@@ -1,5 +1,10 @@
 # Development progress
 
+## Reuse-first cut 5 — retire compiler-only solvers, consolidate procedure context (2026-12-17)
+
+Fourth cut `b72008d` passed [Core #188](https://github.com/Dominig12/DM-MCP/actions/runs/50137889836) Windows/Linux and [BlueMoon #175](https://github.com/Dominig12/DM-MCP/actions/runs/50137889927). Remove dm_get_ssa and dm_get_reaching_definitions from tools/groups/native routing, delete worklist, SSA and selected-binding effect/visibility analysis. Keep structural CFG, Petgraph dominance, lexical/goto/exception/iterator evidence, syntax inventory, one-hop argument evidence and all source/write/recovery gates. Former RD/SSA fixtures retained for independent CFG/dominance checks; removed assertions only target retired contracts. Extend existing procedure summary with bounded definition/body/parameter/parent context and optional incoming page sharing the same checker pass; tests verify context and reuse. 116 tools. This is intentional functionality reduction, not an equivalent library replacement. No new dependencies. Local toolchain unavailable; new SHA CI pending.
+
+
 ## Reuse-first cut 4 — reverse semantic graph (2026-12-17)
 
 Third cut `496020f` passed [Core #187](https://github.com/Dominig12/DM-MCP/actions/runs/50135402751) Windows/Linux and [BlueMoon #174](https://github.com/Dominig12/DM-MCP/actions/runs/50135402538). Implemented the fourth cut: public callers, virtual callers and change impact share a lazy bounded reverse projection over existing DreamChecker facts, using source/ordinal handles. Deleted old AST impact BFS and public AST caller/virtual routing. Retain the source-aware index for native references, signature/parameter review and explicit syntaxCalls; no write authorization changes. Added inverse-summary, deterministic pagination, candidate dispatch, cycle, revision and BlueMoon index regressions. Unresolved counts not available in semantic impact. No new dependency. Local toolchain unavailable; new SHA CI pending.

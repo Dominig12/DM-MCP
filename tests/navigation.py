@@ -823,9 +823,6 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
             assert not graph["allStatementKindsModeled"] and reason in graph["unsupportedConstructs"],graph
             assert any(e["target"]==graph["unknown"] and e["kind"]=="unmodeled"
                        for n in graph["nodes"]["items"] for e in n["successors"]),graph
-            for tool in ("dm_get_reaching_definitions","dm_get_ssa"):
-                unsupported=call(tool,path="/",name=proc_name,variable="flag")
-                assert unsupported["status"]=="unsupported" and reason in unsupported["unsupportedConstructs"],unsupported
             label_graphs[proc_name]=graph
         for proc_name,expected_direction in (("cfg_goto_forward","forward"),("cfg_goto_backward","backward"),("cfg_goto_block","forward")):
             graph=call("dm_get_control_flow",path="/",name=proc_name,limit=100)
@@ -924,175 +921,19 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
             page=call("dm_get_control_flow",path="/",name=proc_name,offset=position,limit=1,expectedRevision=graph["revision"])
             assert page["nodes"]["items"]==[jump],page
             label_graphs[proc_name]=graph
-        rd=call("dm_get_reaching_definitions",path="/",name="rd_probe",variable="value",limit=100)
-        assert rd["status"]=="analyzed" and rd["bindingKind"]=="local" and len(rd["definitions"])==4,rd
-        assert rd["solver"]=="monotone-worklist-v1" and rd["semanticIrVersion"]==1 and rd["iterations"]>=1,rd
-        assert rd["procedure"]["symbolId"],rd
-        rd_nodes={v["id"]:v for v in rd["nodes"]["items"]}
-        ret=next(v for v in rd_nodes.values() if v["kind"]=="return")
-        assert ret["reads"] and len(ret["reachingDefinitions"])==3,rd
-        assert ret["useDef"]==ret["reachingDefinitions"],ret
-        assert all(ret["id"] in rd_nodes[d]["defUse"]["items"] for d in ret["useDef"]),rd
-        initial=next(v for v in rd_nodes.values() if v["kind"]=="declaration")
-        assert initial["id"] not in ret["reachingDefinitions"],rd
-        increment=next(v for v in rd_nodes.values() if v["reads"] and v["defines"])
-        assert increment["id"] in increment["reachingDefinitions"],rd
+        # Former per-binding fixtures continue to exercise CFG/dominance.
         rd_cfg=call("dm_get_control_flow",path="/",name="rd_probe",limit=100)
-        assert {v["id"] for v in rd_cfg["nodes"]["items"]}==set(rd_nodes),rd_cfg
-        rd_page=call("dm_get_reaching_definitions",path="/",name="rd_probe",variable="value",offset=1,limit=1,expectedRevision=rd["revision"])
-        assert rd_page["nodes"]["items"]==rd["nodes"]["items"][1:2],rd_page
-        parameter=call("dm_get_reaching_definitions",path="/",name="rd_probe",variable="amount",limit=100)
-        assert parameter["status"]=="analyzed" and parameter["bindingKind"]=="parameter" and 0 in parameter["definitions"],parameter
-        shadow=call("dm_get_reaching_definitions",path="/",name="rd_shadow",variable="value")
-        assert shadow["status"]=="unsupported" and "ambiguous_or_unsupported_binding" in shadow["analysisIssues"],shadow
-        assert len(shadow["bindingCandidates"])==2,shadow
         shadow_cfg=call("dm_get_control_flow",path="/",name="rd_shadow",limit=100)
-        shadow_declarations=sorted((n for n in shadow_cfg["nodes"]["items"] if n["declaredName"]=="value"),key=lambda n:n["location"]["line"])
-        outer,inner=shadow_declarations
-        for selected,excluded in ((outer,inner),(inner,outer)):
-            scoped=call("dm_get_reaching_definitions",path="/",name="rd_shadow",variable="value",bindingNodeId=selected["id"],limit=100)
-            assert scoped["status"]=="analyzed" and scoped["bindingNodeId"]==selected["id"],scoped
-            assert scoped["definitions"]==[selected["id"]],scoped
-            reads=[n for n in scoped["nodes"]["items"] if n["reads"]]
-            assert len(reads)==1 and reads[0]["useDef"]==[selected["id"]],scoped
-            assert all(not n["defines"] for n in scoped["nodes"]["items"] if n["id"]==excluded["id"]),scoped
-        # A local declaration after an earlier unrelated statement is valid.
-        late=call("dm_get_reaching_definitions",path="/",name="rd_late",variable="value")
-        assert late["status"]=="analyzed" and len(late["definitions"])==1,late
-        assert next(n for n in late["nodes"]["items"] if n["kind"]=="return")["useDef"]==late["definitions"],late
-        opaque_rd=call("dm_get_reaching_definitions",path="/",name="cfg_opaque",variable="value")
-        assert opaque_rd["status"]=="unsupported",opaque_rd
-        rd_switch=call("dm_get_reaching_definitions",path="/",name="rd_switch",variable="result",limit=100)
-        assert rd_switch["status"]=="analyzed" and len(rd_switch["definitions"])==4,rd_switch
-        switch_rd_nodes={v["id"]:v for v in rd_switch["nodes"]["items"]}
-        switch_decl=next(v for v in switch_rd_nodes.values() if v["kind"]=="declaration")
-        switch_assignments=[v for v in switch_rd_nodes.values() if v["kind"]=="expression" and v["defines"]]
-        switch_ret=next(v for v in switch_rd_nodes.values() if v["kind"]=="return")
-        assert len(switch_assignments)==3,rd_switch
-        assert all(v["reachingDefinitions"]==[switch_decl["id"]] for v in switch_assignments),rd_switch
-        assert set(switch_ret["reachingDefinitions"])=={v["id"] for v in switch_assignments},rd_switch
-        assert switch_decl["id"] not in switch_ret["reachingDefinitions"],rd_switch
-        rd_for_total=call("dm_get_reaching_definitions",path="/",name="rd_for_var",variable="total",limit=100)
-        assert rd_for_total["status"]=="analyzed" and len(rd_for_total["definitions"])==2,rd_for_total
-        for_total_nodes={v["id"]:v for v in rd_for_total["nodes"]["items"]}
-        for_total_ret=next(v for v in for_total_nodes.values() if v["kind"]=="return")
-        assert set(for_total_ret["reachingDefinitions"])==set(rd_for_total["definitions"]),rd_for_total
-        for_total_update=next(v for v in for_total_nodes.values() if v["id"] in rd_for_total["definitions"] and v["kind"]=="expression")
-        assert for_total_update["reads"] and for_total_update["defines"],rd_for_total
-        assert for_total_update["id"] in for_total_update["reachingDefinitions"],rd_for_total
-        rd_for_item=call("dm_get_reaching_definitions",path="/",name="rd_for_item",variable="item",limit=100)
-        assert rd_for_item["status"]=="analyzed" and len(rd_for_item["definitions"])==1,rd_for_item
-        for_item_nodes={v["id"]:v for v in rd_for_item["nodes"]["items"]}
-        for_item_binding=for_item_nodes[rd_for_item["definitions"][0]]
-        assert for_item_binding["kind"]=="iterator_binding" and for_item_binding["defines"],rd_for_item
-        for_item_reads=[v for v in for_item_nodes.values() if v["reads"]]
-        assert len(for_item_reads)==1 and for_item_reads[0]["useDef"]==[for_item_binding["id"]],rd_for_item
-        assert not any(v["reads"] for v in for_item_nodes.values() if v["kind"]=="return"),rd_for_item
-        rd_for_result=call("dm_get_reaching_definitions",path="/",name="rd_for_item",variable="result",limit=100)
-        assert rd_for_result["status"]=="analyzed" and len(rd_for_result["definitions"])==2,rd_for_result
-        for_result_ret=next(n for n in rd_for_result["nodes"]["items"] if n["kind"]=="return")
-        # The zero-item path retains the initial value; exhaustion after
-        # one or more items also carries the body's last assignment.
-        assert set(for_result_ret["useDef"])==set(rd_for_result["definitions"]),rd_for_result
-        rd_try=call("dm_get_reaching_definitions",path="/",name="rd_try",variable="result",limit=100)
-        assert rd_try["status"]=="analyzed" and rd_try["bindingKind"]=="local" and len(rd_try["definitions"])==3,rd_try
-        rd_try_nodes={v["id"]:v for v in rd_try["nodes"]["items"]}
-        rd_try_ret=next(v for v in rd_try_nodes.values() if v["kind"]=="return")
-        rd_try_decl=next(v for v in rd_try_nodes.values() if v["kind"]=="declaration")
-        assert rd_try_ret["reads"] and len(rd_try_ret["reachingDefinitions"])==2,rd_try
-        assert rd_try_decl["id"] not in rd_try_ret["reachingDefinitions"],rd_try
-        assert set(rd_try_ret["reachingDefinitions"])==set(rd_try["definitions"])-{rd_try_decl["id"]},rd_try
-        assert any(v["kind"]=="catch_binding" for v in rd_try_nodes.values()),rd_try
-        rd_try_cfg=call("dm_get_control_flow",path="/",name="rd_try",limit=100,expectedRevision=rd_try["revision"])
+        shadow_declarations=[n for n in shadow_cfg["nodes"]["items"] if n["declaredName"]=="value"]
+        assert len(shadow_declarations)==2 and len({n["lexicalScopeId"] for n in shadow_declarations})==2,shadow_cfg
+        rd_try_cfg=call("dm_get_control_flow",path="/",name="rd_try",limit=100)
         try_shadow_cfg=call("dm_get_control_flow",path="/",name="rd_try_shadow",limit=100)
-        try_shadow_declarations=[v for v in try_shadow_cfg["nodes"]["items"] if v["declaredName"]=="e"]
-        assert {v["kind"] for v in try_shadow_declarations}=={"declaration","catch_binding"},try_shadow_cfg
-        outer_e=next(v for v in try_shadow_declarations if v["kind"]=="declaration")
-        catch_e=next(v for v in try_shadow_declarations if v["kind"]=="catch_binding")
-        rd_try_outer=call("dm_get_reaching_definitions",path="/",name="rd_try_shadow",variable="e",bindingNodeId=outer_e["id"],limit=100)
-        assert rd_try_outer["status"]=="analyzed" and rd_try_outer["bindingNodeId"]==outer_e["id"],rd_try_outer
-        outer_e_nodes={v["id"]:v for v in rd_try_outer["nodes"]["items"]}
-        outer_e_assignment=next(v["id"] for v in outer_e_nodes.values() if v["kind"]=="expression" and v["defines"])
-        assert set(rd_try_outer["definitions"])=={outer_e["id"],outer_e_assignment},rd_try_outer
-        outer_e_reads=[v for v in outer_e_nodes.values() if v["reads"]]
-        assert len(outer_e_reads)==1 and outer_e_reads[0]["kind"]=="return",rd_try_outer
-        assert outer_e_reads[0]["useDef"]==[outer_e_assignment],rd_try_outer
-        rd_try_catch=call("dm_get_reaching_definitions",path="/",name="rd_try_shadow",variable="e",bindingNodeId=catch_e["id"],limit=100)
-        assert rd_try_catch["status"]=="analyzed" and rd_try_catch["bindingNodeId"]==catch_e["id"],rd_try_catch
-        assert rd_try_catch["definitions"]==[catch_e["id"]],rd_try_catch
-        catch_e_nodes={v["id"]:v for v in rd_try_catch["nodes"]["items"]}
-        catch_e_reads=[v for v in catch_e_nodes.values() if v["reads"]]
-        assert len(catch_e_reads)==1 and catch_e_reads[0]["kind"]=="return" and catch_e_reads[0]["useDef"]==[catch_e["id"]],rd_try_catch
-        rd_label_block=call("dm_get_reaching_definitions",path="/",name="cfg_label_block",variable="value",limit=100)
-        assert rd_label_block["status"]=="analyzed" and len(rd_label_block["definitions"])==3,rd_label_block
-        label_block_nodes={n["id"]:n for n in rd_label_block["nodes"]["items"]}
-        label_block_ret=next(n for n in label_block_nodes.values() if n["kind"]=="return")
-        assert set(label_block_ret["useDef"])=={n["id"] for n in label_block_nodes.values() if n["kind"]=="expression"},rd_label_block
-        rd_label_loop=call("dm_get_reaching_definitions",path="/",name="rd_label_loop",variable="value",limit=100)
-        assert rd_label_loop["status"]=="analyzed" and len(rd_label_loop["definitions"])==4,rd_label_loop
-        label_loop_nodes={n["id"]:n for n in rd_label_loop["nodes"]["items"]}
-        label_loop_ret=next(n for n in label_loop_nodes.values() if n["kind"]=="return")
-        label_loop_unreachable=[n for n in label_loop_nodes.values() if n["defines"] and not n["reachableInGraph"]]
-        assert len(label_loop_unreachable)==1,rd_label_loop
-        assert set(label_loop_ret["useDef"])==set(rd_label_loop["definitions"])-{label_loop_unreachable[0]["id"]},rd_label_loop
-        rd_label_try=call("dm_get_reaching_definitions",path="/",name="cfg_label_try",variable="value",limit=100)
-        assert rd_label_try["status"]=="analyzed" and len(rd_label_try["definitions"])==4,rd_label_try
-        label_try_nodes=rd_label_try["nodes"]["items"]
-        label_try_unreachable=[n for n in label_try_nodes if n["defines"] and not n["reachableInGraph"]]
-        assert len(label_try_unreachable)==1,rd_label_try
-        label_try_ret=next(n for n in label_try_nodes if n["kind"]=="return")
-        assert set(label_try_ret["useDef"])==set(rd_label_try["definitions"])-{label_try_unreachable[0]["id"]},rd_label_try
+        assert {n["kind"] for n in try_shadow_cfg["nodes"]["items"] if n["declaredName"]=="e"}=={"declaration","catch_binding"},try_shadow_cfg
         label_shadow_cfg=call("dm_get_control_flow",path="/",name="rd_label_shadow",limit=100)
-        label_shadow_declarations=sorted((n for n in label_shadow_cfg["nodes"]["items"] if n["declaredName"]=="value"),key=lambda n:n["location"]["line"])
-        assert len(label_shadow_declarations)==2,label_shadow_cfg
-        label_outer,label_inner=label_shadow_declarations
-        rd_label_outer=call("dm_get_reaching_definitions",path="/",name="rd_label_shadow",variable="value",bindingNodeId=label_outer["id"],limit=100)
-        rd_label_inner=call("dm_get_reaching_definitions",path="/",name="rd_label_shadow",variable="value",bindingNodeId=label_inner["id"],limit=100)
-        assert rd_label_outer["status"]==rd_label_inner["status"]=="analyzed",(rd_label_outer,rd_label_inner)
-        assert rd_label_outer["definitions"]==[label_outer["id"]],rd_label_outer
-        assert len(rd_label_inner["definitions"])==2 and label_inner["id"] in rd_label_inner["definitions"],rd_label_inner
-        assert [n["kind"] for n in rd_label_outer["nodes"]["items"] if n["reads"]]==["return"],rd_label_outer
-        assert [n["kind"] for n in rd_label_inner["nodes"]["items"] if n["reads"]]==["expression"],rd_label_inner
-        rd_goto_forward=call("dm_get_reaching_definitions",path="/",name="rd_goto_forward",variable="value",limit=100)
-        assert rd_goto_forward["status"]=="analyzed" and len(rd_goto_forward["definitions"])==3,rd_goto_forward
-        goto_forward_nodes={n["id"]:n for n in rd_goto_forward["nodes"]["items"]}
-        goto_forward_decl=next(n for n in goto_forward_nodes.values() if n["kind"]=="declaration")
-        goto_forward_assignments=[n for n in goto_forward_nodes.values() if n["kind"]=="expression" and n["defines"]]
-        assert len(goto_forward_assignments)==2,rd_goto_forward
-        goto_forward_skipped=next(n for n in goto_forward_assignments if not n["reachableInGraph"])
-        goto_forward_update=next(n for n in goto_forward_assignments if n["reachableInGraph"])
-        goto_forward_return=next(n for n in goto_forward_nodes.values() if n["kind"]=="return")
-        assert goto_forward_update["reads"] and goto_forward_update["useDef"]==[goto_forward_decl["id"]],rd_goto_forward
-        assert goto_forward_return["useDef"]==[goto_forward_update["id"]],rd_goto_forward
-        assert goto_forward_skipped["defines"] and not goto_forward_skipped["useDef"],rd_goto_forward
-        rd_goto_backward=call("dm_get_reaching_definitions",path="/",name="rd_goto_backward",variable="value",limit=100)
-        assert rd_goto_backward["status"]=="analyzed" and len(rd_goto_backward["definitions"])==2,rd_goto_backward
-        goto_backward_nodes={n["id"]:n for n in rd_goto_backward["nodes"]["items"]}
-        goto_backward_decl=next(n for n in goto_backward_nodes.values() if n["kind"]=="declaration")
-        goto_backward_update=next(n for n in goto_backward_nodes.values() if n["kind"]=="expression" and n["defines"])
-        goto_backward_condition=next(n for n in goto_backward_nodes.values() if n["kind"]=="if_condition")
-        goto_backward_returns=[n for n in goto_backward_nodes.values() if n["kind"]=="return"]
-        goto_backward_reachable_returns=[n for n in goto_backward_returns if n["reachableInGraph"]]
-        goto_backward_unreachable_returns=[n for n in goto_backward_returns if not n["reachableInGraph"]]
-        assert goto_backward_update["reads"] and goto_backward_update["defines"],rd_goto_backward
-        assert set(goto_backward_update["useDef"])=={goto_backward_decl["id"],goto_backward_update["id"]},rd_goto_backward
-        assert goto_backward_condition["useDef"]==[goto_backward_update["id"]],rd_goto_backward
-        assert len(goto_backward_reachable_returns)==1 and len(goto_backward_unreachable_returns)==1,rd_goto_backward
-        assert goto_backward_reachable_returns[0]["useDef"]==[goto_backward_update["id"]],rd_goto_backward
-        assert not goto_backward_unreachable_returns[0]["useDef"],rd_goto_backward
-        rd_goto_block=call("dm_get_reaching_definitions",path="/",name="cfg_goto_block",variable="value",limit=100)
-        assert rd_goto_block["status"]=="analyzed" and len(rd_goto_block["definitions"])==4,rd_goto_block
-        goto_block_nodes={n["id"]:n for n in rd_goto_block["nodes"]["items"]}
-        goto_block_assignments=[n for n in goto_block_nodes.values() if n["kind"]=="expression" and n["defines"]]
-        assert len(goto_block_assignments)==3,rd_goto_block
-        goto_block_skipped=next(n for n in goto_block_assignments if not n["reachableInGraph"])
-        goto_block_reached=[n for n in goto_block_assignments if n["reachableInGraph"]]
-        assert len(goto_block_reached)==2 and not goto_block_skipped["useDef"],rd_goto_block
-        goto_block_first=next(n for n in goto_block_reached if not n["reads"])
-        goto_block_second=next(n for n in goto_block_reached if n["reads"])
-        goto_block_return=next(n for n in goto_block_nodes.values() if n["kind"]=="return")
-        assert not goto_block_first["useDef"] and goto_block_second["useDef"]==[goto_block_first["id"]],rd_goto_block
-        assert goto_block_return["useDef"]==[goto_block_second["id"]],rd_goto_block
+        assert len([n for n in label_shadow_cfg["nodes"]["items"] if n["declaredName"]=="value"])==2,label_shadow_cfg
+        for proc_name in ("rd_shadow","rd_late","rd_switch","rd_for_var","rd_for_item"):
+            label_graphs[proc_name]=call("dm_get_control_flow",path="/",name=proc_name,limit=100)
+            assert label_graphs[proc_name]["allStatementKindsModeled"],label_graphs[proc_name]
         label_graphs["rd_label_loop"]=call("dm_get_control_flow",path="/",name="rd_label_loop",limit=100)
         label_graphs["rd_label_shadow"]=label_shadow_cfg
         label_graphs["rd_goto_forward"]=call("dm_get_control_flow",path="/",name="rd_goto_forward",limit=100)
@@ -1132,52 +973,6 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
             assert dom["unsupportedConstructs"]==graph["unsupportedConstructs"],dom
             dom_page=call("dm_get_dominators",path="/",name=proc_name,offset=1,limit=1,expectedRevision=dom["revision"])
             assert dom_page["nodes"]["items"]==dom["nodes"]["items"][1:2],dom_page
-        # SSA versions are unique, all phi operands refer to actual
-        # reachable predecessors, and expanding phi origins reproduces
-        # the independently computed may-reaching use-def sets.
-        for proc_name,variable,binding,reference in (("rd_probe","value",None,rd),("rd_probe","amount",None,parameter),("rd_late","value",None,late),("rd_shadow","value",inner["id"],scoped),("rd_switch","result",None,rd_switch),("rd_for_var","total",None,rd_for_total),("rd_for_item","item",None,rd_for_item),("rd_for_item","result",None,rd_for_result),("rd_try","result",None,rd_try),("rd_try_shadow","e",outer_e["id"],rd_try_outer),("rd_try_shadow","e",catch_e["id"],rd_try_catch),("cfg_label_block","value",None,rd_label_block),("rd_label_loop","value",None,rd_label_loop),("cfg_label_try","value",None,rd_label_try),("rd_label_shadow","value",label_outer["id"],rd_label_outer),("rd_label_shadow","value",label_inner["id"],rd_label_inner),("cfg_goto_block","value",None,rd_goto_block),("rd_goto_forward","value",None,rd_goto_forward),("rd_goto_backward","value",None,rd_goto_backward)):
-            args=dict(path="/",name=proc_name,variable=variable,limit=100,expectedRevision=reference["revision"])
-            if binding is not None:args["bindingNodeId"]=binding
-            ssa=call("dm_get_ssa",**args)
-            assert ssa["status"]=="analyzed" and ssa["undefinedVersion"]==0 and not ssa["complete"],ssa
-            assert ssa["solver"]=="monotone-worklist-v1" and ssa["dominanceSolver"]=="petgraph-simple-fast-v1" and ssa["semanticIrVersion"]==1 and ssa["work"]>=1,ssa
-            assert ssa["procedure"]["symbolId"]==reference["procedure"]["symbolId"],ssa
-            ss_nodes={n["id"]:n for n in ssa["nodes"]["items"]}
-            rr_nodes={n["id"]:n for n in reference["nodes"]["items"]}
-            assert set(ss_nodes)==set(rr_nodes),ssa
-            assert ssa["undefinedReads"]==sum(n["readVersion"]==0 for n in ss_nodes.values())==0,ssa
-            assert ssa["undefinedPhiInputs"]==sum(o["version"]==0 for n in ss_nodes.values() if n["phi"] is not None for o in n["phi"]["operands"])==0,ssa
-            version_writes={n["writeVersion"]:n["id"] for n in ss_nodes.values() if n["writeVersion"] is not None}
-            version_phis={n["phi"]["version"]:n["phi"] for n in ss_nodes.values() if n["phi"] is not None}
-            assert not set(version_writes)&set(version_phis),ssa
-            assert len(version_writes)+len(version_phis)==ssa["versionCount"],ssa
-            assert set(version_writes)|set(version_phis)==set(range(1,ssa["versionCount"]+1)),ssa
-            graph=call("dm_get_control_flow",path="/",name=proc_name,limit=100,expectedRevision=ssa["revision"])
-            for node in ss_nodes.values():
-                if node["phi"] is not None:
-                    preds={n["id"] for n in graph["nodes"]["items"] if n["reachableInGraph"] and any(e["target"]==node["id"] for e in n["successors"])}
-                    assert {v["predecessor"] for v in node["phi"]["operands"]}==preds and node["liveIn"],node
-                if node["readVersion"] is None:continue
-                pending=[node["readVersion"]]; visited=set(); origins=set()
-                while pending:
-                    v=pending.pop()
-                    if v in visited:continue
-                    visited.add(v)
-                    if v in version_writes:origins.add(version_writes[v])
-                    elif v in version_phis:pending.extend(o["version"] for o in version_phis[v]["operands"])
-                    else:assert v==0,ssa
-                assert origins==set(rr_nodes[node["id"]]["useDef"]),(proc_name,variable,node,origins,rr_nodes[node["id"]])
-            if proc_name=="rd_probe" and variable=="value":
-                assert ssa["phiCount"]==1,ssa
-                header=next(n for n in ss_nodes.values() if n["phi"] is not None)
-                assert header["kind"]=="loop_condition" and len(header["phi"]["operands"])==3,header
-            if proc_name=="rd_late":assert ssa["phiCount"]==0,ssa
-            args.update(offset=1,limit=1)
-            ssa_page=call("dm_get_ssa",**args)
-            assert ssa_page["nodes"]["items"]==ssa["nodes"]["items"][1:2],ssa_page
-            assert ssa_page["undefinedReads"]==ssa["undefinedReads"] and ssa_page["undefinedPhiInputs"]==ssa["undefinedPhiInputs"],ssa_page
-        ambiguous_ssa=call("dm_get_ssa",path="/",name="rd_shadow",variable="value")
-        assert ambiguous_ssa["status"]=="unsupported" and len(ambiguous_ssa["bindingCandidates"])==2,ambiguous_ssa
         boundaries=call("dm_get_interprocedural_flow",path="/",name="boundary_caller",limit=100)
         assert boundaries["hasBody"] and not boundaries["complete"] and boundaries["calls"]["total"]==2,boundaries
         first,second=boundaries["calls"]["items"]

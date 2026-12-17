@@ -2,16 +2,16 @@
 // Statement-level CFG. No claim of expression-level or exception completeness.
 use super::{loc,page};
 use super::semantic_ir::{
-    Edge,Effect,GotoResolution,LabelSite,LexicalBlock,Node,ProcedureIr,
+    Edge,GotoResolution,LabelSite,LexicalBlock,Node,ProcedureIr,
 };
 use dreammaker as dm;
-use dm::ast::{Block,Statement,Expression,Term,Follow,UnaryOp,AssignOp,Case};
+use dm::ast::{Block,Statement};
 use dm::objtree::ProcRef;
 use serde_json::{Value,json};
 use petgraph::algo::dominators::simple_fast;
 use petgraph::graph::{DiGraph,NodeIndex};
 use petgraph::visit::{Dfs,DfsPostOrder};
-use std::collections::{BTreeMap,BTreeSet,VecDeque};
+use std::collections::{BTreeMap,BTreeSet};
 
 const MAX_NODES:usize=4096;
 const MAX_EDGES:usize=16_384;
@@ -26,19 +26,17 @@ struct LoopTargets{break_to:usize,continue_to:usize}
 struct ThrowScope{catch_entry:usize}
 struct LabelScope{name:String,break_to:usize,continue_to:Option<usize>}
 struct Builder{
-    nodes:Vec<Node>,unsupported:BTreeSet<&'static str>,binding:Option<String>,
-    selected_declaration:Option<dm::Location>,visible:bool,analysis_issues:BTreeSet<&'static str>,
+    nodes:Vec<Node>,unsupported:BTreeSet<&'static str>,
     throw_scopes:Vec<ThrowScope>,label_scopes:Vec<LabelScope>,
     lexical_blocks:Vec<LexicalBlock>,current_site:Option<LabelSite>
 }
 impl Builder{
-    fn new(binding:Option<&str>,selected_declaration:Option<dm::Location>,visible:bool)->Self{
+    fn new()->Self{
         Self{nodes:vec![
-            Node{kind:"entry",location:None,edges:vec![],effect:Effect::default(),declared_name:None,label_name:None,label_site:None,goto_resolution:None,visible,scope_id:None},
-            Node{kind:"exit",location:None,edges:vec![],effect:Effect::default(),declared_name:None,label_name:None,label_site:None,goto_resolution:None,visible,scope_id:None},
-            Node{kind:"unknown",location:None,edges:vec![],effect:Effect::default(),declared_name:None,label_name:None,label_site:None,goto_resolution:None,visible,scope_id:None},
-        ],unsupported:BTreeSet::new(),binding:binding.map(str::to_owned),selected_declaration,visible,
-            analysis_issues:BTreeSet::new(),throw_scopes:Vec::new(),label_scopes:Vec::new(),
+            Node{kind:"entry",location:None,edges:vec![],declared_name:None,label_name:None,label_site:None,goto_resolution:None,scope_id:None},
+            Node{kind:"exit",location:None,edges:vec![],declared_name:None,label_name:None,label_site:None,goto_resolution:None,scope_id:None},
+            Node{kind:"unknown",location:None,edges:vec![],declared_name:None,label_name:None,label_site:None,goto_resolution:None,scope_id:None},
+        ],unsupported:BTreeSet::new(),throw_scopes:Vec::new(),label_scopes:Vec::new(),
             lexical_blocks:Vec::new(),current_site:None}
     }
     fn push_scope(&mut self)->Result<usize,String>{
@@ -52,7 +50,7 @@ impl Builder{
         if self.nodes.len()>=MAX_NODES{return Err("Control-flow node capacity exceeded".into());}
         let id=self.nodes.len();
         let scope_id=self.current_site.map(|site|site.block);
-        self.nodes.push(Node{kind,location:Some(at),edges:vec![],effect:Effect::default(),declared_name:None,label_name:None,label_site:None,goto_resolution:None,visible:self.visible,scope_id});
+        self.nodes.push(Node{kind,location:Some(at),edges:vec![],declared_name:None,label_name:None,label_site:None,goto_resolution:None,scope_id});
         Ok(id)
     }
     fn edge(&mut self,from:usize,to:usize,kind:&'static str){
@@ -68,67 +66,6 @@ impl Builder{
         if fallthrough{self.edge(id,next,"possible_next");}
         Ok(id)
     }
-    fn effect(&mut self,id:usize,e:&Expression,statement:bool){
-        let Some(name)=self.binding.as_deref()else{return;};
-        let mut budget=512;
-        // Still check unsupported side effects in shadowed regions; just
-        // suppress reads/writes of the selected binding there.
-        match expression_effect(e,if self.visible{name}else{""},statement,0,&mut budget){
-            Ok(effect)=>self.nodes[id].effect=effect,
-            Err(reason)=>{self.analysis_issues.insert(reason);}
-        }
-    }
-    fn add_effect(&mut self,id:usize,e:&Expression,statement:bool){
-        let Some(name)=self.binding.as_deref()else{return;};
-        let mut budget=512;
-        match expression_effect(e,if self.visible{name}else{""},statement,0,&mut budget){
-            Ok(effect)=>{self.nodes[id].effect.reads|=effect.reads;self.nodes[id].effect.writes|=effect.writes;}
-            Err(reason)=>{self.analysis_issues.insert(reason);}
-        }
-    }
-    fn case_effect(&mut self,id:usize,cases:&[Case]){
-        let Some(name)=self.binding.as_deref()else{return;};
-        let mut effect=Effect::default();
-        for case in cases{
-            let (left,right)=match case{
-                Case::Exact(e)=>(e,None),
-                Case::Range(a,b)=>(a,Some(b)),
-            };
-            for expression in std::iter::once(left).chain(right){
-                let mut budget=512;
-                match expression_effect(expression,if self.visible{name}else{""},false,0,&mut budget){
-                    Ok(found)=>{effect.reads|=found.reads;effect.writes|=found.writes;}
-                    Err(reason)=>{self.analysis_issues.insert(reason);}
-                }
-            }
-        }
-        self.nodes[id].effect=effect;
-    }
-    fn declaration(&mut self,id:usize,v:&dm::ast::VarStatement){
-        self.nodes[id].declared_name=Some(v.name.to_string());
-        let Some(name)=self.binding.as_deref()else{return;};
-        let same_name=v.name.as_str()==name;
-        let selected=same_name&&self.nodes[id].location==self.selected_declaration;
-        if let Some(e)=&v.value{
-            if same_name{
-                // Upstream scope annotations start at the declaration.
-                // Avoid guessing which binding its own initializer reads.
-                let mut budget=512;
-                match expression_effect(e,name,false,0,&mut budget){
-                    Ok(effect) if effect.reads=>{self.analysis_issues.insert("self_referencing_initializer");}
-                    Err(reason)=>{self.analysis_issues.insert(reason);}
-                    _=>{}
-                }
-            }else{self.effect(id,e,false);}
-        }
-        if selected{
-            if v.var_type.flags.is_static()||v.var_type.flags.is_const(){self.analysis_issues.insert("static_or_const_binding");}
-            self.nodes[id].effect.writes=true;
-        }
-    }
-    fn unsupported_analysis(&mut self,reason:&'static str){
-        if self.binding.is_some(){self.analysis_issues.insert(reason);}
-    }
     fn block(&mut self,b:&Block,next:usize,loop_targets:Option<LoopTargets>,depth:usize)->Result<usize,String>{
         self.block_with_label(b,next,loop_targets,depth,None,None)
     }
@@ -141,25 +78,10 @@ impl Builder{
         let declarations=b.iter().enumerate().filter_map(|(i,s)|
             matches!(&s.elem,Statement::Var(_)|Statement::Vars(_)).then_some(i)).collect();
         self.lexical_blocks.push(LexicalBlock{parent:previous_site.map(|s|s.block),region,declarations});
-        let inherited=self.visible;
-        // Build edges backwards, but use lexical visibility from the
-        // forward statement order. At most one same-name declaration
-        // per lexical block; duplicate declarations are ambiguous.
-        let mut declaration=None;
-        if let Some(name)=self.binding.as_deref(){
-            for s in b.iter(){
-                if matches!(&s.elem,Statement::Var(v) if v.name.as_str()==name){
-                    if declaration.replace(s.location).is_some(){self.analysis_issues.insert("duplicate_binding_in_block");}
-                }
-            }
-        }
-        if let Some(at)=declaration{self.visible=self.selected_declaration==Some(at);}
         for (ordinal,s) in b.iter().enumerate().rev(){
             self.current_site=Some(LabelSite{block:block_id,ordinal});
-            if declaration==Some(s.location){self.visible=inherited;}
             next=self.statement(&s.elem,s.location,next,loop_targets,depth+1,loop_label)?;
         }
-        self.visible=inherited;
         self.current_site=previous_site;
         Ok(next)
     }
@@ -189,27 +111,21 @@ impl Builder{
     fn statement(&mut self,s:&Statement,at:dm::Location,next:usize,loop_targets:Option<LoopTargets>,depth:usize,loop_label:Option<usize>)->Result<usize,String>{
         if depth>=MAX_DEPTH{return Err("Control-flow nesting limit exceeded".into());}
         match s{
-            Statement::Expr(e)=>{
-                let id=self.simple("expression",at,next)?;
-                self.effect(id,e,true);
-                Ok(id)
-            }
+            Statement::Expr(_)=>self.simple("expression",at,next),
             Statement::Var(v)=>{
                 let id=self.simple("declaration",at,next)?;
-                self.declaration(id,v);
+                self.nodes[id].declared_name=Some(v.name.to_string());
                 Ok(id)
             }
-            Statement::Vars(_)=>{self.unsupported_analysis("multiple_declaration");self.simple("declaration",at,next)}
-            Statement::Setting{..}=>{self.unsupported_analysis("setting");self.simple("setting",at,next)}
-            Statement::Del(_)=>{self.unsupported_analysis("del");self.simple("del",at,next)}
-            Statement::Return(expression)=>{
+            Statement::Vars(_)=>self.simple("declaration",at,next),
+            Statement::Setting{..}=>self.simple("setting",at,next),
+            Statement::Del(_)=>self.simple("del",at,next),
+            Statement::Return(_)=>{
                 let id=self.node("return",at)?;
-                if let Some(e)=expression{self.effect(id,e,false);}
                 self.edge(id,EXIT,"return");Ok(id)
             }
-            Statement::Throw(expression)=>{
+            Statement::Throw(_)=>{
                 let id=self.node("throw",at)?;
-                self.effect(id,expression,false);
                 // DM catch clauses have no type filter: the nearest
                 // enclosing catch receives any explicit throw. A throw
                 // executed inside a catch block propagates to the next
@@ -221,9 +137,8 @@ impl Builder{
                 }
                 Ok(id)
             }
-            Statement::Crash(expression)=>{
+            Statement::Crash(_)=>{
                 let id=self.node("crash",at)?;
-                if let Some(e)=expression{self.effect(id,e,false);}
                 // CRASH is not a catchable DM exception.
                 self.edge(id,EXIT,"crash");Ok(id)
             }
@@ -231,7 +146,6 @@ impl Builder{
                 let mut otherwise=if let Some(b)=else_arm{self.block(b,next,loop_targets,depth)?}else{next};
                 for (condition,body) in arms.iter().rev(){
                     let id=self.node("if_condition",condition.location)?;
-                    self.effect(id,&condition.elem,false);
                     let yes=self.block(body,next,loop_targets,depth)?;
                     self.edge(id,yes,"true");self.edge(id,otherwise,"false");otherwise=id;
                 }
@@ -239,7 +153,6 @@ impl Builder{
             }
             Statement::While{condition,block}|Statement::DoWhile{condition,block}=>{
                 let id=self.node("loop_condition",condition.location)?;
-                self.effect(id,&condition.elem,false);
                 self.set_label_continue(loop_label,id);
                 let body=self.block(block,id,Some(LoopTargets{break_to:next,continue_to:id}),depth)?;
                 self.edge(id,body,"true");self.edge(id,next,"false");
@@ -255,15 +168,9 @@ impl Builder{
                 let outer_site=self.current_site;
                 let loop_scope=self.push_scope()?;
                 self.current_site=Some(LabelSite{block:loop_scope,ordinal:outer_site.map_or(0,|site|site.ordinal)});
-                let outer_visible=self.visible;
-                let init_declares_name=self.binding.as_deref().map_or(false,|name|
-                    matches!(init.as_deref(),Some(Statement::Var(v)) if v.name.as_str()==name));
-                let inner_visible=if init_declares_name{self.selected_declaration==Some(at)}else{outer_visible};
-                self.visible=inner_visible;
                 let condition=self.node("for_condition",at)?;
                 // These AST substatements have no independent statement
                 // span. Their locations are explicitly the header point.
-                if let Some(e)=test{self.add_effect(condition,e,false);}
                 let increment=if let Some(s)=inc{
                     self.statement(s,at,condition,Some(LoopTargets{break_to:next,continue_to:condition}),depth+1,None)?
                 }else{condition};
@@ -272,28 +179,14 @@ impl Builder{
                 self.edge(condition,body,if test.is_some(){"true"}else{"iterate"});
                 if test.is_some(){self.edge(condition,next,"false");}
                 let result=if let Some(s)=init{
-                    self.visible=outer_visible;
                     self.statement(s,at,condition,loop_targets,depth+1,None)?
                 }else{condition};
-                self.visible=outer_visible;
                 self.current_site=outer_site;
                 Ok(result)
             }
-            Statement::ForList(s)=>{
-                let inputs:Vec<&Expression>=s.in_list.iter().collect();
-                self.iterator(at,next,&s.block,&[(s.name.as_str(),s.var_type.as_ref())],&inputs,depth,loop_label)
-            }
-            Statement::ForKeyValue(s)=>{
-                let inputs:Vec<&Expression>=s.in_list.iter().collect();
-                self.iterator(at,next,&s.block,
-                    &[(s.key.as_str(),s.var_type.as_ref()),(s.value.as_str(),s.var_type.as_ref())],&inputs,depth,loop_label)
-            }
-            Statement::ForRange(s)=>{
-                let inputs=[&s.start,&s.end];
-                let mut all:Vec<&Expression>=inputs.to_vec();
-                if let Some(step)=&s.step{all.push(step);}
-                self.iterator(at,next,&s.block,&[(s.name.as_str(),s.var_type.as_ref())],&all,depth,loop_label)
-            }
+            Statement::ForList(s)=>self.iterator(at,next,&s.block,&[(s.name.as_str(),s.var_type.is_some())],depth,loop_label),
+            Statement::ForKeyValue(s)=>self.iterator(at,next,&s.block,&[(s.key.as_str(),s.var_type.is_some()),(s.value.as_str(),s.var_type.is_some())],depth,loop_label),
+            Statement::ForRange(s)=>self.iterator(at,next,&s.block,&[(s.name.as_str(),s.var_type.is_some())],depth,loop_label),
             Statement::Break(None)|Statement::Continue(None)=>{
                 let is_break=matches!(s,Statement::Break(_));
                 let kind=if is_break{"break"}else{"continue"};
@@ -330,21 +223,15 @@ impl Builder{
                 self.edge(id,first,"next");
                 Ok(id)
             }
-            Statement::Spawn{delay,block:_}=>{
-                let id=self.opaque("spawn",at,next,true)?;
-                if let Some(delay)=delay{self.effect(id,delay,false);}
-                Ok(id)
-            }
-            Statement::Switch{input,cases,default}=>{
+            Statement::Spawn{..}=>self.opaque("spawn",at,next,true),
+            Statement::Switch{cases,default,..}=>{
                 let input_id=self.node("switch_input",at)?;
-                self.effect(input_id,input,false);
                 let mut otherwise=if let Some(b)=default{self.block(b,next,loop_targets,depth)?}else{next};
                 // DM switch is an ordered if/else-if chain. Case arms do
                 // not fall through, and unlabeled break/continue still
                 // target the nearest enclosing loop rather than the switch.
                 for (conditions,body) in cases.iter().rev(){
                     let id=self.node("switch_case",conditions.location)?;
-                    self.case_effect(id,&conditions.elem);
                     let matched=self.block(body,next,loop_targets,depth)?;
                     self.edge(id,matched,"match");
                     self.edge(id,otherwise,"no_match");
@@ -355,19 +242,13 @@ impl Builder{
             }
             Statement::TryCatch{try_block,catch_params,catch_block}=>{
                 let outer_site=self.current_site;
-                let outer_visible=self.visible;
                 let catch_names=match catch_bindings(catch_params){
                     Ok(names)=>names,
                     Err(reason)=>{
                         self.unsupported.insert(reason);
-                        self.unsupported_analysis(reason);
                         Vec::new()
                     }
                 };
-                let declares_selected=self.binding.as_deref().is_some_and(|name|
-                    catch_names.iter().any(|candidate|candidate==name));
-                let selected_catch=declares_selected&&self.selected_declaration==Some(at);
-                let inner_visible=if declares_selected{selected_catch}else{outer_visible};
                 let try_entry=self.node("try_entry",at)?;
                 let catch_entry=self.node("catch_entry",at)?;
                 let catch_scope=self.push_scope()?;
@@ -377,17 +258,11 @@ impl Builder{
                 for name in &catch_names{
                     let id=self.node("catch_binding",at)?;
                     self.nodes[id].declared_name=Some(name.clone());
-                    self.nodes[id].visible=false;
-                    if selected_catch&&self.binding.as_deref()==Some(name.as_str()){
-                        self.nodes[id].effect.writes=true;
-                    }
                     binding_ids.push(id);
                 }
                 // Exceptions thrown in catch propagate to enclosing scopes,
                 // not to the catch clause they are already executing in.
-                self.visible=inner_visible;
                 let catch_result=self.block_with_label(catch_block,next,loop_targets,depth,None,Some("catch"));
-                self.visible=outer_visible;
                 self.current_site=outer_site;
                 let catch_first=catch_result?;
                 let mut target=catch_first;
@@ -396,11 +271,9 @@ impl Builder{
                     target=id;
                 }
                 self.edge(catch_entry,target,"catch");
-                self.visible=outer_visible;
                 self.throw_scopes.push(ThrowScope{catch_entry});
                 let try_result=self.block_with_label(try_block,next,loop_targets,depth,None,Some("try"));
                 self.throw_scopes.pop();
-                self.visible=outer_visible;
                 self.current_site=outer_site;
                 let try_first=try_result?;
                 self.edge(try_entry,try_first,"try");
@@ -409,23 +282,11 @@ impl Builder{
         }
     }
     fn iterator(&mut self,at:dm::Location,next:usize,b:&Block,
-        bindings:&[(&str,Option<&dm::ast::VarType>)],inputs:&[&Expression],depth:usize,loop_label:Option<usize>)->Result<usize,String>{
+        bindings:&[(&str,bool)],depth:usize,loop_label:Option<usize>)->Result<usize,String>{
         let outer_site=self.current_site;
         let loop_scope=self.push_scope()?;
         let loop_site=Some(LabelSite{block:loop_scope,ordinal:outer_site.map_or(0,|site|site.ordinal)});
-        let outer_visible=self.visible;
-        let declares_selected=bindings.iter().any(|(name,var_type)|
-            var_type.is_some()&&self.binding.as_deref()==Some(*name));
-        let inner_visible=if declares_selected{
-            bindings.iter().any(|(name,var_type)|
-                var_type.is_some()&&self.binding.as_deref()==Some(*name)&&self.selected_declaration==Some(at))
-        }else{outer_visible};
-        // Input expressions are evaluated before the loop bindings enter
-        // scope. A new binding node exists for each iterator variable so
-        // selected-name visibility and definitions stay per-variable.
-        self.visible=outer_visible;
         let input=self.node("iterator_input",at)?;
-        for e in inputs{self.add_effect(input,e,false);}
         self.current_site=loop_site;
         // Evaluate inputs once, then test availability before *every*
         // binding, including iterations reached through continue.
@@ -433,25 +294,11 @@ impl Builder{
         let mut binding_ids=Vec::with_capacity(bindings.len());
         for (name,var_type) in bindings{
             let id=self.node("iterator_binding",at)?;
-            let selected_name=self.binding.as_deref()==Some(*name);
-            if let Some(var_type)=var_type{
-                self.nodes[id].declared_name=Some((*name).to_owned());
-                if selected_name&&self.selected_declaration==Some(at){
-                    if var_type.flags.is_static()||var_type.flags.is_const(){
-                        self.analysis_issues.insert("static_or_const_binding");
-                    }
-                    self.nodes[id].effect.writes=true;
-                }
-                self.nodes[id].visible=false;
-            }else{
-                self.nodes[id].effect.writes=selected_name&&outer_visible;
-                self.nodes[id].visible=outer_visible;
-            }
+            if *var_type{self.nodes[id].declared_name=Some((*name).to_owned());}
             binding_ids.push(id);
         }
         let Some(&first)=binding_ids.first()else{return Err("Iterator loop has no bindings".into());};
         self.set_label_continue(loop_label,header);
-        self.visible=inner_visible;
         let body=self.block(b,header,Some(LoopTargets{break_to:next,continue_to:header}),depth)?;
         for (i,&id) in binding_ids.iter().enumerate(){
             let target=binding_ids.get(i+1).copied().unwrap_or(body);
@@ -460,7 +307,6 @@ impl Builder{
         self.edge(input,header,"next");
         self.edge(header,first,"next_item");
         self.edge(header,next,"exhausted");
-        self.visible=outer_visible;
         self.current_site=outer_site;
         Ok(input)
     }
@@ -568,80 +414,14 @@ impl Builder{
     pub(super) fn ir<'a>(&'a self,p:ProcRef<'a>)->ProcedureIr<'a>{
         ProcedureIr::new(
             p,
-            &self.nodes,&self.lexical_blocks,&self.unsupported,&self.analysis_issues,
+            &self.nodes,&self.lexical_blocks,&self.unsupported,
             ENTRY,EXIT,UNKNOWN,
         )
     }
 }
 
-// Bounded monotone worklist foundation shared by CFG data-flow analyses.
-// Transfer closures own construct-specific semantics; the worklist owns
-// deterministic ordering, deduplication, reachability and the step budget.
-fn solve_forward_monotone<S:Copy+PartialEq>(
-    nodes:&[Node],roots:&[usize],initial:S,budget:usize,budget_message:&str,
-    mut join:impl FnMut(&mut S,&S)->bool,
-    transfer:impl Fn(usize,&S)->S,
-)->Result<(Vec<S>,Vec<bool>,usize),String>{
-    let mut states=vec![initial;nodes.len()];
-    let mut seen=vec![false;nodes.len()];
-    let mut queued=vec![false;nodes.len()];
-    let mut queue=VecDeque::new();
-    for &root in roots{
-        seen[root]=true;
-        if !queued[root]{queued[root]=true;queue.push_back(root);}
-    }
-    let mut steps=0usize;
-    while let Some(id)=queue.pop_front(){
-        queued[id]=false;
-        steps+=1;
-        if steps>budget{return Err(budget_message.into());}
-        let out=transfer(id,&states[id]);
-        for edge in &nodes[id].edges{
-            let target=edge.target;
-            let mut changed=!seen[target];
-            seen[target]=true;
-            changed|=join(&mut states[target],&out);
-            if changed&&!queued[target]{queued[target]=true;queue.push_back(target);}
-        }
-    }
-    Ok((states,seen,steps))
-}
-fn solve_backward_monotone<S:Copy+PartialEq>(
-    nodes:&[Node],predecessors:&[Vec<usize>],seeds:&[usize],initial:S,budget:usize,budget_message:&str,
-    mut join:impl FnMut(&mut S,S),
-    transfer:impl Fn(usize,&S)->S,
-)->Result<(Vec<S>,Vec<S>,usize),String>{
-    let mut states=vec![initial;nodes.len()];
-    let mut outputs=vec![initial;nodes.len()];
-    let mut queued=vec![false;nodes.len()];
-    let mut queue=VecDeque::new();
-    for &seed in seeds{
-        if !queued[seed]{queued[seed]=true;queue.push_back(seed);}
-    }
-    let mut steps=0usize;
-    while let Some(id)=queue.pop_front(){
-        queued[id]=false;
-        steps+=1;
-        if steps>budget{return Err(budget_message.into());}
-        let mut out=initial;
-        for edge in &nodes[id].edges{
-            let successor=states[edge.target];
-            join(&mut out,successor);
-        }
-        outputs[id]=out;
-        let input=transfer(id,&out);
-        if input!=states[id]{
-            states[id]=input;
-            for &pred in &predecessors[id]{
-                if !queued[pred]{queued[pred]=true;queue.push_back(pred);}
-            }
-        }
-    }
-    Ok((states,outputs,steps))
-}
-
 pub(super) fn query(ctx:&dm::Context,p:ProcRef,offset:usize,limit:usize)->Result<Value,String>{
-    let mut b=Builder::new(None,None,false);
+    let mut b=Builder::new();
     let has_body=p.get().code.is_some();
     if let Some(code)=&p.get().code{
         b.build_body(code)?;
@@ -666,7 +446,7 @@ pub(super) fn query(ctx:&dm::Context,p:ProcRef,offset:usize,limit:usize)->Result
         "nodes":page(rows,offset,limit),"unsupportedConstructs":b.unsupported,
         "allStatementKindsModeled":has_body&&b.unsupported.is_empty(),"complete":false,
         "maxNodes":MAX_NODES,"maxEdges":MAX_EDGES,"maxDepth":MAX_DEPTH,"schedulingModeled":false,
-        "coverage":"Statement-level structural edges only. Conditions are not evaluated. DM-syntax switch statements model one selector input and ordered non-fallthrough case/default branches; C-like case/fallthrough syntax, expression-level short circuiting, implicit runtime exceptions from expressions and calls, runtime scheduling and opaque subtrees are not modeled. Structured for loops model init/test/increment, one-time iterator input, a per-iteration next/exhausted header, per-variable binding nodes, and break/continue targets; initializer/increment and iterator locations refer to their header. Label nodes expand lexical bodies; labelName records label and jump names. Labeled break exits the nearest enclosing same-name block. Labeled continue targets the next-iteration point only when that label contains exactly one direct loop (including its increment/test or iterator-next header). Nonenclosing labels and other labeled continue shapes remain unsupported with unmodeled edges. Goto resolves a forward or backward target edge only for one unique same-name modeled label in the same lexical block, with no direct declaration between jump and label, matching exception regions, and no opaque spawn present in the procedure. Other goto shapes retain an explicit unmodeled edge and unsupported goto. GotoEvidence inventories up to eight same-name modeled label nodes, lexical block relationships, same exception region and direct same-block declaration counts; resolved targets have status resolved_same_block, while other evidence has status review_only and a structured reason. Opaque spawn bodies are excluded. Spawn nodes preserve the delay expression's parent-domain effect conservatively; the spawned body and interleaving/async effects/exception propagation are not modeled, so a spawn remains an unsupported construct with an unmodeled unknown edge. Try/catch models try and catch entry nodes, catch parameter binding nodes, and explicit throw edges to the nearest enclosing catch; catch clauses are entered only by explicit throws in the modeled CFG, throw edges in a catch block propagate to the next enclosing catch or EXIT, and CRASH always exits without being catchable. Catch parameter type paths are declarations, not exception filters; multiple catch parameters are unsupported. Unreached nodes are not proof of dead code. Node IDs are deterministic within a procedure revision."
+        "coverage":"Statement-level structural edges only. Conditions are not evaluated. DM-syntax switch statements model one selector input and ordered non-fallthrough case/default branches; C-like case/fallthrough syntax, expression-level short circuiting, implicit runtime exceptions from expressions and calls, runtime scheduling and opaque subtrees are not modeled. Structured for loops model init/test/increment, one-time iterator input, a per-iteration next/exhausted header, per-variable binding nodes, and break/continue targets; initializer/increment and iterator locations refer to their header. Label nodes expand lexical bodies; labelName records label and jump names. Labeled break exits the nearest enclosing same-name block. Labeled continue targets the next-iteration point only when that label contains exactly one direct loop (including its increment/test or iterator-next header). Nonenclosing labels and other labeled continue shapes remain unsupported with unmodeled edges. Goto resolves a forward or backward target edge only for one unique same-name modeled label in the same lexical block, with no direct declaration between jump and label, matching exception regions, and no opaque spawn present in the procedure. Other goto shapes retain an explicit unmodeled edge and unsupported goto. GotoEvidence inventories up to eight same-name modeled label nodes, lexical block relationships, same exception region and direct same-block declaration counts; resolved targets have status resolved_same_block, while other evidence has status review_only and a structured reason. Opaque spawn bodies are excluded. Spawn nodes mark an asynchronous boundary; delay expression effects, spawned body, interleaving and exception propagation are not modeled, so a spawn remains an unsupported construct with an unmodeled unknown edge. Try/catch models try and catch entry nodes, catch parameter binding nodes, and explicit throw edges to the nearest enclosing catch; catch clauses are entered only by explicit throws in the modeled CFG, throw edges in a catch block propagate to the next enclosing catch or EXIT, and CRASH always exits without being catchable. Catch parameter type paths are declarations, not exception filters; multiple catch parameters are unsupported. Unreached nodes are not proof of dead code. Node IDs are deterministic within a procedure revision."
     }))
 }
 
@@ -680,158 +460,6 @@ fn catch_bindings(params:&[dm::ast::AbsolutePath])->Result<Vec<String>,&'static 
     if name.as_str().is_empty(){return Err("unsupported_catch_parameter");}
     Ok(vec![name.to_string()])
 }
-// Strict initial subset: single unshadowed local slot or parameter, plain
-// scalar expression syntax, no references/calls/indirect or nested writes.
-fn simple_ident(e:&Expression)->Option<&str>{
-    if let Expression::Base{term,follow}=e{
-        if follow.is_empty(){if let Term::Ident(n)=&term.elem{return Some(n.as_str());}}
-    }
-    None
-}
-fn expression_effect(e:&Expression,name:&str,statement:bool,depth:usize,budget:&mut usize)->Result<Effect,&'static str>{
-    if depth>=64||*budget==0{return Err("expression_budget");}
-    *budget-=1;
-    let read=|reads|Ok(Effect{reads,writes:false});
-    match e{
-        Expression::BinaryOp{lhs,rhs,..}=>{
-            let a=expression_effect(lhs,name,false,depth+1,budget)?;
-            let b=expression_effect(rhs,name,false,depth+1,budget)?;
-            read(a.reads||b.reads)
-        }
-        Expression::AssignOp{op,lhs,rhs} if statement=>{
-            let dest=simple_ident(lhs).ok_or("indirect_assignment")?;
-            if matches!(op,AssignOp::AssignInto|AssignOp::AndAssign|AssignOp::OrAssign){return Err("conditional_or_reference_assignment");}
-            let input=expression_effect(rhs,name,false,depth+1,budget)?;
-            Ok(Effect{reads:input.reads||(dest==name&&*op!=AssignOp::Assign),writes:dest==name})
-        }
-        Expression::AssignOp{..}=>Err("nested_assignment"),
-        Expression::TernaryOp{cond,if_,else_}=>{
-            let a=expression_effect(cond,name,false,depth+1,budget)?;
-            let b=expression_effect(if_,name,false,depth+1,budget)?;
-            let c=expression_effect(else_,name,false,depth+1,budget)?;
-            read(a.reads||b.reads||c.reads)
-        }
-        Expression::Base{term,follow}=>{
-            if statement&&follow.len()==1&&matches!(&follow[0].elem,Follow::Unary(UnaryOp::PreIncr|UnaryOp::PostIncr|UnaryOp::PreDecr|UnaryOp::PostDecr)){
-                if let Term::Ident(n)=&term.elem{
-                    return Ok(Effect{reads:n.as_str()==name,writes:n.as_str()==name});
-                }
-            }
-            if !follow.iter().all(|f|matches!(&f.elem,Follow::Unary(UnaryOp::Neg|UnaryOp::Not|UnaryOp::BitNot))){
-                return Err("complex_or_indirect_expression");
-            }
-            match &term.elem{
-                Term::Ident(n) if !matches!(n.as_str(),"args"|"arglist")=>read(n.as_str()==name),
-                Term::Null|Term::Int(_)|Term::Float(_)|Term::String(_)|Term::Resource(_)=>read(false),
-                Term::Expr(inner)=>expression_effect(inner,name,false,depth+1,budget),
-                _=>Err("opaque_term"),
-            }
-        }
-    }
-}
-const MAX_DEFINITIONS:usize=256;
-const MAX_STEPS:usize=1_000_000;
-pub(super) fn reaching(ctx:&dm::Context,p:ProcRef,name:&str,binding_node:Option<usize>,offset:usize,limit:usize,ssa:bool)->Result<Value,String>{
-    if name.is_empty()||name.len()>128||!name.bytes().enumerate().all(|(i,c)|c==b'_'||c.is_ascii_alphabetic()||(i>0&&c.is_ascii_digit())){
-        return Err("Expected an ASCII variable identifier".into());
-    }
-    let code=p.get().code.as_ref().ok_or("Procedure has no parsed body")?;
-    let params=p.get().parameters.iter().filter(|v|v.name.as_str()==name).count();
-    let procedure=json!({"owner":if p.ty().is_root(){"/".to_owned()}else{p.ty().path.clone()},"name":p.name(),"definitionIndex":p.index(),
-        "symbolId":super::position_index::proc_id(&p.ty().path,p.name(),p.index())});
-    // Discover candidate declaration IDs from exactly the same CFG that
-    // callers inspect. Selection must never alter node allocation order.
-    let mut discovery=Builder::new(None,None,false);
-    discovery.build_body(code)?;
-    let mut candidates:Vec<_>=discovery.nodes.iter().enumerate()
-        .filter_map(|(id,n)|(n.declared_name.as_deref()==Some(name)).then_some(id)).collect();
-    if params==1{candidates.insert(0,ENTRY);}
-    let selected=match binding_node{
-        Some(id) if candidates.contains(&id)=>Some(id),
-        None if candidates.len()==1=>Some(candidates[0]),
-        _=>None,
-    };
-    let Some(selected)=selected else{
-        return Ok(json!({"procedure":procedure,"variable":name,"bindingKind":"unknown","status":"unsupported","complete":false,
-            "bindingCandidates":candidates,"unsupportedConstructs":discovery.unsupported,
-            "analysisIssues":["ambiguous_or_unsupported_binding"],"nodes":page(Vec::new(),offset,limit)}));
-    };
-    let parameter=selected==ENTRY;
-    let selected_location=discovery.nodes[selected].location;
-    let duplicate_location=selected_location.is_some()&&discovery.nodes.iter().enumerate().any(|(id,n)|
-        id!=selected&&n.location==selected_location&&n.declared_name.as_deref()==Some(name));
-    drop(discovery);
-    let mut b=Builder::new(Some(name),selected_location,parameter);
-    b.build_body(code)?;
-    b.nodes[EXIT].visible=false;b.nodes[UNKNOWN].visible=false;
-    let binding_kind=if parameter{b.nodes[ENTRY].effect.writes=true;"parameter"}else{"local"};
-    if duplicate_location||params>1{b.analysis_issues.insert("ambiguous_declaration_location");}
-    if !b.nodes[selected].effect.writes{b.analysis_issues.insert("binding_identity_mismatch");}
-    if !b.unsupported.is_empty()||!b.analysis_issues.is_empty(){
-        return Ok(json!({"procedure":procedure,"variable":name,"bindingKind":binding_kind,"bindingNodeId":selected,
-            "bindingCandidates":candidates,"status":"unsupported","complete":false,"unsupportedConstructs":b.unsupported,
-            "analysisIssues":b.analysis_issues,"nodes":page(Vec::new(),offset,limit)}));
-    }
-    let ir=b.ir(p);
-    if ssa{
-        let mut result=ssa_binding(ctx,&ir,offset,limit)?;
-        result["procedure"]=procedure;
-        result["variable"]=json!(name);
-        result["bindingKind"]=json!(binding_kind);
-        result["bindingNodeId"]=json!(selected);
-        result["bindingCandidates"]=json!(candidates);
-        return Ok(result);
-    }
-    let defs:Vec<_>=ir.nodes.iter().enumerate().filter_map(|(id,n)|n.effect.writes.then_some(id)).collect();
-    if defs.len()>MAX_DEFINITIONS{return Err("Reaching-definition capacity exceeded".into());}
-    let mut def_bits=vec![[0u64;4];ir.nodes.len()];
-    for (bit,id) in defs.iter().enumerate(){def_bits[*id][bit/64]|=1u64<<(bit%64);}
-    // May analysis: IN is the union of predecessor OUT; a definite slot
-    // write kills all previous definitions of this binding and generates self.
-    let (incoming,seen,steps)=solve_forward_monotone(
-        ir.nodes,&[ENTRY],[0u64;4],MAX_STEPS,"Reaching-definition convergence budget exceeded",
-        |target,source|{
-            let mut changed=false;
-            for k in 0..4{
-                let merged=target[k]|source[k];
-                changed|=merged!=target[k];
-                target[k]=merged;
-            }
-            changed
-        },
-        |id,incoming|if ir.nodes[id].effect.writes{def_bits[id]}else{*incoming},
-    )?;
-    // Use-def and def-use are inverse relations over reachable reads.
-    // Keep each node response bounded; large inverse lists are returned
-    // as review hints with an explicit count and truncation flag.
-    let mut use_defs=vec![Vec::<usize>::new();ir.nodes.len()];
-    let mut def_uses=vec![Vec::<usize>::new();ir.nodes.len()];
-    for (id,n) in ir.nodes.iter().enumerate(){
-        if !seen[id]||!n.effect.reads||!n.visible{continue;}
-        for (bit,d) in defs.iter().enumerate(){
-            if incoming[id][bit/64]&(1u64<<(bit%64))!=0{
-                use_defs[id].push(*d);def_uses[*d].push(id);
-            }
-        }
-    }
-    let rows=ir.nodes.iter().enumerate().map(|(id,n)|{
-        let reached:Vec<_>=if n.visible{defs.iter().enumerate().filter_map(|(bit,d)|
-            (incoming[id][bit/64]&(1u64<<(bit%64))!=0).then_some(*d)).collect()}else{Vec::new()};
-        json!({"id":id,"kind":n.kind,"location":n.location.map(|l|loc(ctx,l)),
-            "bindingVisibleBefore":n.visible,"reachableInGraph":seen[id],"reads":n.effect.reads,"defines":n.effect.writes,
-            "reachingDefinitions":reached,"useDef":use_defs[id],
-            "defUse":{"total":def_uses[id].len(),"items":def_uses[id].iter().take(256).copied().collect::<Vec<_>>(),
-                "truncated":def_uses[id].len()>256}})
-    }).collect();
-    Ok(json!({"procedure":procedure,"variable":name,"bindingKind":binding_kind,"bindingNodeId":selected,
-        "bindingCandidates":candidates,"status":"analyzed","complete":false,
-        "solver":"monotone-worklist-v1","semanticIrVersion":1,
-        "definitions":defs,"iterations":steps,"maxDefinitions":MAX_DEFINITIONS,"maxIterations":MAX_STEPS,"nodes":page(rows,offset,limit),
-        "coverage":"May-reaching definitions before statement execution, on the modeled CFG only. Definition IDs equal CFG node IDs. Supports explicitly selected lexical declarations and parameters; rejects duplicate same-block declarations, self-referencing initializers, unsupported statements, ambiguous identity, complex expressions and indirect writes. No constant condition evaluation, implicit exception/control transfer, operator side effects or runtime proof."}))
-}
-
-// Cooper-Harvey-Kennedy immediate dominators over reachable CFG nodes.
-// Reverse postorder is computed iteratively to avoid graph-depth recursion.
 const MAX_FRONTIER_WORK:usize=4_000_000;
 const MAX_FRONTIER_ENTRIES:usize=131_072;
 struct Dominance{
@@ -908,7 +536,7 @@ impl Dominance{
 }
 pub(super) fn dominators(ctx:&dm::Context,p:ProcRef,offset:usize,limit:usize)->Result<Value,String>{
     let code=p.get().code.as_ref().ok_or("Procedure has no parsed body")?;
-    let mut b=Builder::new(None,None,false);
+    let mut b=Builder::new();
     b.build_body(code)?;
     let ir=b.ir(p);
     let d=Dominance::build(ir.nodes)?;
@@ -934,100 +562,6 @@ pub(super) fn dominators(ctx:&dm::Context,p:ProcRef,offset:usize,limit:usize)->R
         "frontierWork":d.frontier_work,"maxFrontierWork":MAX_FRONTIER_WORK,
         "maxNodes":MAX_NODES,"maxEdges":MAX_EDGES,"maxFrontierEntries":MAX_FRONTIER_ENTRIES,
         "allStatementKindsModeled":b.unsupported.is_empty(),"unsupportedConstructs":b.unsupported,"complete":false,
-        "coverage":"Immediate dominators and dominance frontiers of the modeled statement CFG. Only reachable predecessors are included. Entry and unreachable nodes have null immediateDominator. Opaque control flow, implicit exceptions, scheduling, expression-level branches and runtime feasibility are not modeled; not a runtime dominance or SSA soundness guarantee."
+        "coverage":"Immediate dominators and dominance frontiers of the modeled statement CFG. Only reachable predecessors are included. Entry and unreachable nodes have null immediateDominator. Opaque control flow, implicit exceptions, scheduling, expression-level branches and runtime feasibility are not modeled; not a runtime dominance guarantee."
     }))
-}
-
-// Pruned, statement-level SSA of a *single* validated lexical binding.
-// Version 0 is an explicit undefined entry value, not a real definition.
-// Phi operands are labeled by reachable predecessor node ID.
-const MAX_SSA_WORK:usize=4_000_000;
-const MAX_PHI_OPERANDS:usize=131_072;
-fn ssa_tick(work:&mut usize)->Result<(),String>{
-    *work+=1;
-    if *work>MAX_SSA_WORK{Err("SSA analysis work budget exceeded".into())}else{Ok(())}
-}
-fn ssa_binding(ctx:&dm::Context,ir:&ProcedureIr,offset:usize,limit:usize)->Result<Value,String>{
-    let d=Dominance::build(ir.nodes)?;
-    let count=ir.nodes.len();
-    // Backward liveness of the selected binding. A definite write kills
-    // prior values; compound assignments read before they write. Do not
-    // kill the outer binding merely because a nested scope shadows it.
-    let seed_order:Vec<usize>=d.rpo.iter().rev().copied().collect();
-    let (live_in,live_out,mut work)=solve_backward_monotone(
-        ir.nodes,&d.predecessors,&seed_order,false,MAX_SSA_WORK,"SSA analysis work budget exceeded",
-        |target,source|*target|=source,
-        |id,out|{let n=&ir.nodes[id];n.effect.reads||(*out&&!n.effect.writes)},
-    )?;
-    // Iterated dominance frontier, pruned by live-in. A phi is itself a
-    // definition and can induce further phi placement at loop joins.
-    let mut phi=vec![false;count];
-    let mut placed=VecDeque::new();
-    for &id in &d.rpo{if ir.nodes[id].effect.writes{placed.push_back(id);}}
-    while let Some(id)=placed.pop_front(){
-        ssa_tick(&mut work)?;
-        for &join in &d.frontier[id]{
-            ssa_tick(&mut work)?;
-            if live_in[join]&&!phi[join]{
-                phi[join]=true;
-                if !ir.nodes[join].effect.writes{placed.push_back(join);}
-            }
-        }
-    }
-    let operand_count:usize=phi.iter().enumerate().filter(|(_,v)|**v)
-        .map(|(id,_)|d.predecessors[id].len()).sum();
-    if operand_count>MAX_PHI_OPERANDS{return Err("SSA phi operand capacity exceeded".into());}
-    // Assign deterministic version IDs by CFG node ID, phi before write.
-    // Rename in dominator-tree order. An incoming value is passed to the
-    // child explicitly instead of mutating a global stack.
-    let mut phi_version=vec![None;count];
-    let mut write_version=vec![None;count];
-    let mut next_version=1usize;
-    for id in 0..count{
-        if d.idom[id].is_none(){continue;}
-        if phi[id]{phi_version[id]=Some(next_version);next_version+=1;}
-        if ir.nodes[id].effect.writes{write_version[id]=Some(next_version);next_version+=1;}
-    }
-    let mut children=vec![Vec::<usize>::new();count];
-    for (id,parent) in d.idom.iter().enumerate(){
-        if let Some(parent)=parent{if *parent!=id{children[*parent].push(id);}}
-    }
-    let mut read_version=vec![None;count];
-    let mut out_version=vec![0usize;count];
-    let mut stack=vec![(ENTRY,0usize)];
-    while let Some((id,inherited))=stack.pop(){
-        ssa_tick(&mut work)?;
-        let before=phi_version[id].unwrap_or(inherited);
-        if ir.nodes[id].effect.reads{read_version[id]=Some(before);}
-        let after=write_version[id].unwrap_or(before);
-        out_version[id]=after;
-        for &child in children[id].iter().rev(){stack.push((child,after));}
-    }
-    // Count direct undefined operands over the entire projection, not
-    // merely the returned page. A phi result can still depend transitively
-    // on an undefined operand; these counters are not a safety guarantee.
-    let undefined_reads=read_version.iter().filter(|v|**v==Some(0)).count();
-    let mut undefined_phi_inputs=0usize;
-    for &id in &d.rpo{
-        if !phi[id]{continue;}
-        for &pred in &d.predecessors[id]{
-            if out_version[pred]==0{undefined_phi_inputs+=1;}
-        }
-    }
-    // All predecessor versions are now known, including loop backedges.
-    let rows=ir.nodes.iter().enumerate().map(|(id,n)|{
-        let operands:Vec<_>=if phi[id]{d.predecessors[id].iter().map(|&pred|
-            json!({"predecessor":pred,"version":out_version[pred]})).collect()}else{Vec::new()};
-        json!({"id":id,"kind":n.kind,"location":n.location.map(|l|loc(ctx,l)),
-            "reachableInGraph":d.idom[id].is_some(),"bindingVisibleBefore":n.visible,
-            "liveIn":live_in[id],"liveOut":live_out[id],
-            "readVersion":read_version[id],"writeVersion":write_version[id],
-            "phi":phi_version[id].map(|version|json!({"version":version,"operands":operands}))})
-    }).collect();
-    Ok(json!({"status":"analyzed","complete":false,"solver":"monotone-worklist-v1","dominanceSolver":"petgraph-simple-fast-v1","semanticIrVersion":1,"undefinedVersion":0,
-        "undefinedReads":undefined_reads,"undefinedPhiInputs":undefined_phi_inputs,
-        "versionCount":next_version-1,"phiCount":phi.iter().filter(|v|**v).count(),
-        "phiOperandCount":operand_count,"nodes":page(rows,offset,limit),
-        "work":work,"maxWork":MAX_SSA_WORK,"maxPhiOperands":MAX_PHI_OPERANDS,
-        "coverage":"Pruned statement-level SSA for one validated lexical local or parameter. Phi placement uses iterated dominance frontiers and backward liveness; renaming uses the reachable dominator tree. Version 0 is undefined; unreachable nodes have no versions. Statement reads precede definite writes. Does not represent expression-level values, memory SSA, aliasing, opaque control flow, implicit exceptions or runtime semantics."}))
 }

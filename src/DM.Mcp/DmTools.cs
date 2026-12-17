@@ -148,20 +148,6 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> VirtualCallers(string path, string name, int? definitionIndex = null, int offset = 0, int limit = 30, long? expectedRevision = null, CancellationToken cancellationToken = default)
         => workspace.Graph("virtual_callers", path, name, false, offset, limit, cancellationToken, definitionIndex, expectedRevision: expectedRevision);
 
-    [McpServerTool(Name = "dm_get_reaching_definitions"), Description("Bounded may-reaching definitions and use-def/def-use links for one lexical local, catch parameter or parameter. Select an ambiguous binding by bindingNodeId from the CFG or bindingCandidates; entry node 0 is a parameter. Rejects unsupported constructs. Use expectedRevision for pages.")]
-    public Task<string> ReachingDefinitions(string path,string name,string variable,int? definitionIndex=null,int offset=0,int limit=30,long? expectedRevision=null,int? bindingNodeId=null,CancellationToken cancellationToken=default)
-    {
-        if(bindingNodeId<0)throw new ArgumentException("Expected a non-negative binding node ID.");
-        return workspace.Graph("reaching_definitions",path,name,false,offset,limit,cancellationToken,definitionIndex,code:JsonSerializer.Serialize(new {variable,bindingNodeId}),expectedRevision:expectedRevision);
-    }
-
-    [McpServerTool(Name = "dm_get_ssa"), Description("Build pruned statement-level SSA for one validated local, catch parameter or parameter. Returns phi operands labeled by predecessor, read/write versions and liveness. Uses the same lexical selector as reaching definitions. No memory SSA or runtime guarantees. Pass expectedRevision for pages.")]
-    public Task<string> Ssa(string path,string name,string variable,int? definitionIndex=null,int offset=0,int limit=30,long? expectedRevision=null,int? bindingNodeId=null,CancellationToken cancellationToken=default)
-    {
-        if(bindingNodeId<0)throw new ArgumentException("Expected a non-negative binding node ID.");
-        return workspace.Graph("ssa",path,name,false,offset,limit,cancellationToken,definitionIndex,code:JsonSerializer.Serialize(new {variable,bindingNodeId}),expectedRevision:expectedRevision);
-    }
-
     [McpServerTool(Name = "dm_get_dominators"), Description("Compute immediate dominators, dominator tree children and dominance frontiers on the reachable modeled statement CFG. Reports opaque constructs and unreachable nodes; not runtime dominance. Pass expectedRevision for pages.")]
     public Task<string> Dominators(string path,string name,int? definitionIndex=null,int offset=0,int limit=30,long? expectedRevision=null,CancellationToken cancellationToken=default)
         => workspace.Graph("dominators",path,name,false,offset,limit,cancellationToken,definitionIndex,expectedRevision:expectedRevision);
@@ -170,9 +156,9 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> ControlFlow(string path,string name,int? definitionIndex=null,int offset=0,int limit=30,long? expectedRevision=null,CancellationToken cancellationToken=default)
         => workspace.Graph("control_flow",path,name,false,offset,limit,cancellationToken,definitionIndex,expectedRevision:expectedRevision);
 
-    [McpServerTool(Name = "dm_get_procedure_summary"), Description("Get DreamChecker static semantic evidence for a procedure: observed resolved/candidate call edges with receiver and new-context metadata, annotated return type, direct sleep/impurity evidence and waitfor annotation. Shares the lazy checker pass with diagnostics. Partial evidence, not proof of runtime dispatch, purity, scheduling, exception flow or parameter dependencies. Pass expectedRevision for pages.")]
-    public Task<string> ProcedureSummary(string path,string name,int? definitionIndex=null,int offset=0,int limit=30,long? expectedRevision=null,CancellationToken cancellationToken=default)
-        => workspace.Graph("procedure_summary",path,name,false,offset,limit,cancellationToken,definitionIndex,expectedRevision:expectedRevision);
+    [McpServerTool(Name = "dm_get_procedure_summary"), Description("Get compact procedure context in one revision: source definition/body range, parameter metadata, parent target, DreamChecker call edges, return-type annotations, sleep/impurity evidence and waitfor annotation. Set includeCallers to include the first incoming selected-target page from the same checker pass. Partial evidence, not proof of runtime dispatch, purity, scheduling, exception flow or parameter dependencies. Pass expectedRevision for pages.")]
+    public Task<string> ProcedureSummary(string path,string name,int? definitionIndex=null,int offset=0,int limit=30,long? expectedRevision=null,bool includeCallers=false,CancellationToken cancellationToken=default)
+        => workspace.Graph("procedure_summary",path,name,includeCallers,offset,limit,cancellationToken,definitionIndex,expectedRevision:expectedRevision);
 
     [McpServerTool(Name = "dm_prepare_type_move"), Description("Read-only absolute DM type-path subtree move preview. Reports lexical descendant path projection, existing destination conflicts, external semantic inheritance dependents and potential changes to implicit parent selection. Bounded and incomplete; optional includeSourceRanges probes absolute declaration header candidates. No source edits. Pass expectedRevision for pages.")]
     public async Task<string> PrepareTypeMove(string path,string destinationPath,int offset=0,int limit=30,long? expectedRevision=null,bool includeSourceRanges=false,CancellationToken cancellationToken=default)

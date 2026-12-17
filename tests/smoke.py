@@ -55,6 +55,7 @@ try:
     send(dict(method="notifications/initialized"))
     tools = request(2, "tools/list", {})["tools"]
     names = {t["name"] for t in tools}
+    assert {"dm_get_ssa","dm_get_reaching_definitions"}.isdisjoint(names),names
     assert {"dm_search_symbols", "dm_get_type", "dm_find_references", "dm_check_errors", "dm_compile"} <= names, names
     info = call(3, "dm_workspace_info", {})
     assert "probe.dme" in info["environments"], info
@@ -595,6 +596,15 @@ try:
     assert len(cycle_impact["impact"]["affected"])==1 and cycle_impact["impact"]["affected"][0]["procedure"]["name"]=="dm_mcp_graph_cycle_b",cycle_impact
     assert cycle_impact["checkerRuns"]==1 and cycle_impact["index"]["builds"]==1 and not cycle_impact["impact"]["truncated"],cycle_impact
     assert "error" in call(714,"dm_get_callers",dict(path="/",name="dm_mcp_fact_target",expectedRevision=facts["revision"]+1))
+    combined=call(715,"dm_get_procedure_summary",dict(path="/",name="dm_mcp_fact_target",includeCallers=True,limit=100,expectedRevision=facts["revision"]))
+    assert combined["definition"]["bodyRange"] and combined["definition"]["parameterCount"]==0,combined
+    assert combined["callers"]==incoming_facts["calls"] and combined["checkerRuns"]==1,combined
+    assert combined["callerIndex"]["builds"]==1,combined
+    assert "callers" not in target_facts,target_facts
+    combined_page=call(716,"dm_get_procedure_summary",dict(path="/",name="dm_mcp_fact_target",includeCallers=True,limit=1,expectedRevision=facts["revision"]))
+    assert combined_page["callers"]["items"]==incoming_facts["calls"]["items"][:1] and combined_page["callers"]["nextOffset"]==1,combined_page
+    param_context=call(717,"dm_get_procedure_summary",dict(path="/",name="dm_mcp_fact_unknown"))
+    assert [v["name"] for v in param_context["definition"]["parameters"]]==["x"],param_context
     first=call(701,"dm_get_procedure_summary",dict(path="/",name="dm_mcp_fact_caller",limit=1,expectedRevision=facts["revision"]))
     second=call(702,"dm_get_procedure_summary",dict(path="/",name="dm_mcp_fact_caller",offset=first["calls"]["nextOffset"],limit=1,expectedRevision=facts["revision"]))
     assert first["calls"]["items"]==facts["calls"]["items"][:1] and second["calls"]["items"]==facts["calls"]["items"][1:2],(first,second)
