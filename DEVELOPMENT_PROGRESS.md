@@ -1,5 +1,13 @@
 # Development progress
 
+## Zero-queue MCP call-tool concurrency admission — 2026-12-17
+
+IMPLEMENTED (LOCALLY_VERIFIED; CI pending): bound simultaneous MCP tool invocations before SDK handlers and workspace queues accumulate unbounded tasks. `ToolRequestAdmission` defines a default limit of 8 concurrent call-tool requests configurable with `DM_MCP_MAX_CONCURRENT_TOOL_CALLS` from 1 to 64; invalid startup values are rejected. The call-tool request filter acquires a `SemaphoreSlim` slot with zero wait; when full it immediately returns a `CallToolResult` with `IsError=true` and text containing structured JSON `code: "tool_concurrency_limit"`, `maxConcurrentCalls`, `queued: false` and a recovery note. The slot is always released in `finally` on success, failure, cancellation or shutdown. List/initialize and notification traffic are not counted as tool calls.
+
+Regression coverage: `tests/NativeJsonFrames.Tests` exercises default/configured/invalid concurrency environment resolution and structured rejection JSON. `tests/navigation.py` starts a host with a one-call limit and a hung first diagnostics request, probes until the second call is rejected with the structured limit error, cancels the held request, and verifies a later normal `dm_index_status` succeeds after the slot is released.
+
+Local validation (Windows 11, Python 3.12.9, .NET SDK 11.0.101 targeting net10.0): .NET Release build, `NativeJsonFrames.Tests`, `tests/benchmark_observations.py --runs 3`, and all six MCP integration suites (`smoke`, `runtime`, `debug`, `tool_groups`, `snapshots`, `navigation`) passed with the rebuilt single-file host. CI validation is pending integration. The limiter bounds concurrently executing call-tool requests and queues none; the SDK/transport can still hold parsed incoming messages beyond the executing window according to its own buffering, and this batch does not claim a global memory quota for all simultaneous client sockets.
+
 ## Bounded incoming MCP JSON-RPC line frames — 2026-12-17
 
 IMPLEMENTED (LOCALLY_VERIFIED; CI pending): `CancellationObservingStream` now enforces a byte ceiling on each incoming stdio MCP JSON-RPC line before the SDK transport can buffer an unbounded request. The default is 8 MiB; `DM_MCP_MAX_MCP_INPUT_FRAME_BYTES` accepts an integer from 1024 to 67108864 and invalid startup values are rejected. Newline resets the per-line counter, read paths count actual bytes across all sync/async overloads, and exceeding the ceiling throws `InvalidDataException` and signals shutdown through the existing cancellation token. No MCP request can configure or bypass this process-environment limit.

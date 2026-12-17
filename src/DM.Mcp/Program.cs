@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 
 if (args.Contains("--version"))
@@ -14,12 +15,23 @@ builder.Logging.ClearProviders();
 builder.Logging.AddConsole(o => o.LogToStandardErrorThreshold = LogLevel.Trace);
 var shutdown = new CancellationTokenSource();
 var inputLimit=CancellationObservingStream.ConfiguredMaxLineBytes();
+var maxConcurrentCalls=ToolRequestAdmission.ConfiguredMaxConcurrentCalls();
+var admissions=new SemaphoreSlim(maxConcurrentCalls,maxConcurrentCalls);
 builder.Services.AddSingleton<Workspace>();
 builder.Services.AddMcpServer()
     .WithRequestFilters(filters=>filters.AddCallToolFilter(next=>
         async (context,token)=>{
-            using var linked=CancellationTokenSource.CreateLinkedTokenSource(token,shutdown.Token);
-            return await next(context,linked.Token);
+            if(!await admissions.WaitAsync(0,token))
+                return new CallToolResult {
+                    IsError=true,
+                    Content=[new TextContentBlock { Text=ToolRequestAdmission.RejectionText(maxConcurrentCalls) }]
+                };
+            try
+            {
+                using var linked=CancellationTokenSource.CreateLinkedTokenSource(token,shutdown.Token);
+                return await next(context,linked.Token);
+            }
+            finally{admissions.Release();}
         }))
     .WithStreamServerTransport(new CancellationObservingStream(Console.OpenStandardInput(),shutdown,inputLimit),Console.OpenStandardOutput());
 ToolGroups.Register(builder.Services);

@@ -2528,6 +2528,41 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
             p.kill();p.wait(timeout=5)
             raise AssertionError("MCP host did not exit while cancelling an in-flight request on stdin close")
         assert shutdown_code==0,(shutdown_code,time.monotonic()-shutdown_started)
+        # Call-tool concurrency admission is bounded with zero queued calls:
+        # while one hung request occupies the single configured slot, another
+        # call fails immediately with structured tool_concurrency_limit JSON.
+        # Cancelling the holder must release the slot for the next call.
+        restart_host({"DM_MCP_TEST_HANG_NATIVE_WORKER_QUERIES":"2","DM_MCP_MAX_CONCURRENT_TOOL_CALLS":"1"})
+        concurrency_warm=call("dm_search_symbols",query="long_origin")
+        assert concurrency_warm.get("backend")=="native" and "error" not in concurrency_warm,concurrency_warm
+        seq+=1
+        held_request_id=seq
+        p.stdin.write(json.dumps(dict(jsonrpc="2.0",id=held_request_id,method="tools/call",
+            params=dict(name="dm_get_diagnostics",arguments=dict(mode="parse",timeoutSeconds=300))))+"\n");p.stdin.flush()
+        rejected_concurrency=None
+        concurrency_deadline=time.monotonic()+5
+        while time.monotonic()<concurrency_deadline:
+            seq+=1
+            probe_id=seq
+            p.stdin.write(json.dumps(dict(jsonrpc="2.0",id=probe_id,method="tools/call",
+                params=dict(name="dm_index_status",arguments={})))+"\n");p.stdin.flush()
+            while True:
+                probe_resource=q.get(timeout=10)
+                assert probe_resource is not None,"MCP exited during concurrency probe"
+                if probe_resource.get("id")==probe_id:break
+            if probe_resource["result"].get("isError"):
+                error_text=json.loads(probe_resource["result"]["content"][0]["text"])
+                if error_text.get("code")=="tool_concurrency_limit":
+                    rejected_concurrency=error_text
+                    break
+            time.sleep(.05)
+        assert rejected_concurrency is not None,"second concurrent call was not rejected at configured limit"
+        assert rejected_concurrency["maxConcurrentCalls"]==1 and rejected_concurrency["queued"] is False,rejected_concurrency
+        p.stdin.write(json.dumps(dict(jsonrpc="2.0",method="notifications/cancelled",
+            params=dict(requestId=held_request_id,reason="release tool admission slot")))+"\n");p.stdin.flush()
+        time.sleep(.3)
+        released_status=call("dm_index_status")
+        assert released_status["revision"]>=0,released_status
         # A configured input frame ceiling accepts normal tool traffic but a
         # single oversized stdin line triggers transport shutdown instead of
         # allowing unbounded SDK line buffering.

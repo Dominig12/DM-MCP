@@ -8,5 +8,6 @@
   <ItemGroup>
     <Compile Include="../../src/DM.Mcp/NativeJsonFrames.cs" Link="NativeJsonFrames.cs" />
     <Compile Include="../../src/DM.Mcp/ShutdownCancellation.cs" Link="ShutdownCancellation.cs" />
+    <Compile Include="../../src/DM.Mcp/ToolRequestAdmission.cs" Link="ToolRequestAdmission.cs" />
   </ItemGroup>
 </Project>

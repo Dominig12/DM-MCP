@@ -82,6 +82,22 @@ try
     catch(ArgumentException){}
 }
 finally{Environment.SetEnvironmentVariable("DM_MCP_MAX_MCP_INPUT_FRAME_BYTES",configured);}
+var concurrentPrevious=Environment.GetEnvironmentVariable("DM_MCP_MAX_CONCURRENT_TOOL_CALLS");
+try
+{
+    Environment.SetEnvironmentVariable("DM_MCP_MAX_CONCURRENT_TOOL_CALLS",null);
+    Check(ToolRequestAdmission.ConfiguredMaxConcurrentCalls()==ToolRequestAdmission.DefaultMaxConcurrentCalls,"Default tool concurrency limit changed");
+    Environment.SetEnvironmentVariable("DM_MCP_MAX_CONCURRENT_TOOL_CALLS","1");
+    Check(ToolRequestAdmission.ConfiguredMaxConcurrentCalls()==1,"Configured tool concurrency limit ignored");
+    Environment.SetEnvironmentVariable("DM_MCP_MAX_CONCURRENT_TOOL_CALLS","0");
+    try{ToolRequestAdmission.ConfiguredMaxConcurrentCalls();throw new Exception("Invalid tool concurrency limit accepted");}
+    catch(ArgumentException){}
+    using var rejected=JsonDocument.Parse(ToolRequestAdmission.RejectionText(1));
+    Check(rejected.RootElement.GetProperty("code").GetString()=="tool_concurrency_limit"&&
+        rejected.RootElement.GetProperty("maxConcurrentCalls").GetInt32()==1&&
+        !rejected.RootElement.GetProperty("queued").GetBoolean(),"Rejection text not structured");
+}
+finally{Environment.SetEnvironmentVariable("DM_MCP_MAX_CONCURRENT_TOOL_CALLS",concurrentPrevious);}
 Console.WriteLine("Native JSON frame regression checks passed.");
 
 sealed class ChunkedStream(byte[] data,int chunk):MemoryStream(data)
