@@ -1,6 +1,6 @@
 # ADR: DM-MCP reuse-first semantic architecture
 
-Decision: 2026-12-17. Status: accepted direction; DreamChecker cut CI-verified on `5107d12`, Petgraph cut implemented pending CI. Supersedes the custom compiler-framework expansion in the earlier master prompt and static-analysis-solver.md.
+Decision: 2026-12-17. Status: accepted direction; DreamChecker cut CI-verified on `5107d12`, Petgraph cut CI-verified on `6874ee4` (Core #186 and BlueMoon #173). Third cut (DreamChecker outgoing graph) implemented pending CI. Supersedes the custom compiler-framework expansion in the earlier master prompt and static-analysis-solver.md.
 
 ## Product goal
 
@@ -39,9 +39,13 @@ Replace bespoke reachability, reverse postorder and Cooper-Harvey-Kennedy immedi
 
 Petgraph 0.6.5 and fixedbitset 0.4.2 are exact registry versions with checksums; reuse the existing locked indexmap rather than changing the upstream revision. The versions are selected for the minimal dependency footprint, not claimed latest. Both are MIT OR Apache-2.0, with notices shipped by the build. Graph admission is capped at 4,096 nodes and 16,384 edges. Frontier work/entries retain the 4,000,000/131,072 ceilings. Petgraph does not expose a cancellation or iteration hook for simple_fast, so the former internal dominance work counter is removed; the graph caps plus host query timeout/discard govern that library call. Do not treat frontierWork as total solver work. This changes the pre-1.0 diagnostic contract and may change traversal-local SSA numbering, not the modeled dominance relation. Verify deterministic pages and the independent oracle in CI.
 
+## Third cut: one source for outgoing semantic graphs
+
+`dm_get_call_graph` now consumes the same retained DreamChecker fact map as `dm_get_procedure_summary` and diagnostics; the old recursive AST-walk graph query is deleted. Bounded BFS is orchestration over upstream facts, not another call resolver. Shared edge projection includes source identity, target, receiver, static dispatch classification, new-context/inherited-receiver flags and builtin evidence. Builtins are edges only (unless explicitly selected as the root), without source SymbolId. Limits: depth 1–5, 50 nodes, 200 edges and 100,000 aggregate item bytes; depth boundary and truncated are distinct. Unknown/dynamic targets may be absent. Keep `dm_get_callees` as syntactic inventory and the reverse index for caller/impact, source references and write-safety evidence until a verified replacement preserves unresolved and source-origin coverage. Do not silently use the upstream selected-target graph for authorization. Tests compare graph root edges to summary, check exact source IDs, recursion, node/depth limits, cache reuse and revision checks.
+
 ## Next batches
 
-1. DreamChecker cut at 5107d12 passed Core #185 on Windows/Linux and BlueMoon #172 including real BYOND. Verify the Petgraph cut on its integrated SHA. Fix build/test defects, not by weakening safety assertions. Measure cold/warm checker time, RSS, calls and JSON bytes.
+1. DreamChecker cut at 5107d12 passed Core #185 on Windows/Linux and BlueMoon #172 including real BYOND. Petgraph `6874ee4` passed Core #186 on Windows/Linux and BlueMoon #173. Verify the third cut on its own SHA. Fix build/test defects, not by weakening safety assertions. Measure cold/warm checker time, RSS, calls and JSON bytes.
 2. Run identical agent tasks with/without DM-MCP and measure outcome, input/output tokens (when available), calls, context bytes, latency and correct changes. Prioritize a compact inspect/impact context operation and edit-time latency over compiler completeness.
 3. Compare DreamChecker call/type evidence with the existing resolver. Replace redundant *read-only* implementations outright where coverage is useful and conservative; retain only required unresolved/source-origin evidence. Expose upstream type/assumption information if needed rather than duplicating DM-specific rules.
 4. Petgraph now owns the generic CFG traversal and dominance functions; extend its use only where it deletes real duplication. Evaluate SPARTA/Datafrog only for measured unsolved workloads. Evaluate Salsa on measured derived queries; keep full-parse fallback and do not claim incremental Object Tree parsing.

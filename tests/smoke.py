@@ -176,7 +176,9 @@ try:
     bounded = call(209, "dm_get_change_impact", dict(path="/datum/dm_mcp_call_probe", name="helper", depth=3, maxAffected=1))
     assert len(bounded["impact"]["affected"]) == 1 and bounded["impact"]["truncated"], bounded
     graph = call(204, "dm_get_call_graph", dict(path="/datum/dm_mcp_call_probe", name="entry", depth=3))
-    assert len(graph["nodes"]) == 3 and not graph["truncated"], graph
+    assert graph["source"]=="dreamchecker" and graph["checkerRuns"]==1 and not graph["complete"],graph
+    assert {"entry","helper"} <= {v["name"] for v in graph["nodes"]} and not graph["truncated"],graph
+    assert all(v["source"]["symbolId"] for v in graph["edges"]),graph
     call(210, "dm_refresh_index", {})
     rebuilt = call(211, "dm_get_callers", dict(path="/datum/dm_mcp_call_probe", name="helper"))
     assert rebuilt["index"]["builds"] == 1 and rebuilt["index"]["hits"] == 0, rebuilt
@@ -538,7 +540,9 @@ try:
         file.write("\n/datum/dm_mcp_probe/proc/broken_check()\n    dm_mcp_missing_procedure_123()\n"
                    "/proc/dm_mcp_fact_target() as /datum\n    return null\n"
                    "/proc/dm_mcp_fact_caller()\n    ::dm_mcp_fact_target()\n    spawn(0)\n        dm_mcp_fact_target()\n    sleep(1)\n"
-                   "/proc/dm_mcp_fact_unknown(x)\n    x:unknown_dynamic()\n")
+                   "/proc/dm_mcp_fact_unknown(x)\n    x:unknown_dynamic()\n"
+                   "/proc/dm_mcp_graph_cycle_a()\n    ::dm_mcp_graph_cycle_b()\n"
+                   "/proc/dm_mcp_graph_cycle_b()\n    ::dm_mcp_graph_cycle_a()\n")
     call(231, "dm_refresh_index", {})
     parsed = call(232, "dm_get_diagnostics", dict(mode="parse"))
     # Summary-first must populate the same lazy DreamChecker pass as diagnostics.
@@ -557,6 +561,21 @@ try:
     assert target_facts["returnTypeEvidence"]=={"kind":"static_annotation","path":"/datum"},target_facts
     assert target_facts["procedure"]["symbolId"]==targets[0]["target"]["symbolId"] and target_facts["checkerRuns"]==1,target_facts
     assert facts["directSleepEvidence"]["total"]>0,facts
+    # Public graph is the same checker evidence, not a second AST traversal.
+    fact_graph=call(706,"dm_get_call_graph",dict(path="/",name="dm_mcp_fact_caller",depth=1,expectedRevision=facts["revision"]))
+    assert fact_graph["source"]=="dreamchecker" and fact_graph["checkerRuns"]==1 and fact_graph["unknownTargetsPossible"],fact_graph
+    assert [ {k:v for k,v in e.items() if k not in ("source","targetIncluded")} for e in fact_graph["edges"] ]==facts["calls"]["items"],fact_graph
+    assert all(e["source"]["symbolId"]==facts["procedure"]["symbolId"] for e in fact_graph["edges"]),fact_graph
+    assert all(not e["targetIncluded"] and e["target"]["symbolId"] is None for e in fact_graph["edges"] if e["builtin"]),fact_graph
+    one=call(707,"dm_get_call_graph",dict(path="/",name="dm_mcp_fact_caller",depth=1,maxNodes=1))
+    assert len(one["nodes"])==1 and one["truncated"] and not any(e["targetIncluded"] for e in one["edges"]),one
+    cycle=call(708,"dm_get_call_graph",dict(path="/",name="dm_mcp_graph_cycle_a",depth=5))
+    assert len(cycle["nodes"])==2 and len(cycle["edges"])==2 and not cycle["truncated"],cycle
+    assert all(e["targetIncluded"] for e in cycle["edges"]),cycle
+    shallow=call(709,"dm_get_call_graph",dict(path="/",name="dm_mcp_graph_cycle_a",depth=1))
+    assert len(shallow["nodes"])==2 and len(shallow["edges"])==1 and shallow["depthBoundary"],shallow
+    assert cycle["checkerRuns"]==shallow["checkerRuns"]==1,(cycle,shallow)
+    assert call(710,"dm_get_call_graph",dict(path="/",name="dm_mcp_graph_cycle_a",depth=5))==cycle,cycle
     first=call(701,"dm_get_procedure_summary",dict(path="/",name="dm_mcp_fact_caller",limit=1,expectedRevision=facts["revision"]))
     second=call(702,"dm_get_procedure_summary",dict(path="/",name="dm_mcp_fact_caller",offset=first["calls"]["nextOffset"],limit=1,expectedRevision=facts["revision"]))
     assert first["calls"]["items"]==facts["calls"]["items"][:1] and second["calls"]["items"]==facts["calls"]["items"][1:2],(first,second)

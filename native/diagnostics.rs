@@ -2,9 +2,9 @@
 use super::loc;
 use dreammaker as dm;
 use dm::objtree::{ObjectTree,ProcRef};
-use dreamchecker::dm_mcp_export::Facts;
+use dreamchecker::dm_mcp_export::{CallFact,Facts};
 use serde_json::{Value,json};
-use std::collections::{BTreeMap,HashMap};
+use std::collections::{BTreeMap,HashMap,HashSet,VecDeque};
 use std::path::Path;
 
 pub(super) struct Diagnostics<'a> {
@@ -89,25 +89,13 @@ impl<'a> Diagnostics<'a>{
 
     pub(super) fn procedure_summary(&mut self,ctx:&'a dm::Context,tree:&'a ObjectTree,q:&Value,offset:usize,limit:usize)->Result<Value,String>{
         if self.fatal{return Err("Fatal parse: inspect dm_get_diagnostics before semantic queries".into());}
-        let path=q["path"].as_str().ok_or("Missing path")?;
-        let name=q["name"].as_str().ok_or("Missing procedure name")?;
-        let ty=tree.find(if path=="/"{""}else{path}).ok_or("Unknown type")?;
-        let proc=if let Some(index)=q["definitionIndex"].as_u64(){
-            ty.iter_self_procs().find(|p|p.name()==name && p.index() as u64==index)
-        }else{ty.get_proc(name)}.ok_or("Unknown procedure or definition index")?;
+        let proc=select_procedure(tree,q)?;
         self.ensure_checker(ctx,tree);
         let facts=self.facts.as_ref().ok_or("DreamChecker facts unavailable")?;
         let total=facts.call_count(proc);
         let start=offset.min(total);
         let mut bytes=0usize;
-        let items:Vec<_>=facts.calls(proc).skip(start).take(limit).map(|edge|json!({
-            "target":procedure_identity(edge.target),
-            "location":loc(ctx,edge.location),
-            "receiverType":if edge.receiver.is_root(){"/"}else{edge.receiver.path.as_str()},
-            "dispatch":if edge.is_exact{"exact_static"}else{"virtual_candidate"},
-            "newContext":edge.new_context,
-            "inheritsReceiver":edge.inherit_receiver
-        })).take_while(|row|{bytes+=row.to_string().len();bytes<=100_000}).collect();
+        let items:Vec<_>=facts.calls(proc).skip(start).take(limit).map(|edge|call_value(ctx,edge)).take_while(|row|{bytes+=row.to_string().len();bytes<=100_000}).collect();
         let end=start+items.len();
         let type_evidence=facts.return_type(proc).map(|(kind,path)|json!({"kind":kind,"path":path}));
         Ok(json!({
@@ -128,8 +116,74 @@ impl<'a> Diagnostics<'a>{
             "coverage":"DreamChecker observed static call edges, annotated return-type entries and recorded sleep/impurity violations. Partial evidence only; no complete call inventory, parameter dependency masks, exception flow, purity, scheduling, termination or runtime dispatch proof. Empty evidence is not absence. Use existing call/reference/CFG/source tools for further inspection."
         }))
     }
+    // Public outgoing graph reuses the already analyzed upstream edges.
+    // The local syntactic visitor is deliberately not consulted here.
+    pub(super) fn call_graph(&mut self,ctx:&'a dm::Context,tree:&'a ObjectTree,q:&Value)->Result<Value,String>{
+        let root=select_procedure(tree,q)?;
+        let depth=q["depth"].as_u64().unwrap_or(2).clamp(1,5) as usize;
+        let max_nodes=q["limit"].as_u64().unwrap_or(30).clamp(1,50) as usize;
+        const MAX_EDGES:usize=200;
+        const MAX_BYTES:usize=100_000;
+        self.ensure_checker(ctx,tree);
+        let facts=self.facts.as_ref().ok_or("DreamChecker facts unavailable")?;
+        let mut seen=HashSet::from([root]);
+        let mut pending=VecDeque::from([(root,0usize)]);
+        let mut nodes=vec![procedure_identity(root)];
+        let mut edges=Vec::new();
+        let mut bytes=nodes[0].to_string().len();
+        if bytes>MAX_BYTES{return Err("Call graph root exceeds byte budget".into());}
+        let mut truncated=false;
+        let mut depth_boundary=false;
+        'walk: while let Some((source,distance))=pending.pop_front(){
+            if distance>=depth{
+                depth_boundary|=facts.call_count(source)>0;
+                continue;
+            }
+            for fact in facts.calls(source){
+                if edges.len()>=MAX_EDGES{truncated=true;break 'walk;}
+                let target=fact.target;
+                let admit=!target.is_builtin()&&!seen.contains(&target)&&nodes.len()<max_nodes;
+                let included=seen.contains(&target)||admit;
+                let mut row=call_value(ctx,fact);
+                row["source"]=procedure_identity(source);
+                row["targetIncluded"]=json!(included);
+                let node=admit.then(||procedure_identity(target));
+                let cost=row.to_string().len()+node.as_ref().map_or(0,|v|v.to_string().len());
+                if bytes+cost>MAX_BYTES{truncated=true;break 'walk;}
+                bytes+=cost;
+                if let Some(node)=node{
+                    seen.insert(target);
+                    nodes.push(node);
+                    pending.push_back((target,distance+1));
+                }else if !included&&!target.is_builtin(){truncated=true;}
+                edges.push(row);
+            }
+        }
+        Ok(json!({"procedure":procedure_identity(root),"source":"dreamchecker","analysisVersion":1,
+            "checkerRuns":self.checker_runs,"checkerElapsedMs":self.checker_elapsed,
+            "complete":false,"depth":depth,"maxNodes":max_nodes,"maxEdges":MAX_EDGES,"maxGraphItemBytes":MAX_BYTES,
+            "nodes":nodes,"edges":edges,"truncated":truncated,"depthBoundary":depth_boundary,
+            "unknownTargetsPossible":true,
+            "coverage":"Bounded outgoing graph of DreamChecker observed selected targets. Non-exact edges are virtual candidates, not an exhaustive dispatch set. Unresolved/dynamic calls may be absent; use syntactic callees for their inventory. Builtin edges are reported but builtin targets are not expanded. No runtime execution proof."}))
+    }
 }
 
+fn select_procedure<'a>(tree:&'a ObjectTree,q:&Value)->Result<ProcRef<'a>,String>{
+    let path=q["path"].as_str().ok_or("Missing path")?;
+    let name=q["name"].as_str().ok_or("Missing procedure name")?;
+    let ty=tree.find(if path=="/"{""}else{path}).ok_or("Unknown type")?;
+    let proc=if let Some(index)=q["definitionIndex"].as_u64(){
+        ty.iter_self_procs().find(|p|p.name()==name && p.index() as u64==index)
+    }else{ty.get_proc(name)}.ok_or("Unknown procedure or definition index")?;
+    Ok(proc)
+}
+fn call_value(ctx:&dm::Context,edge:CallFact<'_>)->Value{
+    json!({"target":procedure_identity(edge.target),"location":loc(ctx,edge.location),
+        "receiverType":if edge.receiver.is_root(){"/"}else{edge.receiver.path.as_str()},
+        "dispatch":if edge.is_exact{"exact_static"}else{"virtual_candidate"},
+        "newContext":edge.new_context,"inheritsReceiver":edge.inherit_receiver,
+        "builtin":edge.target.is_builtin()})
+}
 fn procedure_identity(proc:ProcRef<'_>)->Value{
     let owner=&proc.ty().get().path;
     json!({"owner":if owner.is_empty(){"/"}else{owner.as_str()},"name":proc.name(),"definitionIndex":proc.index(),

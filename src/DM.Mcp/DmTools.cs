@@ -252,7 +252,7 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> Callers(string path, string name, int? definitionIndex = null, bool includeUnresolved = false, int offset = 0, int limit = 30, bool includeVirtual = false, long? expectedRevision = null, CancellationToken cancellationToken = default)
         => workspace.Graph("callers", path, name, includeUnresolved, offset, limit, cancellationToken, definitionIndex, expectedRevision: expectedRevision, includeVirtual: includeVirtual);
 
-    [McpServerTool(Name = "dm_get_call_graph"), Description("Bounded outgoing AST graph. Follows exact and static candidate edges, leaves dynamic targets unresolved, handles recursion. Depth 1-5, maxNodes 1-50, at most 200 call sites.")]
+    [McpServerTool(Name = "dm_get_call_graph"), Description("Bounded outgoing graph of observed DreamChecker call edges; shares the lazy checker pass with procedure summaries and diagnostics. Exact-static and virtual candidates are distinguished. Unresolved/dynamic calls may be absent; use dm_get_callees for syntactic inventory. Builtin targets are not expanded. Depth 1-5, maxNodes 1-50, at most 200 edges.")]
     public Task<string> CallGraph(string path, string name, int? definitionIndex = null, int depth = 2, int maxNodes = 30, long? expectedRevision = null, CancellationToken cancellationToken = default)
         => workspace.Graph("callgraph", path, name, false, 0, maxNodes, cancellationToken, definitionIndex, depth, expectedRevision: expectedRevision);
 

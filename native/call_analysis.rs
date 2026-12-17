@@ -1496,28 +1496,6 @@ pub(super) fn query(ctx:&dm::Context,tree:&ObjectTree,q:&Value,offset:usize,limi
             json!({"procedure":key.value(),"coverage":coverage,"index":reverse.stats(),
                 "impact":reverse.impact(ctx,tree,&key,depth,limit.min(50),include_static,q["includeVirtual"].as_bool().unwrap_or(false))})
         }
-        "callgraph"=>{
-            let depth=q["depth"].as_u64().unwrap_or(2).clamp(1,5) as usize;
-            let max_nodes=q["limit"].as_u64().unwrap_or(30).clamp(1,50) as usize;
-            let mut queue=VecDeque::from([(key.clone(),0usize)]);
-            let mut seen=BTreeSet::from([key.clone()]);
-            let mut nodes=Vec::new();let mut edges=Vec::new();let mut truncated=false;
-            while let Some((source,d))=queue.pop_front(){
-                nodes.push(source.value());
-                if d>=depth{continue;}
-                let Some(p)=find(tree,&source)else{continue;};
-                for s in sites(tree,p){
-                    if edges.len()>=200{truncated=true;break;}
-                    if let Some(target)=&s.target{
-                        if !seen.contains(target){
-                            if seen.len()>=max_nodes{truncated=true;}else{seen.insert(target.clone());queue.push_back((target.clone(),d+1));}
-                        }
-                    }
-                    edges.push(s.value(ctx,&source));
-                }
-            }
-            json!({"procedure":key.value(),"coverage":coverage,"depth":depth,"nodes":nodes,"edges":edges,"truncated":truncated})
-        }
         _=>return Err("Unknown call query".into())
     };
     Ok(result)

@@ -1,5 +1,10 @@
 # Development progress
 
+## Reuse-first cut 3 — outgoing semantic graph (2026-12-17)
+
+Petgraph baseline `6874ee4`: [Core #186](https://github.com/Dominig12/DM-MCP/actions/runs/50133811958) on Windows/Linux and [BlueMoon #173](https://github.com/Dominig12/DM-MCP/actions/runs/50133811972) passed. Implemented the third cut: `dm_get_call_graph` projects retained DreamChecker edges instead of visiting AST bodies recursively. The old graph implementation is removed. Summary and graph share edge rendering and procedure selection. Bounded depth/nodes/edges/bytes, explicit unknown/dynamic coverage, builtin evidence, cycle handling and revision tests. Syntactic callee inventory, reverse index, references and refactoring proofs remain untouched. Tests assert shared actual checker pass and matching root edges, cycle/depth/node limits, and source identity. Local toolchain unavailable; new SHA CI pending.
+
+
 ## Reuse-first cut 2 — Petgraph (2026-12-17)
 
 The first cut at `5107d12` passed [Core #185](https://github.com/Dominig12/DM-MCP/actions/runs/50131685625) on Windows/Linux and [BlueMoon #172](https://github.com/Dominig12/DM-MCP/actions/runs/50131685651) (native compilation and DreamDaemon lifecycle). Implemented the second cut: exact Petgraph 0.6.5/fixedbitset 0.4.2 Cargo.lock additions with shipped license notices, bounded CFG graph adapter, Petgraph DFS/postorder/immediate-dominator replacement shared by SSA, removal of the local CHK solver. Retain independent dominance set-intersection and SSA-origin regression tests; add backend/limit/ordering assertions. Frontier step/entry budgets and local flow worklist remain. Petgraph's internal iterations cannot be counted; node/edge caps and host timeout apply, and the old dominance work/pass fields are replaced by frontier-only counters. Local toolchain unavailable; new SHA CI pending.

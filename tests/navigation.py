@@ -376,6 +376,8 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         call_graph=call("dm_get_call_graph",path="/datum/probe",name="invoke_probe",limit=100)
         assert call_graph["procedure"]["symbolId"]==invoke_tree["symbolId"],call_graph
         assert all(v["symbolId"] for v in call_graph["nodes"]),call_graph
+        assert call_graph["source"]=="dreamchecker" and not call_graph["complete"],call_graph
+        assert any(e["target"]["symbolId"]==probe_proc_tree["symbolId"] and e["source"]["symbolId"]==invoke_tree["symbolId"] for e in call_graph["edges"]),call_graph
         impact=call("dm_get_change_impact",path="/datum/probe",name="probe_run",limit=100)
         assert impact["procedure"]["symbolId"]==probe_proc_tree["symbolId"],impact
         assert all(v["procedure"]["symbolId"] for v in impact["impact"]["affected"]),impact
