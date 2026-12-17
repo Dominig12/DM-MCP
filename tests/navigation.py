@@ -2528,6 +2528,21 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
             p.kill();p.wait(timeout=5)
             raise AssertionError("MCP host did not exit while cancelling an in-flight request on stdin close")
         assert shutdown_code==0,(shutdown_code,time.monotonic()-shutdown_started)
+        # A configured input frame ceiling accepts normal tool traffic but a
+        # single oversized stdin line triggers transport shutdown instead of
+        # allowing unbounded SDK line buffering.
+        restart_host({"DM_MCP_MAX_MCP_INPUT_FRAME_BYTES":"1024"})
+        small_limit_status=call("dm_index_status")
+        assert small_limit_status["revision"]>=0,small_limit_status
+        try:
+            p.stdin.write("x"*4096+"\n");p.stdin.flush()
+        except (BrokenPipeError,OSError):
+            pass
+        try:oversized_code=p.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            p.kill();p.wait(timeout=5)
+            raise AssertionError("MCP host did not exit after an oversized input frame")
+        assert oversized_code==0,oversized_code
         print("Native navigation, reviewed rename, signature and type move application, multi-file recovery, fail-closed origin, real crash recovery, worker timeout/cancellation shutdown and single residency passed",flush=True)
     finally:
         if p.poll() is None:

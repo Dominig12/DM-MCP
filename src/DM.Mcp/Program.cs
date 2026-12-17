@@ -13,6 +13,7 @@ var builder = Host.CreateApplicationBuilder();
 builder.Logging.ClearProviders();
 builder.Logging.AddConsole(o => o.LogToStandardErrorThreshold = LogLevel.Trace);
 var shutdown = new CancellationTokenSource();
+var inputLimit=CancellationObservingStream.ConfiguredMaxLineBytes();
 builder.Services.AddSingleton<Workspace>();
 builder.Services.AddMcpServer()
     .WithRequestFilters(filters=>filters.AddCallToolFilter(next=>
@@ -20,7 +21,7 @@ builder.Services.AddMcpServer()
             using var linked=CancellationTokenSource.CreateLinkedTokenSource(token,shutdown.Token);
             return await next(context,linked.Token);
         }))
-    .WithStreamServerTransport(new CancellationObservingStream(Console.OpenStandardInput(),shutdown),Console.OpenStandardOutput());
+    .WithStreamServerTransport(new CancellationObservingStream(Console.OpenStandardInput(),shutdown,inputLimit),Console.OpenStandardOutput());
 ToolGroups.Register(builder.Services);
 var app=builder.Build();
 using var stopping=app.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping.Register(()=>shutdown.Cancel());

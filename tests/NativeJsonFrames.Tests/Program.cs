@@ -53,6 +53,35 @@ using var canceled=new CancellationTokenSource();
 canceled.Cancel();
 await Reject<OperationCanceledException>(async()=>{await buffered.Read(canceled.Token);});
 await Reject<OperationCanceledException>(()=>buffered.Write(new {},canceled.Token));
+
+using var lineShutdown=new CancellationTokenSource();
+using var boundedLines=new CancellationObservingStream(new ChunkedStream(Bytes("12345678\n12345678\n"),3),lineShutdown,8);
+using(var reader=new StreamReader(boundedLines,Encoding.UTF8))
+{
+    Check(await reader.ReadLineAsync()=="12345678","Bounded first line failed");
+    Check(await reader.ReadLineAsync()=="12345678","Newline did not reset input frame budget");
+    Check(!lineShutdown.IsCancellationRequested,"Line limit cancelled a valid stream");
+}
+using var overShutdown=new CancellationTokenSource();
+using var oversizeLine=new CancellationObservingStream(new ChunkedStream(Bytes("123456789\n"),2),overShutdown,8);
+await Reject<InvalidDataException>(async()=>{await oversizeLine.CopyToAsync(Stream.Null);});
+Check(overShutdown.IsCancellationRequested,"Oversized input line did not trigger shutdown");
+using var eofShutdown=new CancellationTokenSource();
+using var emptyInput=new CancellationObservingStream(Stream.Null,eofShutdown,8);
+Check(await emptyInput.ReadAsync(new byte[1])==0,"Empty input did not report EOF");
+Check(eofShutdown.IsCancellationRequested,"EOF did not trigger shutdown");
+var configured=Environment.GetEnvironmentVariable("DM_MCP_MAX_MCP_INPUT_FRAME_BYTES");
+try
+{
+    Environment.SetEnvironmentVariable("DM_MCP_MAX_MCP_INPUT_FRAME_BYTES",null);
+    Check(CancellationObservingStream.ConfiguredMaxLineBytes()==CancellationObservingStream.DefaultMaxLineBytes,"Default input frame limit changed");
+    Environment.SetEnvironmentVariable("DM_MCP_MAX_MCP_INPUT_FRAME_BYTES","1024");
+    Check(CancellationObservingStream.ConfiguredMaxLineBytes()==1024,"Configured input frame limit ignored");
+    Environment.SetEnvironmentVariable("DM_MCP_MAX_MCP_INPUT_FRAME_BYTES","100");
+    try{CancellationObservingStream.ConfiguredMaxLineBytes();throw new Exception("Invalid input frame limit accepted");}
+    catch(ArgumentException){}
+}
+finally{Environment.SetEnvironmentVariable("DM_MCP_MAX_MCP_INPUT_FRAME_BYTES",configured);}
 Console.WriteLine("Native JSON frame regression checks passed.");
 
 sealed class ChunkedStream(byte[] data,int chunk):MemoryStream(data)
