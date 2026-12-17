@@ -362,7 +362,25 @@ impl Cache{
         Ok(result)
     }
 }
+#[cfg(not(target_os="linux"))]
+fn contain_to_parent(){}
+// Linux has no parent-death containment inherited through stdio. Ask the
+// kernel to kill this worker even if it is stopped when the host dies.
+#[cfg(target_os="linux")]
+fn contain_to_parent(){
+    unsafe extern "C"{fn prctl(option:i32,...)->i32;fn getppid()->i32;}
+    const PR_SET_PDEATHSIG:i32=1;
+    const SIGKILL:i32=9;
+    let expected=std::env::var("DM_MCP_PARENT_PID").ok().and_then(|v|v.parse::<i32>().ok());
+    unsafe{
+        let _=prctl(PR_SET_PDEATHSIG,SIGKILL);
+        if let Some(parent)=expected{
+            if getppid()!=parent{std::process::exit(0);}
+        }
+    }
+}
 fn main()->io::Result<()>{
+    contain_to_parent();
     let mut cache=Cache::default();
     let mut out=io::stdout().lock();
     writeln!(out,"{}",json!({"ready":true}))?;out.flush()?;

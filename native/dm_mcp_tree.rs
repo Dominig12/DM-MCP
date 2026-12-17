@@ -999,7 +999,25 @@ fn query(ctx: &dm::Context, tree: &ObjectTree, q: &Value, errors: usize, reverse
     result["partial"]=json!(errors>0);
     Ok(result)
 }
+#[cfg(not(target_os="linux"))]
+fn contain_to_parent(){}
+// Linux has no parent-death containment inherited through stdio. Ask the
+// kernel to kill this worker even if it is stopped when the host dies.
+#[cfg(target_os="linux")]
+fn contain_to_parent(){
+    unsafe extern "C"{fn prctl(option:i32,...)->i32;fn getppid()->i32;}
+    const PR_SET_PDEATHSIG:i32=1;
+    const SIGKILL:i32=9;
+    let expected=std::env::var("DM_MCP_PARENT_PID").ok().and_then(|v|v.parse::<i32>().ok());
+    unsafe{
+        let _=prctl(PR_SET_PDEATHSIG,SIGKILL);
+        if let Some(parent)=expected{
+            if getppid()!=parent{std::process::exit(0);}
+        }
+    }
+}
 fn main() -> Result<(),Box<dyn std::error::Error>> {
+    contain_to_parent();
     let arg=std::env::args().nth(1).ok_or("DME required")?;
     let mut ctx=dm::Context::default();
     let dme=ctx.configure_from_dme(Path::new(&arg));

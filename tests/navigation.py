@@ -2469,6 +2469,22 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         time.sleep(.2)
         p.kill();p.wait(timeout=5)
         wait_process_dead(forced_worker_pid)
+        # Stronger containment case: the native worker is OS-suspended and the
+        # MCP Host is force-killed while a request is pending. OS containment
+        # (Windows job object / Linux parent-death signal) must still terminate
+        # the suspended worker instead of leaving it orphaned.
+        restart_host({"DM_MCP_TEST_HANG_NATIVE_WORKER_QUERIES":"2"})
+        contained_warm=call("dm_search_symbols",query="long_origin")
+        assert contained_warm.get("backend")=="native" and "error" not in contained_warm,contained_warm
+        contained_worker_pid=call("dm_get_performance")["processes"]["semanticWorker"]["pid"]
+        seq+=1
+        p.stdin.write(json.dumps(dict(jsonrpc="2.0",id=seq,method="tools/call",
+            params=dict(name="dm_get_diagnostics",arguments=dict(mode="parse",timeoutSeconds=300))))+"\n");p.stdin.flush()
+        time.sleep(.2)
+        suspend_pid(contained_worker_pid)
+        assert process_alive(contained_worker_pid),contained_worker_pid
+        p.kill();p.wait(timeout=5)
+        wait_process_dead(contained_worker_pid,5)
         # A real client notifications/cancelled message must cancel an
         # in-flight hung semantic query, release the workspace gate, discard
         # its worker and let the next request start a fresh worker.
