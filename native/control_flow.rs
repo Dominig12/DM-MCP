@@ -312,7 +312,11 @@ impl Builder{
                 self.edge(id,first,"next");
                 Ok(id)
             }
-            Statement::Spawn{..}=>self.opaque("spawn",at,next,true),
+            Statement::Spawn{delay,block:_}=>{
+                let id=self.opaque("spawn",at,next,true)?;
+                if let Some(delay)=delay{self.effect(id,delay,false);}
+                Ok(id)
+            }
             Statement::Switch{input,cases,default}=>{
                 let input_id=self.node("switch_input",at)?;
                 self.effect(input_id,input,false);
@@ -617,6 +621,7 @@ pub(super) fn query(ctx:&dm::Context,p:ProcRef,offset:usize,limit:usize)->Result
         "labelSite":n.label_site.map(|s|json!({"blockId":s.block,"statementOrdinal":s.ordinal})),
         "gotoEvidence":if n.kind=="goto"{n.label_site.zip(n.label_name.as_deref()).map(|(s,name)|b.goto_evidence(id,s,name,&labels))}else{None},
         "reachableInGraph":reachable.contains(&id),
+        "asyncBoundary":n.kind=="spawn",
         "successors":n.edges.iter().map(|e|json!({"target":e.target,"kind":e.kind})).collect::<Vec<_>>()
     })).collect();
     Ok(json!({
@@ -625,8 +630,8 @@ pub(super) fn query(ctx:&dm::Context,p:ProcRef,offset:usize,limit:usize)->Result
         "hasBody":has_body,"entry":ENTRY,"exit":EXIT,"unknown":UNKNOWN,"edgeCount":edge_count,
         "nodes":page(rows,offset,limit),"unsupportedConstructs":b.unsupported,
         "allStatementKindsModeled":has_body&&b.unsupported.is_empty(),"complete":false,
-        "maxNodes":MAX_NODES,"maxDepth":MAX_DEPTH,
-        "coverage":"Statement-level structural edges only. Conditions are not evaluated. DM-syntax switch statements model one selector input and ordered non-fallthrough case/default branches; C-like case/fallthrough syntax, expression-level short circuiting, implicit runtime exceptions from expressions and calls, runtime scheduling and opaque subtrees are not modeled. Structured for loops model init/test/increment, one-time iterator input, a per-iteration next/exhausted header, per-variable binding nodes, and break/continue targets; initializer/increment and iterator locations refer to their header. Label nodes expand lexical bodies; labelName records label and jump names. Labeled break exits the nearest enclosing same-name block. Labeled continue targets the next-iteration point only when that label contains exactly one direct loop (including its increment/test or iterator-next header). Nonenclosing labels and other labeled continue shapes remain unsupported with unmodeled edges. Goto resolves a forward or backward target edge only for one unique same-name modeled label in the same lexical block, with no direct declaration between jump and label, matching exception regions, and no opaque spawn present in the procedure. Other goto shapes retain an explicit unmodeled edge and unsupported goto. GotoEvidence inventories up to eight same-name modeled label nodes, lexical block relationships, same exception region and direct same-block declaration counts; resolved targets have status resolved_same_block, while other evidence has status review_only and a structured reason. Opaque spawn bodies are excluded. Try/catch models try and catch entry nodes, catch parameter binding nodes, and explicit throw edges to the nearest enclosing catch; catch clauses are entered only by explicit throws in the modeled CFG, throw edges in a catch block propagate to the next enclosing catch or EXIT, and CRASH always exits without being catchable. Catch parameter type paths are declarations, not exception filters; multiple catch parameters are unsupported. Unreached nodes are not proof of dead code. Node IDs are deterministic within a procedure revision."
+        "maxNodes":MAX_NODES,"maxDepth":MAX_DEPTH,"schedulingModeled":false,
+        "coverage":"Statement-level structural edges only. Conditions are not evaluated. DM-syntax switch statements model one selector input and ordered non-fallthrough case/default branches; C-like case/fallthrough syntax, expression-level short circuiting, implicit runtime exceptions from expressions and calls, runtime scheduling and opaque subtrees are not modeled. Structured for loops model init/test/increment, one-time iterator input, a per-iteration next/exhausted header, per-variable binding nodes, and break/continue targets; initializer/increment and iterator locations refer to their header. Label nodes expand lexical bodies; labelName records label and jump names. Labeled break exits the nearest enclosing same-name block. Labeled continue targets the next-iteration point only when that label contains exactly one direct loop (including its increment/test or iterator-next header). Nonenclosing labels and other labeled continue shapes remain unsupported with unmodeled edges. Goto resolves a forward or backward target edge only for one unique same-name modeled label in the same lexical block, with no direct declaration between jump and label, matching exception regions, and no opaque spawn present in the procedure. Other goto shapes retain an explicit unmodeled edge and unsupported goto. GotoEvidence inventories up to eight same-name modeled label nodes, lexical block relationships, same exception region and direct same-block declaration counts; resolved targets have status resolved_same_block, while other evidence has status review_only and a structured reason. Opaque spawn bodies are excluded. Spawn nodes preserve the delay expression's parent-domain effect conservatively; the spawned body and interleaving/async effects/exception propagation are not modeled, so a spawn remains an unsupported construct with an unmodeled unknown edge. Try/catch models try and catch entry nodes, catch parameter binding nodes, and explicit throw edges to the nearest enclosing catch; catch clauses are entered only by explicit throws in the modeled CFG, throw edges in a catch block propagate to the next enclosing catch or EXIT, and CRASH always exits without being catchable. Catch parameter type paths are declarations, not exception filters; multiple catch parameters are unsupported. Unreached nodes are not proof of dead code. Node IDs are deterministic within a procedure revision."
     }))
 }
 

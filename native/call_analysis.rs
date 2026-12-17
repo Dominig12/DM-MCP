@@ -24,11 +24,13 @@ struct Site {
     resolution: &'static str,
     target: Option<Key>,
     receiver_type: Option<String>,
+    async_execution: bool,
 }
 impl Site {
     fn value(&self,ctx:&dm::Context,source:&Key)->Value {
         json!({"source":source.value(),"location":loc(ctx,self.location),"name":self.name,
-            "kind":self.kind,"resolution":self.resolution,"target":self.target.as_ref().map(Key::value),"receiverType":self.receiver_type})
+            "kind":self.kind,"resolution":self.resolution,"target":self.target.as_ref().map(Key::value),
+            "receiverType":self.receiver_type,"async":self.async_execution})
     }
 }
 pub(super) fn dependency_sites(tree: &ObjectTree, proc: ProcRef<'_>,
@@ -130,6 +132,7 @@ struct FlowSite{
     inputs:BTreeSet<String>,
     opaque:bool,
     truncated:bool,
+    async_execution:bool,
 }
 fn flow_slot(e:&Expression)->Option<(String,dm::Location)>{
     let Expression::Base{term,follow}=e else{return None;};
@@ -189,15 +192,16 @@ impl FlowSite{
     }
     fn value(&self,ctx:&dm::Context)->Value{
         json!({"location":loc(ctx,self.location),"kind":self.kind,"destination":self.destination,
-            "operator":self.operator,"inputs":self.inputs,"opaque":self.opaque,"inputsTruncated":self.truncated})
+            "operator":self.operator,"inputs":self.inputs,"opaque":self.opaque,"inputsTruncated":self.truncated,
+            "async":self.async_execution})
     }
 }
 #[derive(Default)]
 struct FlowCollector{sites:Vec<FlowSite>,truncated:bool}
 impl FlowCollector{
-    fn record(&mut self,location:dm::Location,kind:&'static str,destination:Option<String>,operator:String,rhs:&Expression,reads_destination:bool){
+    fn record(&mut self,location:dm::Location,kind:&'static str,destination:Option<String>,operator:String,rhs:&Expression,reads_destination:bool,async_execution:bool){
         if self.sites.len()>=MAX_FLOW_EVENTS{self.truncated=true;return;}
-        let mut site=FlowSite{location,kind,destination,operator,inputs:BTreeSet::new(),opaque:false,truncated:false};
+        let mut site=FlowSite{location,kind,destination,operator,inputs:BTreeSet::new(),opaque:false,truncated:false,async_execution};
         if reads_destination{if let Some(name)=site.destination.clone(){site.add(name);}else{site.opaque=true;}}
         if kind=="assignment"&&site.destination.is_none(){site.opaque=true;}
         let mut budget=512;
@@ -213,7 +217,7 @@ const MAX_BOUNDARY_ARGS:usize=16;
 struct BoundaryCollector{rows:Vec<(Site,Value)>,truncated:bool}
 fn expression_inputs(e:&Expression,location:dm::Location)->(Vec<String>,bool,bool){
     let mut site=FlowSite{location,kind:"expression",destination:None,
-        operator:String::new(),inputs:BTreeSet::new(),opaque:false,truncated:false};
+        operator:String::new(),inputs:BTreeSet::new(),opaque:false,truncated:false,async_execution:false};
     let mut budget=128;
     site.collect(e,0,&mut budget);
     let mut labels=Vec::new();
@@ -480,6 +484,7 @@ struct Visitor<'a> {
     boundaries:Option<BoundaryCollector>,
     scopes: Vec<BTreeMap<String, Option<TypeRef<'a>>>>,
     binding_probe:Option<BindingProbe>,
+    async_depth:usize,
 }
 impl<'a> Visitor<'a> {
     fn declared(&self, var_type:&VarType)->Option<TypeRef<'a>> {
@@ -563,7 +568,8 @@ impl<'a> Visitor<'a> {
         }
         let site=Site {location,name:name.to_owned(),kind,
             resolution:if target.is_some(){resolution}else{"unresolved"},
-            target:target.map(Key::of),receiver_type:receiver.map(|ty|ty.path.clone())};
+            target:target.map(Key::of),receiver_type:receiver.map(|ty|ty.path.clone()),
+            async_execution:self.async_depth>0};
         if let Some(b)=&mut self.boundaries{
             if b.rows.len()>=MAX_BOUNDARIES{b.truncated=true;return;}
             b.rows.push((site,boundary_details(target,args,kind,location)));
@@ -587,9 +593,9 @@ impl<'a> Visitor<'a> {
         for s in b.iter(){
             if let Some(flow)=&mut self.flow{
                 match &s.elem{
-                    Statement::Var(v)=>{if let Some(e)=&v.value{flow.record(s.location,"initializer",Some(v.name.to_string()),"=".into(),e,false);}}
-                    Statement::Vars(vars)=>{for v in vars{if let Some(e)=&v.value{flow.record(s.location,"initializer",Some(v.name.to_string()),"=".into(),e,false);}}}
-                    Statement::Return(Some(e))=>flow.record(s.location,"return",None,"return".into(),e,false),
+                    Statement::Var(v)=>{if let Some(e)=&v.value{flow.record(s.location,"initializer",Some(v.name.to_string()),"=".into(),e,false,self.async_depth>0);}}
+                    Statement::Vars(vars)=>{for v in vars{if let Some(e)=&v.value{flow.record(s.location,"initializer",Some(v.name.to_string()),"=".into(),e,false,self.async_depth>0);}}}
+                    Statement::Return(Some(e))=>flow.record(s.location,"return",None,"return".into(),e,false,self.async_depth>0),
                     _=>{}
                 }
             }
@@ -613,7 +619,12 @@ impl<'a> Visitor<'a> {
             Statement::Var(s)=>self.var(s,at),
             Statement::Vars(vars)=>{for v in vars{if !self.type_step(){break;}self.var(v,at);}}
             Statement::Setting{value,..}=>{self.expr(value);},
-            Statement::Spawn{delay,block}=>{self.opt(delay.as_ref());self.block(block);}
+            Statement::Spawn{delay,block}=>{
+                self.opt(delay.as_ref());
+                self.async_depth+=1;
+                self.block(block);
+                self.async_depth-=1;
+            }
             Statement::Switch{input,cases,default}=>{self.expr(input);for (cs,b) in cases.iter(){for c in &cs.elem {match c{Case::Exact(e)=>{self.expr(e);},Case::Range(a,b)=>{self.expr(a);self.expr(b);}}}self.block(b);}if let Some(b)=default{self.block(b);}}
             Statement::TryCatch{try_block,catch_block,catch_params}=>{self.block(try_block);self.enter();for param in catch_params.iter(){if let Some((name,path))=param.as_slice().split_last(){let path=if path.first().is_some_and(|p|p.as_str()=="var"){&path[1..]}else{path};let var_type:VarType=path.iter().cloned().collect();self.local_type("catch_local_type",name,&var_type,at);self.bind(name,Some(&var_type));}}self.block(catch_block);self.leave();}
             Statement::Continue(_)|Statement::Break(_)|Statement::Goto(_)=>{}
@@ -628,7 +639,7 @@ impl<'a> Visitor<'a> {
                 if let Some(flow)=&mut self.flow{
                     let slot=flow_slot(lhs);
                     let location=slot.as_ref().map(|(_,at)|*at).unwrap_or(self.proc.get().location);
-                    flow.record(location,"assignment",slot.map(|(name,_)|name),op.to_string(),rhs,*op!=AssignOp::Assign);
+                    flow.record(location,"assignment",slot.map(|(name,_)|name),op.to_string(),rhs,*op!=AssignOp::Assign,self.async_depth>0);
                 }
                 let access=match op{AssignOp::Assign=>"write",AssignOp::AssignInto=>"unknown",_=>"read_write"};
                 self.expr_mode(lhs,access);self.expr(rhs);None
@@ -757,7 +768,7 @@ pub(super) fn type_move_expressions(ctx:&dm::Context,tree:&ObjectTree,source:&st
             if p.get().location.is_builtins(){continue;}
             procedures+=1;
             let mut v=Visitor{tree,proc:p,sites:Vec::new(),resource_literals:None,type_paths:Some((ctx,collector)),
-                accesses:None,flow:None,boundaries:None,scopes:vec![BTreeMap::new()],binding_probe:None};
+                accesses:None,flow:None,boundaries:None,scopes:vec![BTreeMap::new()],binding_probe:None,async_depth:0};
             for param in p.get().parameters.iter(){
                 if !v.type_step(){break;}
                 v.opt(param.default.as_ref());v.opt(param.in_list.as_ref());
@@ -790,7 +801,7 @@ pub(super) fn type_move_body_bindings<'a>(tree:&'a ObjectTree,p:ProcRef<'a>,
     project:&impl Fn(&str)->String,remaining:&mut usize)->Result<Value,String>{
     let mut v=Visitor{tree,proc:p,sites:Vec::new(),resource_literals:None,type_paths:None,
         accesses:None,flow:None,boundaries:None,scopes:vec![BTreeMap::new()],
-        binding_probe:Some(BindingProbe{remaining:*remaining,fields:Vec::new()})};
+        binding_probe:Some(BindingProbe{remaining:*remaining,fields:Vec::new()}),async_depth:0};
     for param in p.get().parameters.iter(){
         if !v.type_step(){break;}
         v.opt(param.default.as_ref());v.opt(param.in_list.as_ref());
@@ -820,7 +831,7 @@ pub(super) fn type_move_body_bindings<'a>(tree:&'a ObjectTree,p:ProcRef<'a>,
     Ok(json!({"calls":calls,"fields":probe.fields}))
 }
 fn sites<'a>(tree:&'a ObjectTree,p:ProcRef<'a>)->Vec<Site>{
-    let mut v=Visitor{tree,type_paths:None,proc:p,sites:Vec::new(),resource_literals:None,accesses:None,flow:None,boundaries:None,scopes:vec![BTreeMap::new()],binding_probe:None};
+    let mut v=Visitor{tree,type_paths:None,proc:p,sites:Vec::new(),resource_literals:None,accesses:None,flow:None,boundaries:None,scopes:vec![BTreeMap::new()],binding_probe:None,async_depth:0};
     for param in p.get().parameters.iter(){
         v.opt(param.default.as_ref());v.opt(param.in_list.as_ref());
         v.bind(&param.name,Some(&param.var_type));
@@ -829,7 +840,7 @@ fn sites<'a>(tree:&'a ObjectTree,p:ProcRef<'a>)->Vec<Site>{
     v.sites
 }
 pub(super) fn resource_literals<'a>(tree:&'a ObjectTree,p:ProcRef<'a>)->Vec<(String,dm::Location)>{
-    let mut v=Visitor{tree,type_paths:None,proc:p,sites:Vec::new(),resource_literals:Some(Vec::new()),accesses:None,flow:None,boundaries:None,scopes:vec![BTreeMap::new()],binding_probe:None};
+    let mut v=Visitor{tree,type_paths:None,proc:p,sites:Vec::new(),resource_literals:Some(Vec::new()),accesses:None,flow:None,boundaries:None,scopes:vec![BTreeMap::new()],binding_probe:None,async_depth:0};
     for param in p.get().parameters.iter(){
         v.opt(param.default.as_ref());v.opt(param.in_list.as_ref());
         v.bind(&param.name,Some(&param.var_type));
@@ -842,7 +853,7 @@ fn build_file_accesses(tree:&ObjectTree,file:dm::FileId)->AccessCollector{
     'types: for ty in tree.iter_types(){for p in ty.iter_self_procs(){
         if p.get().location.file!=file{continue;}
         let mut v=Visitor{tree,type_paths:None,proc:p,sites:Vec::new(),resource_literals:None,
-            accesses:Some(result),flow:None,boundaries:None,scopes:vec![BTreeMap::new()],binding_probe:None};
+            accesses:Some(result),flow:None,boundaries:None,scopes:vec![BTreeMap::new()],binding_probe:None,async_depth:0};
         for param in p.get().parameters.iter(){
             v.opt(param.default.as_ref());v.opt(param.in_list.as_ref());v.bind(&param.name,Some(&param.var_type));
         }
@@ -854,7 +865,7 @@ fn build_file_accesses(tree:&ObjectTree,file:dm::FileId)->AccessCollector{
 }
 fn data_flow(ctx:&dm::Context,tree:&ObjectTree,p:ProcRef,offset:usize,limit:usize)->Value{
     let mut v=Visitor{tree,type_paths:None,proc:p,sites:Vec::new(),resource_literals:None,accesses:None,
-        flow:Some(FlowCollector::default()),boundaries:None,scopes:vec![BTreeMap::new()],binding_probe:None};
+        flow:Some(FlowCollector::default()),boundaries:None,scopes:vec![BTreeMap::new()],binding_probe:None,async_depth:0};
     if let Some(code)=&p.get().code{v.block(code);}
     let flow=v.flow.take().expect("flow collector");
     let incomplete=flow.truncated||flow.sites.iter().any(|s|s.opaque||s.truncated);
@@ -865,7 +876,7 @@ fn data_flow(ctx:&dm::Context,tree:&ObjectTree,p:ProcRef,offset:usize,limit:usiz
 fn interprocedural(ctx:&dm::Context,tree:&ObjectTree,p:ProcRef,offset:usize,limit:usize)->Value{
     let key=Key::of(p);
     let mut v=Visitor{tree,type_paths:None,proc:p,sites:Vec::new(),resource_literals:None,accesses:None,flow:None,
-        boundaries:Some(BoundaryCollector::default()),scopes:vec![BTreeMap::new()],binding_probe:None};
+        boundaries:Some(BoundaryCollector::default()),scopes:vec![BTreeMap::new()],binding_probe:None,async_depth:0};
     // Only the body is visited; parameter default calls are excluded.
     for param in p.get().parameters.iter(){v.bind(&param.name,Some(&param.var_type));}
     if let Some(code)=&p.get().code{v.block(code);}
@@ -1326,6 +1337,7 @@ impl<'a> SummaryAnalysis<'a>{
                 Ok(outcome)
             }
             Statement::Expr(e)=>self.update_expression(p,e,env,control,depth,calls),
+            Statement::Spawn{..}=>Err("async_spawn"),
             _=>Err("unsupported_statement"),
         }
     }
@@ -1772,6 +1784,7 @@ impl<'a> SummaryAnalysis<'a>{
                         }
                     }
                 }
+                Statement::Spawn{..}=>return Err("async_spawn"),
                 Statement::Label{..}|Statement::Break(Some(_))|Statement::Continue(Some(_))=>return Err("labeled_control_flow"),
                 Statement::Goto(_)=>return Err("goto"),
                 _=>return Err("unsupported_statement"),
@@ -2016,7 +2029,7 @@ impl ReverseIndex {
             let source=&self.sources[id];
             let Some(p)=find(tree,source)else{limited=true;continue;};
             let mut v=Visitor{tree,type_paths:None,proc:p,sites:Vec::new(),resource_literals:None,accesses:None,flow:None,
-                boundaries:Some(BoundaryCollector::default()),scopes:vec![BTreeMap::new()],binding_probe:None};
+                boundaries:Some(BoundaryCollector::default()),scopes:vec![BTreeMap::new()],binding_probe:None,async_depth:0};
             for param in p.get().parameters.iter(){
                 v.opt(param.default.as_ref());v.opt(param.in_list.as_ref());v.bind(&param.name,Some(&param.var_type));
             }
@@ -2195,7 +2208,7 @@ impl ReverseIndex {
         let mut removal_rows=Vec::new();let mut removal_total=0usize;let mut removal_truncated=false;
         if changed{
             let mut v=Visitor{tree,type_paths:None,proc:p,sites:Vec::new(),resource_literals:None,flow:None,boundaries:None,
-                accesses:Some(AccessCollector{file:Some(p.get().location.file),..Default::default()}),scopes:vec![BTreeMap::new()],binding_probe:None};
+                accesses:Some(AccessCollector{file:Some(p.get().location.file),..Default::default()}),scopes:vec![BTreeMap::new()],binding_probe:None,async_depth:0};
             for param in params.iter(){v.bind(&param.name,Some(&param.var_type));}
             if let Some(code)=&p.get().code{v.block(code);}
             let access=v.accesses.take().expect("access collector");
@@ -2233,7 +2246,7 @@ impl ReverseIndex {
             let source=&self.sources[id];
             let Some(caller)=find(tree,source)else{limited=true;continue;};
             let mut v=Visitor{tree,type_paths:None,proc:caller,sites:Vec::new(),resource_literals:None,accesses:None,flow:None,
-                boundaries:Some(BoundaryCollector::default()),scopes:vec![BTreeMap::new()],binding_probe:None};
+                boundaries:Some(BoundaryCollector::default()),scopes:vec![BTreeMap::new()],binding_probe:None,async_depth:0};
             for param in caller.get().parameters.iter(){
                 v.opt(param.default.as_ref());v.opt(param.in_list.as_ref());v.bind(&param.name,Some(&param.var_type));
             }

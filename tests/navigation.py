@@ -96,6 +96,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         fixture.write("/datum/type_move_binding_base\n    var/inherited_move_value = 1\n    proc/inherited_move_proc()\n        return inherited_move_value\n/datum/type_move_binding_base/leaf\n    inherited_move_value = 2\n    proc/read_binding()\n        return inherited_move_value + inherited_move_proc()\n/datum/type_move_binding_destination\n    var/inherited_move_value = 3\n    proc/inherited_move_proc()\n        return inherited_move_value\n")
         fixture.write("/datum/access_probe\n    var/access_value = 0\n    proc/test_access()\n        access_value = 1\n        access_value += 2\n        ++access_value\n        if(access_value > 0)\n            src.access_value = access_value + 1\n        return access_value * 2\n")
         fixture.write("/proc/inter_throw_value(x,y)\n    throw x\n/proc/inter_throw_constant(x)\n    throw 7\n/proc/inter_catch_value(a,b)\n    try\n        inter_throw_value(a,b)\n    catch(var/e)\n        return e\n    return b\n/proc/inter_catch_constant(x)\n    try\n        inter_throw_constant(x)\n    catch(var/e)\n        return 5\n    return x\n/proc/inter_maybe_throw(flag,x)\n    if(flag)\n        throw x\n    return flag\n/proc/inter_catch_maybe(flag,x)\n    var/result = flag\n    try\n        result = inter_maybe_throw(flag,x)\n    catch(var/e)\n        result = e\n    return result\n/proc/inter_propagate(flag,x,y)\n    var/result = y\n    try\n        inter_maybe_throw(flag,x)\n    catch(var/e)\n        throw e\n    return result\n/proc/inter_inner(x)\n    inter_throw_value(x,x)\n/proc/inter_outer(x)\n    inter_inner(x)\n    return 1\n/proc/inter_nested_rethrow(a,b,c)\n    try\n        inter_throw_value(a,b)\n    catch(var/first)\n        try\n            throw first + c\n        catch(var/second)\n            return second\n    return b\n/proc/inter_mutual_a(flag,x)\n    if(flag)\n        throw x\n    return inter_mutual_b(1,x)\n/proc/inter_mutual_b(flag,x)\n    if(flag)\n        throw x\n    return inter_mutual_a(1,x)\n/proc/inter_crash_callee(flag)\n    CRASH(\"stop\")\n/proc/inter_crash_caller(flag)\n    try\n        inter_crash_callee(flag)\n    catch(var/e)\n        return 1\n    return 2\n/proc/inter_dynamic_caller(target)\n    return target.inter_dynamic_target()\n")
+        fixture.write("/proc/spawn_delay_inventory_target(x)\n    return x\n/proc/spawn_async_inventory_target(x)\n    return x\n/proc/spawn_inventory_probe(flag)\n    var/result = flag\n    spawn(spawn_delay_inventory_target(flag))\n        result = spawn_async_inventory_target(flag)\n        return flag\n    result = flag\n    return result\n")
     # Dedicated fixtures for semantically consistent write/recovery paths.
     with (root/"probe.dm").open("a",encoding="utf-8") as fixture:
         fixture.write("/datum/type_move_transaction\n    var/transaction_probe = 1\n")
@@ -1806,6 +1807,27 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         dynamic_channels=inter_dynamic["summary"]["completionChannels"]
         assert dynamic_channels["normalReturn"]["status"]=="unsupported" and dynamic_channels["explicitThrow"]["status"]=="unsupported",dynamic_channels
         assert dynamic_channels["crash"]["status"]=="unsupported" and dynamic_channels["unknownExceptional"]["status"]=="unmodeled",dynamic_channels
+        spawn_callees=call("dm_get_callees",path="/",name="spawn_inventory_probe",limit=100)
+        spawn_callee_rows=spawn_callees["calls"]["items"]
+        delay_row=next(v for v in spawn_callee_rows if v["name"]=="spawn_delay_inventory_target")
+        async_row=next(v for v in spawn_callee_rows if v["name"]=="spawn_async_inventory_target")
+        assert delay_row["async"] is False,delay_row
+        assert async_row["async"] is True,async_row
+        spawn_flow=call("dm_get_data_flow",path="/",name="spawn_inventory_probe",limit=100)
+        spawn_events=spawn_flow["events"]["items"]
+        assert any(e["async"] and e["kind"]=="assignment" and e["opaque"] for e in spawn_events),spawn_events
+        assert any(not e["async"] and e["kind"]=="assignment" and not e["opaque"] for e in spawn_events),spawn_events
+        assert any(e["async"] and e["kind"]=="return" for e in spawn_events),spawn_events
+        spawn_cfg=call("dm_get_control_flow",path="/",name="spawn_inventory_probe",limit=100)
+        assert spawn_cfg["schedulingModeled"] is False and not spawn_cfg["allStatementKindsModeled"],spawn_cfg
+        assert "spawn" in spawn_cfg["unsupportedConstructs"],spawn_cfg
+        spawn_node=next(n for n in spawn_cfg["nodes"]["items"] if n["kind"]=="spawn")
+        assert spawn_node["asyncBoundary"] is True,spawn_node
+        assert {e["kind"] for e in spawn_node["successors"]}=={"unmodeled","possible_next"},spawn_node
+        spawn_summary=call("dm_get_procedure_summary",path="/",name="spawn_inventory_probe")
+        assert spawn_summary["summary"]["status"]=="unsupported" and spawn_summary["summary"]["reason"]=="async_spawn",spawn_summary
+        assert spawn_summary["summary"]["returnParameterIndices"] is None and spawn_summary["summary"]["throwParameterIndices"] is None,spawn_summary
+        assert spawn_summary["summary"]["completionChannels"]["normalReturn"]["status"]=="unsupported",spawn_summary
         for proc,reason in (("summary_omitted","nonexact_argument_arity"),("summary_named","unsupported_expression"),
                             ("summary_missing","no_explicit_final_return"),("summary_shadow","ambiguous_local")):
             rejected=call("dm_get_procedure_summary",path="/",name=proc)
