@@ -2,6 +2,7 @@
 // Built as an example inside the pinned SpacemanDMM workspace.
 mod call_analysis;
 mod control_flow;
+mod semantic_ir;
 mod preprocessor_index;
 mod diagnostics;
 mod constant_values;

@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Statement-level CFG. No claim of expression-level or exception completeness.
 use super::{loc,page};
+use super::semantic_ir::{
+    Edge,Effect,GotoResolution,IrChannels,LabelSite,LexicalBlock,Node,ProcedureIr,
+    MAX_IR_EXPR_WORK,ir_declare_op,ir_expression_stmt_op,ir_return_op,summarize_linear_subset,
+};
 use dreammaker as dm;
 use dm::ast::{Block,Statement,Expression,Term,Follow,UnaryOp,AssignOp,Case};
 use dm::objtree::ProcRef;
@@ -18,35 +22,34 @@ struct LoopTargets{break_to:usize,continue_to:usize}
 #[derive(Clone,Copy)]
 struct ThrowScope{catch_entry:usize}
 struct LabelScope{name:String,break_to:usize,continue_to:Option<usize>}
-#[derive(Clone,Copy)]
-struct LabelSite{block:usize,ordinal:usize}
-#[derive(Clone,Copy)]
-struct GotoResolution{target:usize,direction:&'static str}
-struct LexicalBlock{parent:Option<usize>,region:Option<&'static str>,declarations:Vec<usize>}
-struct Edge{target:usize,kind:&'static str}
-#[derive(Clone,Copy,Default)]
-struct Effect{reads:bool,writes:bool}
-struct Node{kind:&'static str,location:Option<dm::Location>,edges:Vec<Edge>,effect:Effect,declared_name:Option<String>,label_name:Option<String>,label_site:Option<LabelSite>,goto_resolution:Option<GotoResolution>,visible:bool}
 struct Builder{
     nodes:Vec<Node>,unsupported:BTreeSet<&'static str>,binding:Option<String>,
     selected_declaration:Option<dm::Location>,visible:bool,analysis_issues:BTreeSet<&'static str>,
     throw_scopes:Vec<ThrowScope>,label_scopes:Vec<LabelScope>,
-    lexical_blocks:Vec<LexicalBlock>,current_site:Option<LabelSite>
+    lexical_blocks:Vec<LexicalBlock>,current_site:Option<LabelSite>,ir_work:usize
 }
 impl Builder{
     fn new(binding:Option<&str>,selected_declaration:Option<dm::Location>,visible:bool)->Self{
         Self{nodes:vec![
-            Node{kind:"entry",location:None,edges:vec![],effect:Effect::default(),declared_name:None,label_name:None,label_site:None,goto_resolution:None,visible},
-            Node{kind:"exit",location:None,edges:vec![],effect:Effect::default(),declared_name:None,label_name:None,label_site:None,goto_resolution:None,visible},
-            Node{kind:"unknown",location:None,edges:vec![],effect:Effect::default(),declared_name:None,label_name:None,label_site:None,goto_resolution:None,visible},
+            Node{kind:"entry",location:None,edges:vec![],effect:Effect::default(),declared_name:None,label_name:None,label_site:None,goto_resolution:None,visible,scope_id:None,stmt:None},
+            Node{kind:"exit",location:None,edges:vec![],effect:Effect::default(),declared_name:None,label_name:None,label_site:None,goto_resolution:None,visible,scope_id:None,stmt:None},
+            Node{kind:"unknown",location:None,edges:vec![],effect:Effect::default(),declared_name:None,label_name:None,label_site:None,goto_resolution:None,visible,scope_id:None,stmt:None},
         ],unsupported:BTreeSet::new(),binding:binding.map(str::to_owned),selected_declaration,visible,
             analysis_issues:BTreeSet::new(),throw_scopes:Vec::new(),label_scopes:Vec::new(),
-            lexical_blocks:Vec::new(),current_site:None}
+            lexical_blocks:Vec::new(),current_site:None,ir_work:MAX_IR_EXPR_WORK}
+    }
+    fn push_scope(&mut self)->Result<usize,String>{
+        if self.lexical_blocks.len()>=MAX_NODES{return Err("Control-flow lexical block capacity exceeded".into());}
+        let parent=self.current_site.map(|site|site.block);
+        let id=self.lexical_blocks.len();
+        self.lexical_blocks.push(LexicalBlock{parent,region:None,declarations:Vec::new()});
+        Ok(id)
     }
     fn node(&mut self,kind:&'static str,at:dm::Location)->Result<usize,String>{
         if self.nodes.len()>=MAX_NODES{return Err("Control-flow node capacity exceeded".into());}
         let id=self.nodes.len();
-        self.nodes.push(Node{kind,location:Some(at),edges:vec![],effect:Effect::default(),declared_name:None,label_name:None,label_site:None,goto_resolution:None,visible:self.visible});
+        let scope_id=self.current_site.map(|site|site.block);
+        self.nodes.push(Node{kind,location:Some(at),edges:vec![],effect:Effect::default(),declared_name:None,label_name:None,label_site:None,goto_resolution:None,visible:self.visible,scope_id,stmt:None});
         Ok(id)
     }
     fn edge(&mut self,from:usize,to:usize,kind:&'static str){
@@ -183,14 +186,25 @@ impl Builder{
     fn statement(&mut self,s:&Statement,at:dm::Location,next:usize,loop_targets:Option<LoopTargets>,depth:usize,loop_label:Option<usize>)->Result<usize,String>{
         if depth>=MAX_DEPTH{return Err("Control-flow nesting limit exceeded".into());}
         match s{
-            Statement::Expr(e)=>{let id=self.simple("expression",at,next)?;self.effect(id,e,true);Ok(id)}
-            Statement::Var(v)=>{let id=self.simple("declaration",at,next)?;self.declaration(id,v);Ok(id)}
+            Statement::Expr(e)=>{
+                let id=self.simple("expression",at,next)?;
+                self.effect(id,e,true);
+                self.nodes[id].stmt=Some(ir_expression_stmt_op(e,&mut self.ir_work));
+                Ok(id)
+            }
+            Statement::Var(v)=>{
+                let id=self.simple("declaration",at,next)?;
+                self.declaration(id,v);
+                self.nodes[id].stmt=Some(ir_declare_op(v,&mut self.ir_work));
+                Ok(id)
+            }
             Statement::Vars(_)=>{self.unsupported_analysis("multiple_declaration");self.simple("declaration",at,next)}
             Statement::Setting{..}=>{self.unsupported_analysis("setting");self.simple("setting",at,next)}
             Statement::Del(_)=>{self.unsupported_analysis("del");self.simple("del",at,next)}
             Statement::Return(expression)=>{
                 let id=self.node("return",at)?;
                 if let Some(e)=expression{self.effect(id,e,false);}
+                if let Some(e)=expression{self.nodes[id].stmt=Some(ir_return_op(e,&mut self.ir_work));}
                 self.edge(id,EXIT,"return");Ok(id)
             }
             Statement::Throw(expression)=>{
@@ -238,6 +252,9 @@ impl Builder{
                 self.edge(id,body,"iterate");Ok(id)
             }
             Statement::ForLoop{init,test,inc,block}=>{
+                let outer_site=self.current_site;
+                let loop_scope=self.push_scope()?;
+                self.current_site=Some(LabelSite{block:loop_scope,ordinal:outer_site.map_or(0,|site|site.ordinal)});
                 let outer_visible=self.visible;
                 let init_declares_name=self.binding.as_deref().map_or(false,|name|
                     matches!(init.as_deref(),Some(Statement::Var(v)) if v.name.as_str()==name));
@@ -259,6 +276,7 @@ impl Builder{
                     self.statement(s,at,condition,loop_targets,depth+1,None)?
                 }else{condition};
                 self.visible=outer_visible;
+                self.current_site=outer_site;
                 Ok(result)
             }
             Statement::ForList(s)=>{
@@ -336,6 +354,7 @@ impl Builder{
                 Ok(input_id)
             }
             Statement::TryCatch{try_block,catch_params,catch_block}=>{
+                let outer_site=self.current_site;
                 let outer_visible=self.visible;
                 let catch_names=match catch_bindings(catch_params){
                     Ok(names)=>names,
@@ -351,6 +370,9 @@ impl Builder{
                 let inner_visible=if declares_selected{selected_catch}else{outer_visible};
                 let try_entry=self.node("try_entry",at)?;
                 let catch_entry=self.node("catch_entry",at)?;
+                let catch_scope=self.push_scope()?;
+                let catch_site=Some(LabelSite{block:catch_scope,ordinal:outer_site.map_or(0,|site|site.ordinal)});
+                self.current_site=catch_site;
                 let mut binding_ids=Vec::with_capacity(catch_names.len());
                 for name in &catch_names{
                     let id=self.node("catch_binding",at)?;
@@ -366,6 +388,7 @@ impl Builder{
                 self.visible=inner_visible;
                 let catch_result=self.block_with_label(catch_block,next,loop_targets,depth,None,Some("catch"));
                 self.visible=outer_visible;
+                self.current_site=outer_site;
                 let catch_first=catch_result?;
                 let mut target=catch_first;
                 for &id in binding_ids.iter().rev(){
@@ -378,6 +401,7 @@ impl Builder{
                 let try_result=self.block_with_label(try_block,next,loop_targets,depth,None,Some("try"));
                 self.throw_scopes.pop();
                 self.visible=outer_visible;
+                self.current_site=outer_site;
                 let try_first=try_result?;
                 self.edge(try_entry,try_first,"try");
                 Ok(try_entry)
@@ -386,6 +410,9 @@ impl Builder{
     }
     fn iterator(&mut self,at:dm::Location,next:usize,b:&Block,
         bindings:&[(&str,Option<&dm::ast::VarType>)],inputs:&[&Expression],depth:usize,loop_label:Option<usize>)->Result<usize,String>{
+        let outer_site=self.current_site;
+        let loop_scope=self.push_scope()?;
+        let loop_site=Some(LabelSite{block:loop_scope,ordinal:outer_site.map_or(0,|site|site.ordinal)});
         let outer_visible=self.visible;
         let declares_selected=bindings.iter().any(|(name,var_type)|
             var_type.is_some()&&self.binding.as_deref()==Some(*name));
@@ -399,6 +426,7 @@ impl Builder{
         self.visible=outer_visible;
         let input=self.node("iterator_input",at)?;
         for e in inputs{self.add_effect(input,e,false);}
+        self.current_site=loop_site;
         // Evaluate inputs once, then test availability before *every*
         // binding, including iterations reached through continue.
         let header=self.node("iterator_next",at)?;
@@ -433,6 +461,7 @@ impl Builder{
         self.edge(header,first,"next_item");
         self.edge(header,next,"exhausted");
         self.visible=outer_visible;
+        self.current_site=outer_site;
         Ok(input)
     }
     fn build_body(&mut self,code:&Block)->Result<(),String>{
@@ -539,18 +568,34 @@ impl Builder{
         }
         seen
     }
+    pub(super) fn ir<'a>(&'a self,p:ProcRef<'a>)->ProcedureIr<'a>{
+        ProcedureIr::new(
+            p,
+            p.get().parameters.iter().map(|v|v.name.to_string()).collect(),
+            &self.nodes,&self.lexical_blocks,&self.unsupported,&self.analysis_issues,
+            ENTRY,EXIT,UNKNOWN,
+        )
+    }
+}
+
+pub(super) fn summary_subset(p:ProcRef)->Result<IrChannels,&'static str>{
+    let code=p.get().code.as_ref().ok_or("no_body")?;
+    let mut b=Builder::new(None,None,false);
+    b.build_body(code).map_err(|_|"control_flow_capacity")?;
+    let ir=b.ir(p);
+    summarize_linear_subset(&ir)
 }
 // Bounded monotone worklist foundation shared by CFG data-flow analyses.
 // Transfer closures own construct-specific semantics; the worklist owns
 // deterministic ordering, deduplication, reachability and the step budget.
 fn solve_forward_monotone<S:Copy+PartialEq>(
-    b:&Builder,roots:&[usize],initial:S,budget:usize,budget_message:&str,
+    nodes:&[Node],roots:&[usize],initial:S,budget:usize,budget_message:&str,
     mut join:impl FnMut(&mut S,&S)->bool,
     transfer:impl Fn(usize,&S)->S,
 )->Result<(Vec<S>,Vec<bool>,usize),String>{
-    let mut states=vec![initial;b.nodes.len()];
-    let mut seen=vec![false;b.nodes.len()];
-    let mut queued=vec![false;b.nodes.len()];
+    let mut states=vec![initial;nodes.len()];
+    let mut seen=vec![false;nodes.len()];
+    let mut queued=vec![false;nodes.len()];
     let mut queue=VecDeque::new();
     for &root in roots{
         seen[root]=true;
@@ -562,7 +607,7 @@ fn solve_forward_monotone<S:Copy+PartialEq>(
         steps+=1;
         if steps>budget{return Err(budget_message.into());}
         let out=transfer(id,&states[id]);
-        for edge in &b.nodes[id].edges{
+        for edge in &nodes[id].edges{
             let target=edge.target;
             let mut changed=!seen[target];
             seen[target]=true;
@@ -573,13 +618,13 @@ fn solve_forward_monotone<S:Copy+PartialEq>(
     Ok((states,seen,steps))
 }
 fn solve_backward_monotone<S:Copy+PartialEq>(
-    b:&Builder,predecessors:&[Vec<usize>],seeds:&[usize],initial:S,budget:usize,budget_message:&str,
+    nodes:&[Node],predecessors:&[Vec<usize>],seeds:&[usize],initial:S,budget:usize,budget_message:&str,
     mut join:impl FnMut(&mut S,S),
     transfer:impl Fn(usize,&S)->S,
 )->Result<(Vec<S>,Vec<S>,usize),String>{
-    let mut states=vec![initial;b.nodes.len()];
-    let mut outputs=vec![initial;b.nodes.len()];
-    let mut queued=vec![false;b.nodes.len()];
+    let mut states=vec![initial;nodes.len()];
+    let mut outputs=vec![initial;nodes.len()];
+    let mut queued=vec![false;nodes.len()];
     let mut queue=VecDeque::new();
     for &seed in seeds{
         if !queued[seed]{queued[seed]=true;queue.push_back(seed);}
@@ -590,7 +635,7 @@ fn solve_backward_monotone<S:Copy+PartialEq>(
         steps+=1;
         if steps>budget{return Err(budget_message.into());}
         let mut out=initial;
-        for edge in &b.nodes[id].edges{
+        for edge in &nodes[id].edges{
             let successor=states[edge.target];
             join(&mut out,successor);
         }
@@ -612,22 +657,23 @@ pub(super) fn query(ctx:&dm::Context,p:ProcRef,offset:usize,limit:usize)->Result
     if let Some(code)=&p.get().code{
         b.build_body(code)?;
     }
+    let ir=b.ir(p);
     let reachable=b.reachable();
-    let edge_count:usize=b.nodes.iter().map(|n|n.edges.len()).sum();
+    let edge_count:usize=ir.nodes.iter().map(|n|n.edges.len()).sum();
     let labels=b.label_inventory();
-    let rows=b.nodes.iter().enumerate().map(|(id,n)|json!({
+    let rows=ir.nodes.iter().enumerate().map(|(id,n)|json!({
         "id":id,"kind":n.kind,"location":n.location.map(|l|loc(ctx,l)),
         "declaredName":n.declared_name,"labelName":n.label_name,
         "labelSite":n.label_site.map(|s|json!({"blockId":s.block,"statementOrdinal":s.ordinal})),
+        "lexicalScopeId":n.scope_id,"domainId":0,
         "gotoEvidence":if n.kind=="goto"{n.label_site.zip(n.label_name.as_deref()).map(|(s,name)|b.goto_evidence(id,s,name,&labels))}else{None},
         "reachableInGraph":reachable.contains(&id),
         "asyncBoundary":n.kind=="spawn",
         "successors":n.edges.iter().map(|e|json!({"target":e.target,"kind":e.kind})).collect::<Vec<_>>()
     })).collect();
     Ok(json!({
-        "procedure":{"owner":if p.ty().is_root(){"/".to_owned()}else{p.ty().path.clone()},"name":p.name(),"definitionIndex":p.index(),
-            "symbolId":super::position_index::proc_id(&p.ty().path,p.name(),p.index())},
-        "hasBody":has_body,"entry":ENTRY,"exit":EXIT,"unknown":UNKNOWN,"edgeCount":edge_count,
+        "procedure":ir.procedure.value(),"semanticIrVersion":1,"executionDomains":ir.domains_value(),
+        "hasBody":has_body,"entry":ir.entry,"exit":ir.exit,"unknown":ir.unknown,"lexicalBlockCount":ir.lexical_blocks.len(),"edgeCount":edge_count,
         "nodes":page(rows,offset,limit),"unsupportedConstructs":b.unsupported,
         "allStatementKindsModeled":has_body&&b.unsupported.is_empty(),"complete":false,
         "maxNodes":MAX_NODES,"maxDepth":MAX_DEPTH,"schedulingModeled":false,
@@ -737,8 +783,9 @@ pub(super) fn reaching(ctx:&dm::Context,p:ProcRef,name:&str,binding_node:Option<
             "bindingCandidates":candidates,"status":"unsupported","complete":false,"unsupportedConstructs":b.unsupported,
             "analysisIssues":b.analysis_issues,"nodes":page(Vec::new(),offset,limit)}));
     }
+    let ir=b.ir(p);
     if ssa{
-        let mut result=ssa_binding(ctx,&b,offset,limit)?;
+        let mut result=ssa_binding(ctx,&ir,offset,limit)?;
         result["procedure"]=procedure;
         result["variable"]=json!(name);
         result["bindingKind"]=json!(binding_kind);
@@ -746,14 +793,14 @@ pub(super) fn reaching(ctx:&dm::Context,p:ProcRef,name:&str,binding_node:Option<
         result["bindingCandidates"]=json!(candidates);
         return Ok(result);
     }
-    let defs:Vec<_>=b.nodes.iter().enumerate().filter_map(|(id,n)|n.effect.writes.then_some(id)).collect();
+    let defs:Vec<_>=ir.nodes.iter().enumerate().filter_map(|(id,n)|n.effect.writes.then_some(id)).collect();
     if defs.len()>MAX_DEFINITIONS{return Err("Reaching-definition capacity exceeded".into());}
-    let mut def_bits=vec![[0u64;4];b.nodes.len()];
+    let mut def_bits=vec![[0u64;4];ir.nodes.len()];
     for (bit,id) in defs.iter().enumerate(){def_bits[*id][bit/64]|=1u64<<(bit%64);}
     // May analysis: IN is the union of predecessor OUT; a definite slot
     // write kills all previous definitions of this binding and generates self.
     let (incoming,seen,steps)=solve_forward_monotone(
-        &b,&[ENTRY],[0u64;4],MAX_STEPS,"Reaching-definition convergence budget exceeded",
+        ir.nodes,&[ENTRY],[0u64;4],MAX_STEPS,"Reaching-definition convergence budget exceeded",
         |target,source|{
             let mut changed=false;
             for k in 0..4{
@@ -763,14 +810,14 @@ pub(super) fn reaching(ctx:&dm::Context,p:ProcRef,name:&str,binding_node:Option<
             }
             changed
         },
-        |id,incoming|if b.nodes[id].effect.writes{def_bits[id]}else{*incoming},
+        |id,incoming|if ir.nodes[id].effect.writes{def_bits[id]}else{*incoming},
     )?;
     // Use-def and def-use are inverse relations over reachable reads.
     // Keep each node response bounded; large inverse lists are returned
     // as review hints with an explicit count and truncation flag.
-    let mut use_defs=vec![Vec::<usize>::new();b.nodes.len()];
-    let mut def_uses=vec![Vec::<usize>::new();b.nodes.len()];
-    for (id,n) in b.nodes.iter().enumerate(){
+    let mut use_defs=vec![Vec::<usize>::new();ir.nodes.len()];
+    let mut def_uses=vec![Vec::<usize>::new();ir.nodes.len()];
+    for (id,n) in ir.nodes.iter().enumerate(){
         if !seen[id]||!n.effect.reads||!n.visible{continue;}
         for (bit,d) in defs.iter().enumerate(){
             if incoming[id][bit/64]&(1u64<<(bit%64))!=0{
@@ -778,7 +825,7 @@ pub(super) fn reaching(ctx:&dm::Context,p:ProcRef,name:&str,binding_node:Option<
             }
         }
     }
-    let rows=b.nodes.iter().enumerate().map(|(id,n)|{
+    let rows=ir.nodes.iter().enumerate().map(|(id,n)|{
         let reached:Vec<_>=if n.visible{defs.iter().enumerate().filter_map(|(bit,d)|
             (incoming[id][bit/64]&(1u64<<(bit%64))!=0).then_some(*d)).collect()}else{Vec::new()};
         json!({"id":id,"kind":n.kind,"location":n.location.map(|l|loc(ctx,l)),
@@ -789,7 +836,7 @@ pub(super) fn reaching(ctx:&dm::Context,p:ProcRef,name:&str,binding_node:Option<
     }).collect();
     Ok(json!({"procedure":procedure,"variable":name,"bindingKind":binding_kind,"bindingNodeId":selected,
         "bindingCandidates":candidates,"status":"analyzed","complete":false,
-        "solver":"monotone-worklist-v1",
+        "solver":"monotone-worklist-v1","semanticIrVersion":1,
         "definitions":defs,"iterations":steps,"maxDefinitions":MAX_DEFINITIONS,"maxIterations":MAX_STEPS,"nodes":page(rows,offset,limit),
         "coverage":"May-reaching definitions before statement execution, on the modeled CFG only. Definition IDs equal CFG node IDs. Supports explicitly selected lexical declarations and parameters; rejects duplicate same-block declarations, self-referencing initializers, unsupported statements, ambiguous identity, complex expressions and indirect writes. No constant condition evaluation, implicit exception/control transfer, operator side effects or runtime proof."}))
 }
@@ -819,8 +866,8 @@ fn intersect_idom(mut a:usize,mut b:usize,rank:&[usize],idom:&[Option<usize>],wo
     Ok(a)
 }
 impl Dominance{
-    fn build(b:&Builder)->Result<Self,String>{
-        let count=b.nodes.len();
+    fn build(nodes:&[Node])->Result<Self,String>{
+        let count=nodes.len();
         let mut visited=vec![false;count];
         let mut stack=vec![(ENTRY,false)];
         let mut rpo=Vec::new();
@@ -829,7 +876,7 @@ impl Dominance{
             if visited[id]{continue;}
             visited[id]=true;
             stack.push((id,true));
-            for edge in b.nodes[id].edges.iter().rev(){
+            for edge in nodes[id].edges.iter().rev(){
                 if !visited[edge.target]{stack.push((edge.target,false));}
             }
         }
@@ -838,7 +885,7 @@ impl Dominance{
         for (i,&id) in rpo.iter().enumerate(){rank[id]=i;}
         let mut predecessors=vec![Vec::<usize>::new();count];
         for &id in &rpo{
-            for edge in &b.nodes[id].edges{predecessors[edge.target].push(id);}
+            for edge in &nodes[id].edges{predecessors[edge.target].push(id);}
         }
         for pred in &mut predecessors{pred.sort_unstable();pred.dedup();}
         let mut idom=vec![None;count];
@@ -891,14 +938,15 @@ pub(super) fn dominators(ctx:&dm::Context,p:ProcRef,offset:usize,limit:usize)->R
     let code=p.get().code.as_ref().ok_or("Procedure has no parsed body")?;
     let mut b=Builder::new(None,None,false);
     b.build_body(code)?;
-    let d=Dominance::build(&b)?;
-    let mut children=vec![Vec::<usize>::new();b.nodes.len()];
+    let ir=b.ir(p);
+    let d=Dominance::build(ir.nodes)?;
+    let mut children=vec![Vec::<usize>::new();ir.nodes.len()];
     for (id,parent) in d.idom.iter().enumerate(){
         if let Some(parent)=parent{if *parent!=id{children[*parent].push(id);}}
     }
-    let mut rank=vec![None;b.nodes.len()];
+    let mut rank=vec![None;ir.nodes.len()];
     for (i,&id) in d.rpo.iter().enumerate(){rank[id]=Some(i);}
-    let rows=b.nodes.iter().enumerate().map(|(id,n)|json!({
+    let rows=ir.nodes.iter().enumerate().map(|(id,n)|json!({
         "id":id,"kind":n.kind,"location":n.location.map(|l|loc(ctx,l)),
         "reachableInGraph":d.idom[id].is_some(),"reversePostorder":rank[id],
         "immediateDominator":if id==ENTRY{None}else{d.idom[id]},
@@ -908,7 +956,8 @@ pub(super) fn dominators(ctx:&dm::Context,p:ProcRef,offset:usize,limit:usize)->R
     Ok(json!({
         "procedure":{"owner":if p.ty().is_root(){"/".to_owned()}else{p.ty().path.clone()},"name":p.name(),"definitionIndex":p.index(),
             "symbolId":super::position_index::proc_id(&p.ty().path,p.name(),p.index())},
-        "entry":ENTRY,"reachableNodes":d.rpo.len(),"unreachableNodes":b.nodes.len()-d.rpo.len(),
+        "semanticIrVersion":1,
+        "entry":ENTRY,"reachableNodes":d.rpo.len(),"unreachableNodes":ir.nodes.len()-d.rpo.len(),
         "nodes":page(rows,offset,limit),"passes":d.passes,"work":d.work,
         "maxWork":MAX_DOMINANCE_WORK,"maxFrontierEntries":MAX_FRONTIER_ENTRIES,
         "allStatementKindsModeled":b.unsupported.is_empty(),"unsupportedConstructs":b.unsupported,"complete":false,
@@ -925,30 +974,30 @@ fn ssa_tick(work:&mut usize)->Result<(),String>{
     *work+=1;
     if *work>MAX_SSA_WORK{Err("SSA analysis work budget exceeded".into())}else{Ok(())}
 }
-fn ssa_binding(ctx:&dm::Context,b:&Builder,offset:usize,limit:usize)->Result<Value,String>{
-    let d=Dominance::build(b)?;
-    let count=b.nodes.len();
+fn ssa_binding(ctx:&dm::Context,ir:&ProcedureIr,offset:usize,limit:usize)->Result<Value,String>{
+    let d=Dominance::build(ir.nodes)?;
+    let count=ir.nodes.len();
     // Backward liveness of the selected binding. A definite write kills
     // prior values; compound assignments read before they write. Do not
     // kill the outer binding merely because a nested scope shadows it.
     let seed_order:Vec<usize>=d.rpo.iter().rev().copied().collect();
     let (live_in,live_out,mut work)=solve_backward_monotone(
-        &b,&d.predecessors,&seed_order,false,MAX_SSA_WORK,"SSA analysis work budget exceeded",
+        ir.nodes,&d.predecessors,&seed_order,false,MAX_SSA_WORK,"SSA analysis work budget exceeded",
         |target,source|*target|=source,
-        |id,out|{let n=&b.nodes[id];n.effect.reads||(*out&&!n.effect.writes)},
+        |id,out|{let n=&ir.nodes[id];n.effect.reads||(*out&&!n.effect.writes)},
     )?;
     // Iterated dominance frontier, pruned by live-in. A phi is itself a
     // definition and can induce further phi placement at loop joins.
     let mut phi=vec![false;count];
     let mut placed=VecDeque::new();
-    for &id in &d.rpo{if b.nodes[id].effect.writes{placed.push_back(id);}}
+    for &id in &d.rpo{if ir.nodes[id].effect.writes{placed.push_back(id);}}
     while let Some(id)=placed.pop_front(){
         ssa_tick(&mut work)?;
         for &join in &d.frontier[id]{
             ssa_tick(&mut work)?;
             if live_in[join]&&!phi[join]{
                 phi[join]=true;
-                if !b.nodes[join].effect.writes{placed.push_back(join);}
+                if !ir.nodes[join].effect.writes{placed.push_back(join);}
             }
         }
     }
@@ -964,7 +1013,7 @@ fn ssa_binding(ctx:&dm::Context,b:&Builder,offset:usize,limit:usize)->Result<Val
     for id in 0..count{
         if d.idom[id].is_none(){continue;}
         if phi[id]{phi_version[id]=Some(next_version);next_version+=1;}
-        if b.nodes[id].effect.writes{write_version[id]=Some(next_version);next_version+=1;}
+        if ir.nodes[id].effect.writes{write_version[id]=Some(next_version);next_version+=1;}
     }
     let mut children=vec![Vec::<usize>::new();count];
     for (id,parent) in d.idom.iter().enumerate(){
@@ -976,7 +1025,7 @@ fn ssa_binding(ctx:&dm::Context,b:&Builder,offset:usize,limit:usize)->Result<Val
     while let Some((id,inherited))=stack.pop(){
         ssa_tick(&mut work)?;
         let before=phi_version[id].unwrap_or(inherited);
-        if b.nodes[id].effect.reads{read_version[id]=Some(before);}
+        if ir.nodes[id].effect.reads{read_version[id]=Some(before);}
         let after=write_version[id].unwrap_or(before);
         out_version[id]=after;
         for &child in children[id].iter().rev(){stack.push((child,after));}
@@ -993,7 +1042,7 @@ fn ssa_binding(ctx:&dm::Context,b:&Builder,offset:usize,limit:usize)->Result<Val
         }
     }
     // All predecessor versions are now known, including loop backedges.
-    let rows=b.nodes.iter().enumerate().map(|(id,n)|{
+    let rows=ir.nodes.iter().enumerate().map(|(id,n)|{
         let operands:Vec<_>=if phi[id]{d.predecessors[id].iter().map(|&pred|
             json!({"predecessor":pred,"version":out_version[pred]})).collect()}else{Vec::new()};
         json!({"id":id,"kind":n.kind,"location":n.location.map(|l|loc(ctx,l)),
@@ -1002,7 +1051,7 @@ fn ssa_binding(ctx:&dm::Context,b:&Builder,offset:usize,limit:usize)->Result<Val
             "readVersion":read_version[id],"writeVersion":write_version[id],
             "phi":phi_version[id].map(|version|json!({"version":version,"operands":operands}))})
     }).collect();
-    Ok(json!({"status":"analyzed","complete":false,"solver":"monotone-worklist-v1","undefinedVersion":0,
+    Ok(json!({"status":"analyzed","complete":false,"solver":"monotone-worklist-v1","semanticIrVersion":1,"undefinedVersion":0,
         "undefinedReads":undefined_reads,"undefinedPhiInputs":undefined_phi_inputs,
         "versionCount":next_version-1,"phiCount":phi.iter().filter(|v|**v).count(),
         "phiOperandCount":operand_count,"nodes":page(rows,offset,limit),

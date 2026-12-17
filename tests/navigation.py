@@ -98,6 +98,20 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         fixture.write("/proc/inter_throw_value(x,y)\n    throw x\n/proc/inter_throw_constant(x)\n    throw 7\n/proc/inter_catch_value(a,b)\n    try\n        inter_throw_value(a,b)\n    catch(var/e)\n        return e\n    return b\n/proc/inter_catch_constant(x)\n    try\n        inter_throw_constant(x)\n    catch(var/e)\n        return 5\n    return x\n/proc/inter_maybe_throw(flag,x)\n    if(flag)\n        throw x\n    return flag\n/proc/inter_catch_maybe(flag,x)\n    var/result = flag\n    try\n        result = inter_maybe_throw(flag,x)\n    catch(var/e)\n        result = e\n    return result\n/proc/inter_propagate(flag,x,y)\n    var/result = y\n    try\n        inter_maybe_throw(flag,x)\n    catch(var/e)\n        throw e\n    return result\n/proc/inter_inner(x)\n    inter_throw_value(x,x)\n/proc/inter_outer(x)\n    inter_inner(x)\n    return 1\n/proc/inter_nested_rethrow(a,b,c)\n    try\n        inter_throw_value(a,b)\n    catch(var/first)\n        try\n            throw first + c\n        catch(var/second)\n            return second\n    return b\n/proc/inter_mutual_a(flag,x)\n    if(flag)\n        throw x\n    return inter_mutual_b(1,x)\n/proc/inter_mutual_b(flag,x)\n    if(flag)\n        throw x\n    return inter_mutual_a(1,x)\n/proc/inter_crash_callee(flag)\n    CRASH(\"stop\")\n/proc/inter_crash_caller(flag)\n    try\n        inter_crash_callee(flag)\n    catch(var/e)\n        return 1\n    return 2\n/proc/inter_dynamic_caller(target)\n    return target.inter_dynamic_target()\n")
         fixture.write("/proc/spawn_delay_inventory_target(x)\n    return x\n/proc/spawn_async_inventory_target(x)\n    return x\n/proc/spawn_inventory_probe(flag)\n    var/result = flag\n    spawn(spawn_delay_inventory_target(flag))\n        result = spawn_async_inventory_target(flag)\n        return flag\n    result = flag\n    return result\n")
         fixture.write("/proc/fix_always_throw(x)\n    throw x\n/proc/fix_always_crash(x)\n    CRASH(\"stop\")\n/proc/fix_callee_throw(flag,x)\n    if(flag)\n        throw x\n    return 0\n/proc/fix_catch_callee(flag,x)\n    try\n        fix_callee_throw(flag,x)\n    catch(e)\n        return 0\n    return 1\n/proc/fix_rethrow_callee(flag,x,y)\n    var/result = y\n    try\n        fix_callee_throw(flag,x)\n    catch(e)\n        throw e\n    return result\n/proc/fix_iter_throw(x)\n    for(var/item in fix_always_throw(x))\n        return 1\n    return 2\n/proc/fix_iter_crash(x)\n    for(var/item in fix_always_crash(x))\n        return 1\n    return 2\n/proc/fix_ternary(flag,a,b)\n    return flag ? a : b\n/proc/fix_ternary_throw(flag,x)\n    var/result = 0\n    try\n        result = flag ? fix_always_throw(x) : 5\n    catch(e)\n        result = e\n    return result\n/proc/fix_rec_a(flag,x)\n    if(flag)\n        return x\n    fix_rec_a(flag - 1,x)\n    fix_throw_after(x)\n    return 0\n/proc/fix_throw_after(x)\n    throw x\n/proc/fix_do_crash(flag,x)\n    do\n        if(flag) break\n    while(fix_always_crash(x))\n    return 0\n/proc/fix_for_crash(flag,x)\n    for(var/i=0;;i=fix_always_crash(x))\n        if(flag) break\n    return 0\n/proc/fix_switch_case(x)\n    switch(1)\n        if(fix_always_throw(x))\n            return 1\n    return 2\n")
+    # Independent review regressions: lexical semantic scopes, linear-subset
+    # boundaries and ordered/short-circuit summary selection propagation.
+    with (root/"other.dm").open("a",encoding="utf-8") as fixture:
+        fixture.write("/proc/review_ir_scope_for(flag)\n    for(var/i = 0; flag; i++)\n        var/body_local = i\n    return flag\n/proc/review_ir_scope_iter(items)\n    for(var/item in items)\n        var/iter_body = item\n    return items\n/proc/review_ir_scope_catch(flag)\n    try\n        throw flag\n    catch(var/e)\n        var/catch_body = e\n    return flag\n")
+        params16=",".join(f"p{i}" for i in range(16))
+        locals49="".join(f"    var/l{i} = p0\n" for i in range(49))
+        statements64="".join("    x = x + 0\n" for _ in range(64))
+        fixture.write(f"/proc/review_ir_params16({params16})\n    var/chosen = p15\n    return chosen\n/proc/review_ir_local_capacity({params16})\n{locals49}    return l0\n/proc/review_ir_statements()\n    var/x = 0\n{statements64}    return x\n")
+        params17=",".join(f"q{i}" for i in range(17))
+        nested="("*80+"p0"+")"*80
+        fixture.write(f"/proc/review_ir_params17({params17})\n    return q16\n/proc/review_ir_varargs(...)\n    return 1\n/proc/review_ir_expr_depth(p0)\n    return {nested}\n")
+        fixture.write("/proc/review_maybe_crash(flag,x)\n    if(flag)\n        CRASH(\"stop\")\n    return x\n/proc/review_ignore_two(a,b)\n    return 0\n/proc/review_ignore_then_throw(a)\n    throw 1\n/proc/review_sc_crash(flag)\n    flag && fix_always_crash(1)\n    return 7\n/proc/review_sc_crash_or(flag)\n    flag || fix_always_crash(1)\n    return 7\n/proc/review_sc_normal(flag,x)\n    flag && x\n    return 0\n/proc/review_sc_throw_bare(flag,x)\n    flag && fix_always_throw(x)\n    return 1\n/proc/review_sc_throw_caught(flag,x)\n    try\n        flag && fix_always_throw(x)\n    catch(e)\n        return 0\n    return 1\n/proc/review_order_args(flag,x)\n    try\n        review_ignore_two(review_maybe_crash(flag,x), fix_always_throw(x))\n    catch(e)\n        return 0\n    return 1\n/proc/review_order_call(flag,x)\n    try\n        review_ignore_then_throw(review_maybe_crash(flag,x))\n    catch(e)\n        return 0\n    return 1\n/proc/review_throw_ternary(flag,x)\n    try\n        throw (flag ? fix_always_crash(1) : 1)\n    catch(e)\n        return 0\n    return 1\n/proc/review_if_condition_crash(flag,x)\n    if(review_maybe_crash(flag,x))\n        var/a = 1\n    return 0\n/proc/review_switch_condition_crash(flag,x)\n    switch(review_maybe_crash(flag,x))\n        if(1)\n            var/a = 1\n    return 0\n/proc/review_switch_abort(flag,x)\n    switch(flag)\n        if(1)\n            var/local = 0\n        if(fix_always_throw(x))\n            return 2\n    return 3\n/proc/review_for_break_selector(flag)\n    for()\n        if(flag)\n            break\n    return 0\n/proc/review_do_condition_crash(flag,x)\n    do\n        var/a = 1\n    while(review_maybe_crash(flag,x))\n    return 0\n/proc/review_always_return_branch(flag,x)\n    if(flag)\n        return x\n    return 2\n/proc/review_call_unconditional(flag,x)\n    review_always_return_branch(flag,x)\n    return 0\n")
+    with (root/"other.dm").open("a",encoding="utf-8") as fixture:
+        fixture.write("/proc/review_linear_bool(flag,x)\n    var/result = flag && x\n    return result\n/proc/review_linear_or(flag,x)\n    return flag || x\n")
     # Dedicated fixtures for semantically consistent write/recovery paths.
     with (root/"probe.dm").open("a",encoding="utf-8") as fixture:
         fixture.write("/datum/type_move_transaction\n    var/transaction_probe = 1\n")
@@ -586,9 +600,12 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert flow_next["events"]["items"]==[assignment],flow_next
         cfg=call("dm_get_control_flow",path="/",name="cfg_probe",limit=100)
         assert cfg["hasBody"] and cfg["allStatementKindsModeled"] and not cfg["complete"],cfg
+        assert cfg["semanticIrVersion"]==1 and cfg["executionDomains"][0]["kind"]=="synchronous_root",cfg
+        assert cfg["executionDomains"][0]["entry"]==0 and cfg["executionDomains"][0]["exit"]==1,cfg
         assert cfg["procedure"]["symbolId"] and cfg["procedure"]["owner"]=="/" and cfg["procedure"]["name"]=="cfg_probe",cfg
         nodes={v["id"]:v for v in cfg["nodes"]["items"]}
         assert len(nodes)==cfg["nodes"]["total"],cfg
+        assert all(n["domainId"]==0 and "lexicalScopeId" in n for n in nodes.values()),cfg
         assert all(e["target"] in nodes for n in nodes.values() for e in n["successors"]),cfg
         loop=next(n for n in nodes.values() if n["kind"]=="loop_condition")
         assert {e["kind"] for e in loop["successors"]}=={"true","false"},loop
@@ -596,6 +613,33 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert next(n for n in nodes.values() if n["kind"]=="break")["successors"]==[{"target":next(e["target"] for e in loop["successors"] if e["kind"]=="false"),"kind":"break"}],cfg
         assert all(n["successors"]==[{"target":cfg["exit"],"kind":"return"}] for n in nodes.values() if n["kind"]=="return"),cfg
         assert any(n["kind"]=="expression" and not n["reachableInGraph"] for n in nodes.values()),cfg
+        scope_for_cfg=call("dm_get_control_flow",path="/",name="review_ir_scope_for",limit=100)
+        scope_for_nodes={v["id"]:v for v in scope_for_cfg["nodes"]["items"]}
+        scope_for_outer=next(v["lexicalScopeId"] for v in scope_for_nodes.values() if v["kind"]=="return")
+        scope_for_init=next(v for v in scope_for_nodes.values() if v["kind"]=="declaration" and v["declaredName"]=="i")
+        scope_for_condition=next(v for v in scope_for_nodes.values() if v["kind"]=="for_condition")
+        scope_for_body=next(v for v in scope_for_nodes.values() if v["kind"]=="declaration" and v["declaredName"]=="body_local")
+        assert scope_for_init["lexicalScopeId"] not in (None,scope_for_outer),scope_for_cfg
+        assert scope_for_condition["lexicalScopeId"]==scope_for_init["lexicalScopeId"],scope_for_cfg
+        assert scope_for_body["lexicalScopeId"] not in (None,scope_for_outer,scope_for_init["lexicalScopeId"]),scope_for_cfg
+        scope_iter_cfg=call("dm_get_control_flow",path="/",name="review_ir_scope_iter",limit=100)
+        scope_iter_nodes={v["id"]:v for v in scope_iter_cfg["nodes"]["items"]}
+        scope_iter_outer=next(v["lexicalScopeId"] for v in scope_iter_nodes.values() if v["kind"]=="return")
+        scope_iter_input=next(v for v in scope_iter_nodes.values() if v["kind"]=="iterator_input")
+        scope_iter_binding=next(v for v in scope_iter_nodes.values() if v["kind"]=="iterator_binding" and v["declaredName"]=="item")
+        scope_iter_header=next(v for v in scope_iter_nodes.values() if v["kind"]=="iterator_next")
+        scope_iter_body=next(v for v in scope_iter_nodes.values() if v["kind"]=="declaration" and v["declaredName"]=="iter_body")
+        assert scope_iter_input["lexicalScopeId"]==scope_iter_outer,scope_iter_cfg
+        assert scope_iter_binding["lexicalScopeId"] not in (None,scope_iter_outer),scope_iter_cfg
+        assert scope_iter_header["lexicalScopeId"]==scope_iter_binding["lexicalScopeId"],scope_iter_cfg
+        assert scope_iter_body["lexicalScopeId"] not in (None,scope_iter_outer,scope_iter_binding["lexicalScopeId"]),scope_iter_cfg
+        scope_catch_cfg=call("dm_get_control_flow",path="/",name="review_ir_scope_catch",limit=100)
+        scope_catch_nodes={v["id"]:v for v in scope_catch_cfg["nodes"]["items"]}
+        scope_catch_outer=next(v["lexicalScopeId"] for v in scope_catch_nodes.values() if v["kind"]=="return")
+        scope_catch_binding=next(v for v in scope_catch_nodes.values() if v["kind"]=="catch_binding" and v["declaredName"]=="e")
+        scope_catch_body=next(v for v in scope_catch_nodes.values() if v["kind"]=="declaration" and v["declaredName"]=="catch_body")
+        assert scope_catch_binding["lexicalScopeId"] not in (None,scope_catch_outer),scope_catch_cfg
+        assert scope_catch_body["lexicalScopeId"] not in (None,scope_catch_outer,scope_catch_binding["lexicalScopeId"]),scope_catch_cfg
         cfg_page=call("dm_get_control_flow",path="/",name="cfg_probe",offset=1,limit=1,expectedRevision=cfg["revision"])
         assert cfg_page["nodes"]["items"]==cfg["nodes"]["items"][1:2],cfg_page
         opaque=call("dm_get_control_flow",path="/",name="cfg_opaque")
@@ -879,7 +923,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
             label_graphs[proc_name]=graph
         rd=call("dm_get_reaching_definitions",path="/",name="rd_probe",variable="value",limit=100)
         assert rd["status"]=="analyzed" and rd["bindingKind"]=="local" and len(rd["definitions"])==4,rd
-        assert rd["solver"]=="monotone-worklist-v1" and rd["iterations"]>=1,rd
+        assert rd["solver"]=="monotone-worklist-v1" and rd["semanticIrVersion"]==1 and rd["iterations"]>=1,rd
         assert rd["procedure"]["symbolId"],rd
         rd_nodes={v["id"]:v for v in rd["nodes"]["items"]}
         ret=next(v for v in rd_nodes.values() if v["kind"]=="return")
@@ -1058,6 +1102,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
             original={n["id"]:n for n in graph["nodes"]["items"]}
             assert set(actual)==set(original),dom
             assert dom["procedure"]["symbolId"]==graph["procedure"]["symbolId"],dom
+            assert dom["semanticIrVersion"]==1,dom
             reachable={n for n,v in original.items() if v["reachableInGraph"]}
             entry=graph["entry"]
             pred={n:{p for p in reachable if any(e["target"]==n for e in original[p]["successors"])} for n in reachable}
@@ -1088,7 +1133,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
             if binding is not None:args["bindingNodeId"]=binding
             ssa=call("dm_get_ssa",**args)
             assert ssa["status"]=="analyzed" and ssa["undefinedVersion"]==0 and not ssa["complete"],ssa
-            assert ssa["solver"]=="monotone-worklist-v1" and ssa["work"]>=1,ssa
+            assert ssa["solver"]=="monotone-worklist-v1" and ssa["semanticIrVersion"]==1 and ssa["work"]>=1,ssa
             assert ssa["procedure"]["symbolId"]==reference["procedure"]["symbolId"],ssa
             ss_nodes={n["id"]:n for n in ssa["nodes"]["items"]}
             rr_nodes={n["id"]:n for n in reference["nodes"]["items"]}
@@ -1678,6 +1723,9 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert spage["summaries"]["items"]==summary["summaries"]["items"][1:2] and spage["summary"]==summary["summary"],spage
         overwrite=call("dm_get_procedure_summary",path="/",name="summary_overwrite")
         assert overwrite["summary"]["returnParameterIndices"]==[1],overwrite
+        assert overwrite["summary"]["cfgDifferential"]["status"]=="equivalent",overwrite
+        assert overwrite["summary"]["cfgDifferential"]["subset"]=="linear_scalar_v1",overwrite
+        assert overwrite["summary"]["cfgDifferential"]["cfg"]["returnMask"]==overwrite["summary"]["cfgDifferential"]["ast"]["returnMask"],overwrite
         for proc,indices in (("summary_branch",[0]),("summary_join",[0,1,2]),("summary_early",[0,1,2]),
                              ("summary_guard",[0,1,2]),("summary_definite",[0,2,3]),("summary_reset",[3]),
                              ("summary_branch_call",[0,1,2]),("summary_nested",[0,1,2,3]),("summary_scoped",[1])):
@@ -1807,6 +1855,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert inter_dynamic["summary"]["throwParameterIndices"] is None,inter_dynamic
         dynamic_channels=inter_dynamic["summary"]["completionChannels"]
         assert dynamic_channels["normalReturn"]["status"]=="unsupported" and dynamic_channels["explicitThrow"]["status"]=="unsupported",dynamic_channels
+        assert dynamic_channels["explicitThrow"]=={"status":"unsupported","parameterIndices":None,"selectionParameterIndices":None},dynamic_channels
         assert dynamic_channels["crash"]["status"]=="unsupported" and dynamic_channels["unknownExceptional"]["status"]=="unmodeled",dynamic_channels
         fix_callee=call("dm_get_procedure_summary",path="/",name="fix_callee_throw")
         assert fix_callee["summary"]["returnParameterIndices"]==[0] and fix_callee["summary"]["throwParameterIndices"]==[1],fix_callee
@@ -1824,6 +1873,8 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert fix_iter_crash["summary"]["completionChannels"]["crash"]["status"]=="observed",fix_iter_crash
         fix_ternary=call("dm_get_procedure_summary",path="/",name="fix_ternary")
         assert fix_ternary["summary"]["returnParameterIndices"]==[0,1,2],fix_ternary
+        assert fix_ternary["summary"]["cfgDifferential"]["status"]=="equivalent",fix_ternary
+        assert fix_ternary["summary"]["cfgDifferential"]["cfg"]["returnMask"]==7,fix_ternary
         fix_ternary_throw=call("dm_get_procedure_summary",path="/",name="fix_ternary_throw")
         assert fix_ternary_throw["summary"]["returnParameterIndices"]==[0,1] and fix_ternary_throw["summary"]["throwParameterIndices"]==[],fix_ternary_throw
         fix_rec=call("dm_get_procedure_summary",path="/",name="fix_rec_a",limit=100)
@@ -1837,6 +1888,57 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         fix_switch=call("dm_get_procedure_summary",path="/",name="fix_switch_case")
         assert fix_switch["summary"]["status"]=="analyzed" and fix_switch["summary"]["returnParameterIndices"]==[],fix_switch
         assert fix_switch["summary"]["throwParameterIndices"]==[0] and fix_switch["summary"]["completionChannels"]["normalReturn"]["status"]=="not_observed",fix_switch
+        review_ok=call("dm_get_procedure_summary",path="/",name="review_ir_params16")
+        assert review_ok["summary"]["status"]=="analyzed" and review_ok["summary"]["returnParameterIndices"]==[15],review_ok
+        assert review_ok["summary"]["cfgDifferential"]["status"]=="equivalent",review_ok
+        for proc in ("review_linear_bool","review_linear_or"):
+            linear_bool=call("dm_get_procedure_summary",path="/",name=proc)
+            assert linear_bool["summary"]["returnParameterIndices"]==[0,1],linear_bool
+            assert linear_bool["summary"]["cfgDifferential"]["status"]=="equivalent",linear_bool
+        for proc,reason in (("review_ir_params17","parameter_capacity"),("review_ir_varargs","varargs"),
+                            ("review_ir_local_capacity","local_capacity"),("review_ir_statements","statement_capacity")):
+            rejected=call("dm_get_procedure_summary",path="/",name=proc)
+            diff=rejected["summary"]["cfgDifferential"]
+            assert rejected["summary"]["status"]=="unsupported" and rejected["summary"]["returnParameterIndices"] is None,rejected
+            assert diff["status"]=="unsupported_subset" and diff["reason"]==reason,diff
+            assert "cfg" not in diff,diff
+        deep=call("dm_get_procedure_summary",path="/",name="review_ir_expr_depth")
+        deep_diff=deep["summary"]["cfgDifferential"]
+        assert deep["summary"]["status"]=="unsupported" and deep_diff["status"]=="unsupported_subset" and "cfg" not in deep_diff,deep
+        assert deep["summary"]["reason"]=="expression_budget" and deep_diff["astReason"]=="expression_budget",deep
+        sc_crash=call("dm_get_procedure_summary",path="/",name="review_sc_crash")
+        assert sc_crash["summary"]["returnParameterIndices"]==[0] and sc_crash["summary"]["completionChannels"]["crash"]["status"]=="observed",sc_crash
+        sc_crash_or=call("dm_get_procedure_summary",path="/",name="review_sc_crash_or")
+        assert sc_crash_or["summary"]["returnParameterIndices"]==[0] and sc_crash_or["summary"]["completionChannels"]["crash"]["status"]=="observed",sc_crash_or
+        sc_normal=call("dm_get_procedure_summary",path="/",name="review_sc_normal")
+        assert sc_normal["summary"]["status"]=="analyzed" and sc_normal["summary"]["returnParameterIndices"]==[],sc_normal
+        sc_throw_bare=call("dm_get_procedure_summary",path="/",name="review_sc_throw_bare")
+        assert sc_throw_bare["summary"]["returnParameterIndices"]==[0],sc_throw_bare
+        assert sc_throw_bare["summary"]["throwParameterIndices"]==[1],sc_throw_bare
+        assert sc_throw_bare["summary"]["completionChannels"]["explicitThrow"]["selectionParameterIndices"]==[0],sc_throw_bare
+        sc_throw_caught=call("dm_get_procedure_summary",path="/",name="review_sc_throw_caught")
+        assert sc_throw_caught["summary"]["returnParameterIndices"]==[0] and sc_throw_caught["summary"]["throwParameterIndices"]==[],sc_throw_caught
+        order_args=call("dm_get_procedure_summary",path="/",name="review_order_args")
+        assert order_args["summary"]["returnParameterIndices"]==[0] and order_args["summary"]["completionChannels"]["crash"]["status"]=="observed",order_args
+        order_call=call("dm_get_procedure_summary",path="/",name="review_order_call")
+        assert order_call["summary"]["returnParameterIndices"]==[0] and order_call["summary"]["throwParameterIndices"]==[],order_call
+        throw_ternary=call("dm_get_procedure_summary",path="/",name="review_throw_ternary")
+        assert throw_ternary["summary"]["returnParameterIndices"]==[0] and throw_ternary["summary"]["throwParameterIndices"]==[],throw_ternary
+        assert throw_ternary["summary"]["completionChannels"]["crash"]["status"]=="observed",throw_ternary
+        if_condition_crash=call("dm_get_procedure_summary",path="/",name="review_if_condition_crash")
+        assert if_condition_crash["summary"]["returnParameterIndices"]==[0] and if_condition_crash["summary"]["completionChannels"]["crash"]["status"]=="observed",if_condition_crash
+        switch_condition_crash=call("dm_get_procedure_summary",path="/",name="review_switch_condition_crash")
+        assert switch_condition_crash["summary"]["returnParameterIndices"]==[0],switch_condition_crash
+        switch_abort=call("dm_get_procedure_summary",path="/",name="review_switch_abort")
+        assert switch_abort["summary"]["returnParameterIndices"]==[0] and switch_abort["summary"]["throwParameterIndices"]==[1],switch_abort
+        assert switch_abort["summary"]["completionChannels"]["explicitThrow"]["selectionParameterIndices"]==[0],switch_abort
+        for_break_selector=call("dm_get_procedure_summary",path="/",name="review_for_break_selector")
+        assert for_break_selector["summary"]["status"]=="analyzed" and for_break_selector["summary"]["returnParameterIndices"]==[0],for_break_selector
+        do_condition_crash=call("dm_get_procedure_summary",path="/",name="review_do_condition_crash")
+        assert do_condition_crash["summary"]["returnParameterIndices"]==[0,1] and do_condition_crash["summary"]["completionChannels"]["crash"]["status"]=="observed",do_condition_crash
+        call_unconditional=call("dm_get_procedure_summary",path="/",name="review_call_unconditional")
+        assert call_unconditional["summary"]["status"]=="analyzed" and call_unconditional["summary"]["returnParameterIndices"]==[],call_unconditional
+        assert call_unconditional["summary"]["completionChannels"]["normalReturn"]["status"]=="observed",call_unconditional
         spawn_callees=call("dm_get_callees",path="/",name="spawn_inventory_probe",limit=100)
         spawn_callee_rows=spawn_callees["calls"]["items"]
         delay_row=next(v for v in spawn_callee_rows if v["name"]=="spawn_delay_inventory_target")
@@ -1858,6 +1960,11 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert spawn_summary["summary"]["status"]=="unsupported" and spawn_summary["summary"]["reason"]=="async_spawn",spawn_summary
         assert spawn_summary["summary"]["returnParameterIndices"] is None and spawn_summary["summary"]["throwParameterIndices"] is None,spawn_summary
         assert spawn_summary["summary"]["completionChannels"]["normalReturn"]["status"]=="unsupported",spawn_summary
+        assert spawn_summary["summary"]["cfgDifferential"]["status"]=="unsupported_subset",spawn_summary
+        assert spawn_summary["summary"]["cfgDifferential"]["reason"]=="unsupported_construct",spawn_summary
+        nonlinear_subset=call("dm_get_procedure_summary",path="/",name="fix_callee_throw")
+        assert nonlinear_subset["summary"]["cfgDifferential"]["status"]=="unsupported_subset",nonlinear_subset
+        assert nonlinear_subset["summary"]["cfgDifferential"]["reason"]=="nonlinear_cfg",nonlinear_subset
         for proc,reason in (("summary_omitted","nonexact_argument_arity"),("summary_named","unsupported_expression"),
                             ("summary_missing","no_explicit_final_return"),("summary_shadow","ambiguous_local")):
             rejected=call("dm_get_procedure_summary",path="/",name=proc)
