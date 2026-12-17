@@ -12,7 +12,16 @@ if (args.Contains("--version"))
 var builder = Host.CreateApplicationBuilder();
 builder.Logging.ClearProviders();
 builder.Logging.AddConsole(o => o.LogToStandardErrorThreshold = LogLevel.Trace);
+var shutdown = new CancellationTokenSource();
 builder.Services.AddSingleton<Workspace>();
-builder.Services.AddMcpServer().WithStdioServerTransport();
+builder.Services.AddMcpServer()
+    .WithRequestFilters(filters=>filters.AddCallToolFilter(next=>
+        async (context,token)=>{
+            using var linked=CancellationTokenSource.CreateLinkedTokenSource(token,shutdown.Token);
+            return await next(context,linked.Token);
+        }))
+    .WithStreamServerTransport(new CancellationObservingStream(Console.OpenStandardInput(),shutdown),Console.OpenStandardOutput());
 ToolGroups.Register(builder.Services);
-await builder.Build().RunAsync();
+var app=builder.Build();
+using var stopping=app.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping.Register(()=>shutdown.Cancel());
+await app.RunAsync();

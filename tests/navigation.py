@@ -2378,7 +2378,50 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert "error" not in recovered_timed_map and recovered_timed_map["tileCount"]==1,recovered_timed_map
         recovered_map_status=call("dm_index_status")
         assert recovered_map_status["resourceStarts"]==2 and recovered_map_status["resourceAlive"],recovered_map_status
-        print("Native navigation, reviewed rename, signature and type move application, multi-file recovery, fail-closed origin, real crash recovery, worker timeout recovery and single residency passed",flush=True)
+        # A real client notifications/cancelled message must cancel an
+        # in-flight hung semantic query, release the workspace gate, discard
+        # its worker and let the next request start a fresh worker.
+        restart_host({"DM_MCP_TEST_HANG_NATIVE_WORKER_QUERIES":"2"})
+        warm_cancel=call("dm_search_symbols",query="long_origin")
+        assert warm_cancel.get("backend")=="native" and "error" not in warm_cancel,warm_cancel
+        warm_status=call("dm_index_status")
+        assert warm_status["graphStarts"]==1 and not warm_status["graphDirty"],warm_status
+        seq+=1
+        cancel_id=seq
+        p.stdin.write(json.dumps(dict(jsonrpc="2.0",id=cancel_id,method="tools/call",
+            params=dict(name="dm_get_diagnostics",arguments=dict(mode="parse",timeoutSeconds=300))))+"\n");p.stdin.flush()
+        time.sleep(.3)
+        p.stdin.write(json.dumps(dict(jsonrpc="2.0",method="notifications/cancelled",
+            params=dict(requestId=cancel_id,reason="navigation cancellation test")))+"\n");p.stdin.flush()
+        cancel_status=call("dm_index_status")
+        assert cancel_status["graphStarts"]==1 and cancel_status["graphDirty"],cancel_status
+        cancel_perf=call("dm_get_performance")
+        assert cancel_perf["processes"]["semanticWorker"] is None,cancel_perf
+        cancel_ops={v["operation"]:v for v in cancel_perf["operations"]}
+        assert cancel_ops["graph/diagnostics"]["faulted"]>=1 and cancel_ops["graph/diagnostics"]["inFlight"]==0,cancel_ops.get("graph/diagnostics")
+        after_cancel=call("dm_search_symbols",query="long_origin")
+        assert after_cancel.get("backend")=="native" and "error" not in after_cancel,after_cancel
+        after_cancel_status=call("dm_index_status")
+        assert after_cancel_status["graphStarts"]==2 and not after_cancel_status["graphDirty"],after_cancel_status
+        # Closing MCP stdin while a semantic request is in flight must cancel
+        # the linked tool token and let the host exit promptly instead of
+        # waiting for a potentially much longer internal query timeout.
+        restart_host({"DM_MCP_TEST_HANG_NATIVE_WORKER_QUERIES":"2"})
+        warm_shutdown=call("dm_search_symbols",query="long_origin")
+        assert warm_shutdown.get("backend")=="native" and "error" not in warm_shutdown,warm_shutdown
+        seq+=1
+        shutdown_request_id=seq
+        p.stdin.write(json.dumps(dict(jsonrpc="2.0",id=shutdown_request_id,method="tools/call",
+            params=dict(name="dm_get_diagnostics",arguments=dict(mode="parse",timeoutSeconds=300))))+"\n");p.stdin.flush()
+        time.sleep(.3)
+        shutdown_started=time.monotonic()
+        p.stdin.close()
+        try:shutdown_code=p.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            p.kill();p.wait(timeout=5)
+            raise AssertionError("MCP host did not exit while cancelling an in-flight request on stdin close")
+        assert shutdown_code==0,(shutdown_code,time.monotonic()-shutdown_started)
+        print("Native navigation, reviewed rename, signature and type move application, multi-file recovery, fail-closed origin, real crash recovery, worker timeout/cancellation shutdown and single residency passed",flush=True)
     finally:
         if p.poll() is None:
             p.stdin.close()
