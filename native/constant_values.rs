@@ -109,14 +109,20 @@ fn scalar(c:&Constant)->Option<Scalar<'_>>{
         _=>None,
     }
 }
-fn field<'a>(ty:TypeRef<'a>,types:&[TypeRef<'a>],name:&str,scope:&str)->(&'static str,Option<Scalar<'a>>){
+fn field_constant<'a>(ty:TypeRef<'a>,types:&[TypeRef<'a>],name:&str,scope:&str)->(&'static str,Option<&'a Constant>){
     let Some((t,v))=types.iter().find_map(|&t|t.get().vars.get(name).map(|v|(t,v))) else{return ("missing",None);};
     if !scope_allows(ty,t,v,scope){return ("outside_scope",None);}
     match v.value.constant.as_ref(){
-        Some(c)=>("available",scalar(c)),
+        Some(c)=>("available",Some(c)),
         None=>("not_evaluated",None),
     }
 }
+fn field<'a>(ty:TypeRef<'a>,types:&[TypeRef<'a>],name:&str,scope:&str)->(&'static str,Option<Scalar<'a>>){
+    let (state,c)=field_constant(ty,types,name,scope);
+    (state,c.and_then(scalar))
+}
+const MAX_LIST_VISITS:usize=4096;
+pub(super) const LIST_QUERY_BUDGET:usize=1_000_000;
 pub(super) struct Predicate<'a>{field:&'a str,op:&'a str,value:&'a Value}
 pub(super) fn predicates(q:&Value)->Result<Vec<Predicate<'_>>,String>{
     let values=match q.get("filters"){
@@ -131,11 +137,17 @@ pub(super) fn predicates(q:&Value)->Result<Vec<Predicate<'_>>,String>{
         let value=&p["value"];
         match op{
             "state"=>if !matches!(value.as_str(),Some("available"|"missing"|"outside_scope"|"not_evaluated")){return Err("Invalid state filter".into());},
-            "eq"|"ne"|"lt"|"le"|"gt"|"ge"=>{
+            "has_type_key"|"has_type_value"=>{
+                let path=value.as_str().ok_or("Expected absolute DM type path")?;
+                if !path.starts_with('/')||path.len()>4096||path.len()<2||path[1..].split('/').any(|p|p.is_empty()||!p.chars().all(|c|c.is_ascii_alphanumeric()||c=='_')){
+                    return Err("Invalid absolute DM type path operand".into());
+                }
+            },
+            "eq"|"ne"|"lt"|"le"|"gt"|"ge"|"has_key"|"has_value"=>{
                 let comparable=match value{
                     Value::Number(n)=>n.as_f64().is_some_and(f64::is_finite),
                     Value::String(s)=>s.len()<=4096,
-                    Value::Null=>matches!(op,"eq"|"ne"),
+                    Value::Null=>matches!(op,"eq"|"ne"|"has_key"|"has_value"),
                     _=>false,
                 };
                 if !comparable{return Err("Invalid scalar filter value".into());}
@@ -147,29 +159,57 @@ pub(super) fn predicates(q:&Value)->Result<Vec<Predicate<'_>>,String>{
     Ok(result)
 }
 impl Predicate<'_>{
-    fn test(&self,state:&str,actual:Option<Scalar<'_>>)->Option<bool>{
+    fn list_member(&self,actual:&Constant,budget:&mut usize)->Option<bool>{
+        let Constant::List(args)=actual else{return None;};
+        let type_path=matches!(self.op,"has_type_key"|"has_type_value");
+        let use_value=matches!(self.op,"has_value"|"has_type_value");
+        let mut indeterminate=false;
+        for (index,(key,value)) in args.iter().enumerate(){
+            if index>=MAX_LIST_VISITS||*budget==0{return None;}
+            *budget-=1;
+            let candidate=if use_value{let Some(value)=value.as_ref() else{continue;};value}else{key};
+            let found=match candidate{
+                Constant::New{..}|Constant::Call(..)=>None,
+                Constant::Float(n) if !n.is_finite()=>None,
+                Constant::Prefab(p) if type_path=>Some(self.value.as_str()==Some(p.path.to_string().as_str())),
+                _ if type_path=>Some(false),
+                _=>match (scalar(candidate),self.value){
+                    (Some(Scalar::Number(a)),Value::Number(b))=>b.as_f64().map(|b|a==b),
+                    (Some(Scalar::Text(a)),Value::String(b))=>Some(a==b),
+                    (Some(Scalar::Null),Value::Null)=>Some(true),
+                    _=>Some(false),
+                },
+            };
+            match found{Some(true)=>return Some(true),Some(false)=>{},None=>indeterminate=true}
+        }
+        if indeterminate{None}else{Some(false)}
+    }
+    fn test(&self,state:&str,actual:Option<&Constant>,budget:&mut usize)->Option<bool>{
         use std::cmp::Ordering::{Equal,Less,Greater};
         if self.op=="state"{return Some(self.value.as_str()==Some(state));}
+        if matches!(self.op,"has_key"|"has_value"|"has_type_key"|"has_type_value"){
+            return self.list_member(actual?,budget);
+        }
         let expected=match self.value{
             Value::Number(n)=>Scalar::Number(n.as_f64()?),
             Value::String(s)=>Scalar::Text(s),
             Value::Null=>Scalar::Null,
             _=>return None,
         };
-        let order=actual?.compare(expected)?;
+        let order=scalar(actual?)?.compare(expected)?;
         Some(match self.op{
             "eq"=>order==Equal,"ne"=>order!=Equal,"lt"=>order==Less,"le"=>order!=Greater,
             "gt"=>order==Greater,"ge"=>order!=Less,_=>return None,
         })
     }
 }
-pub(super) fn select<'a>(ty:TypeRef<'a>,filters:&[Predicate<'_>],sort_field:Option<&str>,scope:&str,unknown:&mut [usize])->Result<(bool,Option<Scalar<'a>>),String>{
+pub(super) fn select<'a>(ty:TypeRef<'a>,filters:&[Predicate<'_>],sort_field:Option<&str>,scope:&str,unknown:&mut [usize],list_budget:&mut usize)->Result<(bool,Option<Scalar<'a>>),String>{
     if filters.is_empty()&&sort_field.is_none(){return Ok((true,None));}
     let types=hierarchy(ty)?;
     let mut matches=true;
     for (i,p) in filters.iter().enumerate(){
-        let (state,actual)=field(ty,&types,p.field,scope);
-        match p.test(state,actual){Some(true)=>{},Some(false)=>matches=false,None=>{unknown[i]+=1;matches=false;}}
+        let (state,actual)=field_constant(ty,&types,p.field,scope);
+        match p.test(state,actual,list_budget){Some(true)=>{},Some(false)=>matches=false,None=>{unknown[i]+=1;matches=false;}}
     }
     let key=if matches{sort_field.and_then(|name|field(ty,&types,name,scope).1)}else{None};
     Ok((matches,key))

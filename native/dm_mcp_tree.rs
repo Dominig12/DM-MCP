@@ -1029,6 +1029,7 @@ fn query<'a>(ctx: &'a dm::Context, tree: &'a ObjectTree, q: &Value, errors: usiz
             }
             let mut counts=constant_values::SubtypeCounts::default();
             let mut unknown=vec![0;filters.len()];
+            let mut list_budget=constant_values::LIST_QUERY_BUDGET;
             let mut descendants=0usize;
             let mut matches=BTreeMap::new();
             for t in tree.iter_types() {
@@ -1040,7 +1041,7 @@ fn query<'a>(ctx: &'a dm::Context, tree: &'a ObjectTree, q: &Value, errors: usiz
                 };
                 if !inherits {continue;}
                 descendants+=1;
-                let (selected,key)=constant_values::select(t,&filters,sort_field,scope,&mut unknown)?;
+                let (selected,key)=constant_values::select(t,&filters,sort_field,scope,&mut unknown,&mut list_budget)?;
                 if !selected{continue;}
                 if mode=="count"{
                     counts.add(t,scope,group_field,aggregate_field)?;
@@ -1060,6 +1061,8 @@ fn query<'a>(ctx: &'a dm::Context, tree: &'a ObjectTree, q: &Value, errors: usiz
                 result["fieldScope"]=json!(scope);
                 result["descendantsScanned"]=json!(descendants);
                 result["filterUnknownCounts"]=json!(unknown);
+                result["listEntriesExamined"]=json!(constant_values::LIST_QUERY_BUDGET-list_budget);
+                result["listBudgetExhausted"]=json!(list_budget==0);
                 result["coverage"]=json!("Counts cover matching descendants of the retained Object Tree. Numeric statistics include only finite numeric initial values; other values are excluded. Group keys are strict scalars or state buckets; strings over 4096 UTF-8 bytes and non-scalars use explicit buckets. No runtime values.");
                 result
             }else if method=="subtypes"&&(!fields.is_empty()||!filters.is_empty()||sort_field.is_some()){
@@ -1085,7 +1088,8 @@ fn query<'a>(ctx: &'a dm::Context, tree: &'a ObjectTree, q: &Value, errors: usiz
                 let end=start+items.len();
                 json!({"path":path,"symbolId":position_index::type_id(&ty.path),"fields":fields,"fieldScope":scope,
                     "descendantsScanned":descendants,"filterUnknownCounts":unknown,"sortField":sort_field,"descending":descending,
-                    "coverage":"Static initial values from retained Object Tree, not runtime state. AND filters compare same-kind scalar constants; unknown, compound and incompatible comparisons do not match. State filters are explicit. Unknown sort keys last, path ties ascending. Compound projected values may be symbolic or truncated.",
+                    "listEntriesExamined":constant_values::LIST_QUERY_BUDGET-list_budget,"listBudgetExhausted":list_budget==0,
+                    "coverage":"Static initial values from retained Object Tree, not runtime state. AND filters compare scalar constants or inspect bounded top-level list entries; unknown comparisons do not match. State filters are explicit. Unknown sort keys last, path ties ascending. Compound projected values may be symbolic or truncated.",
                     "matches":{"total":total,"offset":start,"nextOffset":if end<total&&end>start{Some(end)}else{None},
                         "oversizedItem":end==start&&start<total,"items":items}})
             }else{

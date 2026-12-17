@@ -85,9 +85,11 @@ var/const/dm_mcp_global_mask = (1 << 4) | 3
 
 /datum/dm_mcp_values/child
     amount = 8
+    values = list("alpha" = 2, /datum/dm_mcp_receiver = /datum/dm_mcp_probe, "beta", null)
 
 /datum/dm_mcp_values/low
     amount = 2
+    values = list("other" = 7, "/datum/dm_mcp_receiver")
 
 /datum/dm_mcp_values/inherited
 

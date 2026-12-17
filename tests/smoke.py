@@ -328,6 +328,30 @@ try:
     assert empty_count["matchedCount"]==0 and empty_count["aggregate"]["sum"] is None,empty_count
     invalid_count=request(1759,"tools/call",dict(name="dm_find_subtypes",arguments=dict(path="/datum/dm_mcp_values",mode="count",fields=["amount"])))
     assert invalid_count.get("isError"),invalid_count
+    def list_filter(op,value,field="values",**kwargs):
+        return call(1760,"dm_find_subtypes",dict(path="/datum/dm_mcp_values",filters=[dict(field=field,op=op,value=value)],**kwargs))
+    key_list=list_filter("has_key","alpha")
+    assert key_list["matches"]["total"]==3 and key_list["filterUnknownCounts"]==[0],key_list
+    positional=list_filter("has_key","beta")
+    assert positional["matches"]["total"]==3,positional
+    associated=list_filter("has_value",2)
+    assert associated["matches"]["total"]==3,associated
+    not_associated=list_filter("has_value","beta")
+    assert not_associated["matches"]["total"]==0,not_associated
+    null_key=list_filter("has_key",None)
+    assert null_key["matches"]["total"]==3,null_key
+    type_key=list_filter("has_type_key","/datum/dm_mcp_receiver")
+    assert [v["path"] for v in type_key["matches"]["items"]]==[child["path"]],type_key
+    string_key=list_filter("has_key","/datum/dm_mcp_receiver")
+    assert [v["path"] for v in string_key["matches"]["items"]]==["/datum/dm_mcp_values/low"],string_key
+    type_value=list_filter("has_type_value","/datum/dm_mcp_probe",mode="count")
+    assert type_value["matchedCount"]==1 and type_value["listEntriesExamined"]>0,type_value
+    incompatible=list_filter("has_key","alpha",field="amount")
+    assert incompatible["matches"]["total"]==0 and incompatible["filterUnknownCounts"]==[4],incompatible
+    local_list=list_filter("has_key","alpha",fieldScope="local")
+    assert local_list["matches"]["total"]==1 and local_list["filterUnknownCounts"]==[2],local_list
+    malformed=list_filter("has_type_key","not/a/type")
+    assert "error" in malformed,malformed
     constants = call(241, "dm_list_variables", dict(path="/datum/dm_mcp_values/child", onlyConst=True, query="mask"))
     assert constants["variables"]["total"] == 1, constants
     assert constants["variables"]["items"][0]["symbolId"], constants
