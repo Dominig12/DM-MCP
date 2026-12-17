@@ -97,6 +97,35 @@ try:
     assert binary["skippedText"]==1 and not binary["complete"] and binary["countsAreLowerBounds"],binary
     page=call(1710,"dm_search_text",dict(patterns=["needle","other"],include=["survey/**/*.dm"],limit=1,offset=1))
     assert page["results"]["items"]==survey["results"]["items"][1:2] and page["patternTotals"]==survey["patternTotals"],page
+    range_args=dict(patterns=["needle","other"],include=["survey/**/*.dm"],mode="ranges",rangeBefore=1,rangeAfter=1)
+    ranges=call(1770,"dm_search_text",range_args)
+    assert ranges["complete"] and ranges["patternTotals"]==survey["patternTotals"],ranges
+    assert ranges["results"]["total"]==5 and ranges["results"]["representedMatches"]==5 and ranges["results"]["nextOffset"] is None,ranges
+    assert len(ranges["results"]["items"])==2,ranges
+    first_range=ranges["results"]["items"][0]
+    assert first_range["file"]=="survey/a.dm" and first_range["startLine"]==1 and first_range["endLine"]==3,first_range
+    assert first_range["lines"]==["needle needle","needle","other"],first_range
+    assert first_range["matches"]==[dict(line=1,pattern=0),dict(line=2,pattern=0),dict(line=3,pattern=1)],first_range
+    range_page=call(1771,"dm_search_text",dict(range_args,limit=2))
+    assert range_page["results"]["representedMatches"]==2 and range_page["results"]["nextOffset"]==2,range_page
+    range_next=call(1772,"dm_search_text",dict(range_args,offset=2))
+    assert range_next["results"]["representedMatches"]==3 and range_next["results"]["items"][0]["matches"]==[dict(line=3,pattern=1)],range_next
+    overlapping=call(1773,"dm_search_text",dict(patterns=["needle","need"],include=["survey/a.dm"],mode="ranges",rangeBefore=0,rangeAfter=0))
+    assert overlapping["results"]["representedMatches"]==4 and len(overlapping["results"]["items"])==1,overlapping
+    unicode_range=call(1774,"dm_search_text",dict(patterns=["needle"],include=["survey/notes.md"],mode="ranges",rangeBefore=1))
+    assert unicode_range["results"]["items"][0]["lines"]==["Кириллица","needle"],unicode_range
+    no_ranges=call(1775,"dm_search_text",dict(range_args,patterns=["nonexistent"]))
+    assert no_ranges["results"]["total"]==0 and no_ranges["results"]["items"]==[] and not no_ranges["results"]["oversizedItem"],no_ranges
+    invalid_window=request(1776,"tools/call",dict(name="dm_search_text",arguments=dict(range_args,rangeAfter=101)))
+    assert invalid_window.get("isError"),invalid_window
+    (root/"survey"/"many.txt").write_text(("hit\n\n")*20,encoding="utf-8")
+    capped=call(1777,"dm_search_text",dict(patterns=["hit"],include=["survey/many.txt"],mode="ranges",rangeBefore=0,rangeAfter=0))
+    assert capped["results"]["total"]==20 and capped["results"]["representedMatches"]==16 and capped["results"]["nextOffset"]==16,capped
+    (root/"survey"/"many.txt").unlink()
+    (root/"survey"/"huge.txt").write_text(("x"*4000+"\n")*30+"hit\n",encoding="utf-8")
+    huge_range=call(1778,"dm_search_text",dict(patterns=["hit"],include=["survey/huge.txt"],mode="ranges",rangeBefore=30))
+    assert huge_range["complete"] and huge_range["results"]["oversizedItem"] and huge_range["results"]["representedMatches"]==0,huge_range
+    (root/"survey"/"huge.txt").unlink()
     bad_regex=request(1711,"tools/call",dict(name="dm_search_text",arguments=dict(patterns=["["])))
     assert bad_regex.get("isError"),bad_regex
     if os.name!="nt":

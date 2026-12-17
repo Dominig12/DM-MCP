@@ -28,6 +28,8 @@ internal static class RepositorySurvey
     private sealed record TextFile(string[] Lines,int Bytes);
     private sealed record CountRow(string Path,int Pattern,long Count);
     private sealed record MatchRow(string File,int Pattern,int Line,string Text,string[] Before,string[] After,bool ContextTruncated);
+    private sealed record MatchAnchor(int Line,int Pattern);
+    private sealed record RangeRow(string File,int StartLine,int EndLine,string[] Lines,MatchAnchor[] Matches,bool LinesTruncated);
 
     private static string Serialize(object result)=>JsonSerializer.Serialize(result,Json);
     private static string Relative(Workspace ws,string full)=>Path.GetRelativePath(ws.Root,full).Replace('\\','/');
@@ -211,24 +213,63 @@ internal static class RepositorySurvey
         return Serialize(new{sections,truncated,requestedRanges=requests.Length,returnedRanges=sections.Count,
             coverage="Live UTF-8 reads; line endings normalized for display. Repeated ranges reuse a file within this call."});
     }
-    internal static async Task<string> Search(Workspace ws,string[] patterns,string[]? include,string[]? exclude,string mode,string groupBy,string sort,bool ignoreCase,int context,int offset,int limit,CancellationToken token)
+    // Expand selected matches against the exact per-file buffer used for regex matching.
+    // Merge adjacent/overlapping ranges only while the result stays within both caps.
+    private static bool AddRange(List<RangeRow> ranges,TextFile source,string file,int index,int pattern,int before,int after,ref int chars)
+    {
+        int start=Math.Max(0,index-before),end=Math.Min(source.Lines.Length-1,index+after);
+        var previous=ranges.Count==0?null:ranges[^1];
+        bool merge=previous is not null&&previous.File==file&&start<=previous.EndLine&&
+            Math.Max(previous.EndLine-1,end)-(previous.StartLine-1)+1<=400;
+        if(!merge&&ranges.Count>=16)return false;
+        int previousCost=0;
+        var anchor=new MatchAnchor(index+1,pattern);
+        MatchAnchor[] anchors=[anchor];
+        if(merge)
+        {
+            start=previous!.StartLine-1;
+            end=Math.Max(end,previous.EndLine-1);
+            previousCost=Serialize(previous).Length;
+            anchors=[..previous.Matches,anchor];
+        }
+        var original=source.Lines.AsSpan(start,end-start+1);
+        var lines=new string[original.Length];
+        bool clipped=false;
+        for(int i=0;i<original.Length;i++)
+        {
+            lines[i]=Clip(original[i],4000);
+            clipped|=original[i].Length>4000;
+        }
+        var candidate=new RangeRow(file,start+1,end+1,lines,anchors,clipped);
+        int cost=Serialize(candidate).Length;
+        if(chars-previousCost+cost>MaxOutputChars)return false;
+        chars=chars-previousCost+cost;
+        if(merge)ranges[^1]=candidate;
+        else ranges.Add(candidate);
+        return true;
+    }
+    internal static async Task<string> Search(Workspace ws,string[] patterns,string[]? include,string[]? exclude,string mode,string groupBy,string sort,bool ignoreCase,int context,int offset,int limit,CancellationToken token,int rangeBefore=10,int rangeAfter=30)
     {
         if(patterns is null||patterns.Length is <1 or >8||patterns.Any(p=>string.IsNullOrEmpty(p)||p.Length>512))
             throw new ArgumentException("Specify 1..8 nonempty regex patterns, max 512 characters each.");
-        if(mode is not ("count" or "matches")||sort is not ("count" or "path"))throw new ArgumentException("Invalid mode or sort.");
+        if(mode is not ("count" or "matches" or "ranges")||sort is not ("count" or "path"))throw new ArgumentException("Invalid mode or sort.");
+        if(mode=="ranges"&&(rangeBefore<0||rangeBefore>100||rangeAfter<0||rangeAfter>100))
+            throw new ArgumentException("rangeBefore and rangeAfter must be 0..100.");
         _=Group("test",groupBy);
-        if(mode=="matches"&&sort=="count")sort="path";
+        if(mode!="count"&&sort=="count")sort="path";
         context=Math.Clamp(context,0,5);
         var regex=patterns.Select(p=>new Regex(p,RegexOptions.CultureInvariant|(ignoreCase?RegexOptions.IgnoreCase:RegexOptions.None),TimeSpan.FromMilliseconds(50))).ToArray();
         var inventory=Walk(ws,include,exclude,token);
         var counts=new Dictionary<(string,int),long>();
         var totals=new long[patterns.Length];
         var matches=new List<MatchRow>();
+        var ranges=new List<RangeRow>();
+        int representedMatches=0;
         var clock=Stopwatch.StartNew();
         int filesRead=0,skippedText=0,matchedFiles=0,timeouts=0,matchChars=0;
         long bytes=0,matchTotal=0;
         bool truncated=inventory.Truncated,stop=false,outputCapped=false;
-        int skip=Math.Max(0,offset),take=Math.Clamp(limit,1,500);
+        int skip=Math.Max(0,offset),take=Math.Clamp(limit,1,mode=="ranges"?100:500);
         foreach(var entry in inventory.Entries)
         {
             token.ThrowIfCancellationRequested();
@@ -258,6 +299,14 @@ internal static class RepositorySurvey
                     var key=(group,p);
                     counts[key]=counts.GetValueOrDefault(key)+1;
                     long ordinal=matchTotal++;
+                    if(mode=="ranges")
+                    {
+                        if(ordinal<skip||representedMatches>=take||outputCapped)continue;
+                        if(AddRange(ranges,source,entry.File,i,p,rangeBefore,rangeAfter,ref matchChars))
+                            representedMatches++;
+                        else outputCapped=true;
+                        continue;
+                    }
                     if(mode!="matches"||ordinal<skip||matches.Count>=take||outputCapped)continue;
                     string[] before=source.Lines.Skip(Math.Max(0,i-context)).Take(Math.Min(i,context)).Select(s=>Clip(s,1000)).ToArray();
                     string[] after=source.Lines.Skip(i+1).Take(context).Select(s=>Clip(s,1000)).ToArray();
@@ -276,12 +325,20 @@ internal static class RepositorySurvey
         var ordered=sort=="count"?rows.OrderByDescending(v=>v.Count).ThenBy(v=>v.Path,StringComparer.Ordinal).ThenBy(v=>v.Pattern):
             rows.OrderBy(v=>v.Path,StringComparer.Ordinal).ThenBy(v=>v.Pattern);
         var end=(long)skip+matches.Count;
-        object results=mode=="count"?Page(ordered.ToArray(),offset,limit):
-            new{total=matchTotal,offset=Math.Min((long)skip,matchTotal),nextOffset=end<matchTotal&&matches.Count>0?(long?)end:null,oversizedItem=matches.Count==0&&skip<matchTotal,items=matches};
+        var rangeEnd=(long)skip+representedMatches;
+        object results=mode switch
+        {
+            "count"=>Page(ordered.ToArray(),offset,limit),
+            "ranges"=>new{total=matchTotal,offset=Math.Min((long)skip,matchTotal),
+                nextOffset=rangeEnd<matchTotal&&representedMatches>0?(long?)rangeEnd:null,
+                oversizedItem=representedMatches==0&&skip<matchTotal,
+                representedMatches,rangeBefore,rangeAfter,items=ranges},
+            _=>new{total=matchTotal,offset=Math.Min((long)skip,matchTotal),nextOffset=end<matchTotal&&matches.Count>0?(long?)end:null,oversizedItem=matches.Count==0&&skip<matchTotal,items=matches}
+        };
         return Serialize(new{mode,groupBy,sort,patterns,patternTotals=totals,matchedFiles,filesRead,filesMatchedByGlob=inventory.Entries.Count,
             skippedText,scanBytes=bytes,regexTimeouts=timeouts,inventory.Examined,inventory.Skipped,inventory.Inaccessible,
             truncated,complete=!truncated&&skippedText==0&&inventory.Inaccessible==0,countsAreLowerBounds=truncated||skippedText>0||inventory.Inaccessible>0,
-            results,coverage="Counts matching lines per regex, not individual occurrences. Matches ordered by path, line and pattern index. Context before/after is adjacent source lines. UTF-8 only; common directories and links excluded, .gitignore not evaluated. Live reads, not a transactional snapshot."});
+            results,coverage="Counts matching lines per regex, not individual occurrences. Matches ordered by path, line and pattern index. Context before/after is adjacent source lines. Ranges mode expands selected matches from the same per-file read, merges adjacent/overlapping windows, and pages by represented match ordinal (not range count). UTF-8 only; common directories and links excluded, .gitignore not evaluated. Live reads, not a transactional snapshot."});
     }
     internal static async Task<string> Git(Workspace ws,string operation,bool staged,bool stat,string? file,CancellationToken token)
     {
