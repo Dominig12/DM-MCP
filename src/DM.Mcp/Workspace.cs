@@ -672,6 +672,7 @@ public sealed class Workspace : IDisposable
             }
             var stopwatch = Stopwatch.StartNew();
             using var process = Process.Start(StartInfo(executable, args)) ?? throw new InvalidOperationException("Cannot start process.");
+            ProcessContainment.Assign(process);
             try
             {
                 process.StandardInput.Close();

@@ -19,6 +19,7 @@ internal sealed class LspSession : IDisposable
     public LspSession(ProcessStartInfo start)
     {
         process = Process.Start(start) ?? throw new InvalidOperationException("Could not start dm-langserver.");
+        ProcessContainment.Assign(process);
         input = process.StandardInput.BaseStream;
         output = process.StandardOutput.BaseStream;
         process.ErrorDataReceived += (_, _) => { };

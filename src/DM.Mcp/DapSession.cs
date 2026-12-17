@@ -29,6 +29,7 @@ internal sealed class DapSession : IDisposable
     {
         SourceRevision=sourceRevision;
         process=Process.Start(start)??throw new InvalidOperationException("Could not start debug adapter.");
+        ProcessContainment.Assign(process);
         input=process.StandardInput.BaseStream;
         output=process.StandardOutput.BaseStream;
         process.ErrorDataReceived+=(_,_)=>{};

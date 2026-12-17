@@ -164,6 +164,7 @@ internal sealed class RuntimeManager(Workspace workspace) : IDisposable
         var start=workspace.StartInfo(plan.executable,plan.arguments);
         start.WorkingDirectory=Path.GetDirectoryName(plan.file)!;
         var process=Process.Start(start)??throw new InvalidOperationException("Could not start DreamDaemon.");
+        ProcessContainment.Assign(process);
         var s=new Session(plan,process){SourceRevision=revision,BuildLink=buildLink};
         session=s;
         try

@@ -27,7 +27,7 @@ internal sealed class GraphSession : IDisposable
         start.StandardInputEncoding=new System.Text.UTF8Encoding(false);
         start.Environment["DM_MCP_PARENT_PID"]=Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture);
         process = Process.Start(start) ?? throw new InvalidOperationException("Could not start dm-mcp-tree.");
-        NativeWorkerContainment.Assign(process);
+        ProcessContainment.Assign(process);
         process.ErrorDataReceived += (_, e) => { if (e.Data is not null) Console.Error.WriteLine(e.Data); };
         process.BeginErrorReadLine();
         frames=new NativeJsonFrames(process.StandardOutput.BaseStream,process.StandardInput.BaseStream);

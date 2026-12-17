@@ -4,6 +4,14 @@ from pathlib import Path
 
 exe = str(Path(sys.argv[1]).resolve())
 real = "--real" in sys.argv[2:]
+def process_alive(pid):
+    if os.name=="nt":
+        result=subprocess.run(["tasklist","/FO","CSV","/NH","/FI","PID eq "+str(pid)],
+            capture_output=True,text=True)
+        return ('"'+str(pid)+'"') in result.stdout
+    try:
+        os.kill(pid,0);return True
+    except OSError:return False
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)
     artifact = root / "probe.dmb"
@@ -175,6 +183,20 @@ with tempfile.TemporaryDirectory() as temp:
         deny("dm_runtime_logs",expectedSession=sid)
         stopped=call("dm_runtime_stop",expectedSession=restarted["sessionId"])
         assert stopped["state"] in ("stopped","exited"),stopped
+        if os.name=="nt":
+            # On Windows all host-owned child processes share a
+            # KILL_ON_JOB_CLOSE job object. Force-killing the MCP Host while a
+            # managed runtime is running must terminate the runtime child too.
+            contained=call("dm_runtime_start",file="probe.dmb")
+            contained_pid=contained["pid"]
+            status=call("dm_runtime_status")
+            assert status["state"]=="running" and status["pid"]==contained_pid,status
+            p.kill();p.wait(timeout=5)
+            deadline=time.monotonic()+5
+            while time.monotonic()<deadline and process_alive(contained_pid):time.sleep(.05)
+            if process_alive(contained_pid):
+                subprocess.run(["taskkill","/F","/PID",str(contained_pid)],capture_output=True)
+                raise AssertionError("managed runtime child survived forced MCP host termination")
         print("Runtime lifecycle passed", "native BYOND" if real else "controlled process",flush=True)
     finally:
         if p.poll() is None:

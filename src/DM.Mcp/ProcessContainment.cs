@@ -2,11 +2,11 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 
-// Windows-only best-effort containment for native workers. The job handle is
-// intentionally kept open for the lifetime of the host: when the host exits
-// for any reason, the kernel closes it and terminates contained workers,
-// including processes suspended by the OS.
-internal static class NativeWorkerContainment
+// Windows-only best-effort containment for host-owned child processes. The
+// job handle is intentionally kept open for the lifetime of the host: when the
+// host exits for any reason, the kernel closes it and terminates contained
+// processes, including children suspended by the OS.
+internal static class ProcessContainment
 {
     private const uint JobObjectLimitKillOnJobClose=0x00002000;
     private const int JobObjectExtendedLimitInformation=9;
@@ -63,13 +63,13 @@ internal static class NativeWorkerContainment
     private static IntPtr CreateJob()
     {
         var handle=CreateJobObjectW(IntPtr.Zero,null);
-        if(handle==IntPtr.Zero){Report("Native worker job creation failed",Marshal.GetLastWin32Error());return IntPtr.Zero;}
+        if(handle==IntPtr.Zero){Report("Host child process job creation failed",Marshal.GetLastWin32Error());return IntPtr.Zero;}
         var information=new ExtendedLimitInformation();
         information.BasicLimitInformation.LimitFlags=JobObjectLimitKillOnJobClose;
         if(!SetInformationJobObject(handle,JobObjectExtendedLimitInformation,ref information,
             (uint)Marshal.SizeOf<ExtendedLimitInformation>()))
         {
-            Report("Native worker job limit configuration failed",Marshal.GetLastWin32Error());
+            Report("Host child process job limit configuration failed",Marshal.GetLastWin32Error());
             CloseHandle(handle);
             return IntPtr.Zero;
         }
@@ -83,11 +83,11 @@ internal static class NativeWorkerContainment
             var handle=job.Value;
             if(handle==IntPtr.Zero)return;
             if(!AssignProcessToJobObject(handle,process.Handle))
-                Report("Native worker job assignment failed",Marshal.GetLastWin32Error());
+                Report("Host child process job assignment failed",Marshal.GetLastWin32Error());
         }
         catch(Exception e) when(e is InvalidOperationException or Win32Exception or EntryPointNotFoundException or DllNotFoundException)
         {
-            try{Console.Error.WriteLine("Native worker containment unavailable: "+e.Message);}catch{}
+            try{Console.Error.WriteLine("Host child process containment unavailable: "+e.Message);}catch{}
         }
     }
 }
