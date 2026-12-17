@@ -1,6 +1,6 @@
 # ADR: DM-MCP reuse-first semantic architecture
 
-Decision: 2026-12-17. Status: accepted direction; first breaking replacement implemented, CI pending. Supersedes the custom compiler-framework expansion in the earlier master prompt and static-analysis-solver.md.
+Decision: 2026-12-17. Status: accepted direction; DreamChecker cut CI-verified on `5107d12`, Petgraph cut implemented pending CI. Supersedes the custom compiler-framework expansion in the earlier master prompt and static-analysis-solver.md.
 
 ## Product goal
 
@@ -15,7 +15,7 @@ Provide AI agents compact, current, reliable DM context with fewer calls/tokens 
 | DreamChecker (same checkout) | Existing DM-specific call/type-expression/argument/violation analysis and diagnostics | Reuse via small pinned source adapter; shared lazy pass |
 | dmm-tools | Maps/resources | Keep existing bounded adapter |
 | DM-MCP semantic adapter | Canonical IDs, source locations, revision/coverage contracts, unresolved syntax inventory, bounded statement CFG, source-origin and write safety | Keep only necessary logic; upstream facts alone never authorize writes |
-| Petgraph | Dominators, SCC, traversal and other generic graph algorithms | First generic candidate; use to replace actual maintained code or as differential oracle if bounded behavior and dependency lock permit |
+| Petgraph | Dominators, traversal and other generic graph algorithms | Adopted: pinned 0.6.5 replaces CFG DFS/postorder and immediate dominators; SCC only where actually needed |
 | SPARTA | Abstract domains and fixed points | Optional; Rust API maturity, resource limits and payoff must justify adoption; no new interpreter merely to use library |
 | Salsa | Incremental derived query dependency tracking | Candidate after edit-time profiling; cannot make upstream Object Tree incrementally editable |
 | Datafrog | Relational/fixed-point fact propagation | Optional for measured dependency workloads, not a second query engine by default |
@@ -33,12 +33,18 @@ The build script checks exact anchors against the pinned source, retains the exi
 
 Never claim that the upstream call tree is exhaustive or exact runtime dispatch. `exact_static` means the upstream `is_exact` flag; `virtual_candidate` means a non-exact selected target (including unscoped calls, even in a root procedure), not an enumerated override set. Return-type entries are annotations/type expressions, not whole-procedure inferred runtime types. Recorded direct violations are positive evidence, not a proof of absence/purity or complete side-effect summaries. New-context flags are upstream observations, not scheduler or cross-domain exception guarantees. Unknown operations remain possible. Existing syntax-based navigation/references/dependencies and refactoring safety paths are retained pending measured, equivalence-tested replacements; do not silently substitute linter facts into write receipts.
 
+## Second breaking cut: Petgraph
+
+Replace bespoke reachability, reverse postorder and Cooper-Harvey-Kennedy immediate-dominator implementation with the pinned Petgraph library. The adapter projects existing node IDs/edges into one bounded directed graph per query. SSA uses the same library-backed dominance projection, while DM-specific flow construction, reachable predecessor/frontier projection, single-binding transfer semantics and worklist budgets remain. No parallel legacy graph algorithm. The independent set-intersection dominance oracle and SSA-vs-reaching-definitions tests are retained, with backend assertions added.
+
+Petgraph 0.6.5 and fixedbitset 0.4.2 are exact registry versions with checksums; reuse the existing locked indexmap rather than changing the upstream revision. The versions are selected for the minimal dependency footprint, not claimed latest. Both are MIT OR Apache-2.0, with notices shipped by the build. Graph admission is capped at 4,096 nodes and 16,384 edges. Frontier work/entries retain the 4,000,000/131,072 ceilings. Petgraph does not expose a cancellation or iteration hook for simple_fast, so the former internal dominance work counter is removed; the graph caps plus host query timeout/discard govern that library call. Do not treat frontierWork as total solver work. This changes the pre-1.0 diagnostic contract and may change traversal-local SSA numbering, not the modeled dominance relation. Verify deterministic pages and the independent oracle in CI.
+
 ## Next batches
 
-1. Run Core Windows/Linux and pinned BlueMoon on the integrated SHA. Fix build/test defects, not by weakening safety assertions. Test first-use summary vs diagnostics reuse, paging, revision rejection, unresolved and builtin cases; measure cold/warm checker time, RSS, calls and JSON bytes.
+1. DreamChecker cut at 5107d12 passed Core #185 on Windows/Linux and BlueMoon #172 including real BYOND. Verify the Petgraph cut on its integrated SHA. Fix build/test defects, not by weakening safety assertions. Measure cold/warm checker time, RSS, calls and JSON bytes.
 2. Run identical agent tasks with/without DM-MCP and measure outcome, input/output tokens (when available), calls, context bytes, latency and correct changes. Prioritize a compact inspect/impact context operation and edit-time latency over compiler completeness.
 3. Compare DreamChecker call/type evidence with the existing resolver. Replace redundant *read-only* implementations outright where coverage is useful and conservative; retain only required unresolved/source-origin evidence. Expose upstream type/assumption information if needed rather than duplicating DM-specific rules.
-4. Evaluate Petgraph against current bounded graph code; require actual deletion/simplification, stable deterministic results, resource budgets, pinned dependencies/license compatibility and CI. Evaluate SPARTA/Datafrog only for measured unsolved workloads. Evaluate Salsa on measured derived queries; keep full-parse fallback and do not claim incremental Object Tree parsing.
+4. Petgraph now owns the generic CFG traversal and dominance functions; extend its use only where it deletes real duplication. Evaluate SPARTA/Datafrog only for measured unsolved workloads. Evaluate Salsa on measured derived queries; keep full-parse fallback and do not claim incremental Object Tree parsing.
 5. Freeze public contracts for RC, audit write/process/file surfaces, run real client and clean installation/update on Windows/Linux, and record BlueMoon edit-time benchmark. Do not require full language/compiler parity or publish 1.0 without approval.
 
-The latest verified pre-cut release is v0.1.184 at 8209afd. This decision does not assert local build or CI success for the new implementation.
+The latest fully verified baseline is 5107d12 (Core #185 and BlueMoon #172). No local build or CI success is claimed for the second cut.

@@ -8,9 +8,13 @@ use dreammaker as dm;
 use dm::ast::{Block,Statement,Expression,Term,Follow,UnaryOp,AssignOp,Case};
 use dm::objtree::ProcRef;
 use serde_json::{Value,json};
+use petgraph::algo::dominators::simple_fast;
+use petgraph::graph::{DiGraph,NodeIndex};
+use petgraph::visit::{Dfs,DfsPostOrder};
 use std::collections::{BTreeMap,BTreeSet,VecDeque};
 
 const MAX_NODES:usize=4096;
+const MAX_EDGES:usize=16_384;
 const MAX_DEPTH:usize=128;
 const MAX_LABEL_CANDIDATES:usize=8;
 const ENTRY:usize=0;
@@ -554,15 +558,12 @@ impl Builder{
             "candidateCount":ids.len(),"candidates":candidates,"candidatesTruncated":ids.len()>MAX_LABEL_CANDIDATES,
             "opaqueSpawnPresent":self.unsupported.contains("spawn"),"complete":false})
     }
-    fn reachable(&self)->BTreeSet<usize>{
-        let mut seen=BTreeSet::from([ENTRY]);
-        let mut queue=VecDeque::from([ENTRY]);
-        while let Some(id)=queue.pop_front(){
-            for edge in &self.nodes[id].edges{
-                if seen.insert(edge.target){queue.push_back(edge.target);}
-            }
-        }
-        seen
+    fn reachable(&self)->Result<BTreeSet<usize>,String>{
+        let graph=bounded_graph(&self.nodes)?;
+        let mut dfs=Dfs::new(&graph,NodeIndex::new(ENTRY));
+        let mut seen=BTreeSet::new();
+        while let Some(node)=dfs.next(&graph){seen.insert(node.index());}
+        Ok(seen)
     }
     pub(super) fn ir<'a>(&'a self,p:ProcRef<'a>)->ProcedureIr<'a>{
         ProcedureIr::new(
@@ -646,7 +647,7 @@ pub(super) fn query(ctx:&dm::Context,p:ProcRef,offset:usize,limit:usize)->Result
         b.build_body(code)?;
     }
     let ir=b.ir(p);
-    let reachable=b.reachable();
+    let reachable=b.reachable()?;
     let edge_count:usize=ir.nodes.iter().map(|n|n.edges.len()).sum();
     let labels=b.label_inventory();
     let rows=ir.nodes.iter().enumerate().map(|(id,n)|json!({
@@ -664,7 +665,7 @@ pub(super) fn query(ctx:&dm::Context,p:ProcRef,offset:usize,limit:usize)->Result
         "hasBody":has_body,"entry":ir.entry,"exit":ir.exit,"unknown":ir.unknown,"lexicalBlockCount":ir.lexical_blocks.len(),"edgeCount":edge_count,
         "nodes":page(rows,offset,limit),"unsupportedConstructs":b.unsupported,
         "allStatementKindsModeled":has_body&&b.unsupported.is_empty(),"complete":false,
-        "maxNodes":MAX_NODES,"maxDepth":MAX_DEPTH,"schedulingModeled":false,
+        "maxNodes":MAX_NODES,"maxEdges":MAX_EDGES,"maxDepth":MAX_DEPTH,"schedulingModeled":false,
         "coverage":"Statement-level structural edges only. Conditions are not evaluated. DM-syntax switch statements model one selector input and ordered non-fallthrough case/default branches; C-like case/fallthrough syntax, expression-level short circuiting, implicit runtime exceptions from expressions and calls, runtime scheduling and opaque subtrees are not modeled. Structured for loops model init/test/increment, one-time iterator input, a per-iteration next/exhausted header, per-variable binding nodes, and break/continue targets; initializer/increment and iterator locations refer to their header. Label nodes expand lexical bodies; labelName records label and jump names. Labeled break exits the nearest enclosing same-name block. Labeled continue targets the next-iteration point only when that label contains exactly one direct loop (including its increment/test or iterator-next header). Nonenclosing labels and other labeled continue shapes remain unsupported with unmodeled edges. Goto resolves a forward or backward target edge only for one unique same-name modeled label in the same lexical block, with no direct declaration between jump and label, matching exception regions, and no opaque spawn present in the procedure. Other goto shapes retain an explicit unmodeled edge and unsupported goto. GotoEvidence inventories up to eight same-name modeled label nodes, lexical block relationships, same exception region and direct same-block declaration counts; resolved targets have status resolved_same_block, while other evidence has status review_only and a structured reason. Opaque spawn bodies are excluded. Spawn nodes preserve the delay expression's parent-domain effect conservatively; the spawned body and interleaving/async effects/exception propagation are not modeled, so a spawn remains an unsupported construct with an unmodeled unknown edge. Try/catch models try and catch entry nodes, catch parameter binding nodes, and explicit throw edges to the nearest enclosing catch; catch clauses are entered only by explicit throws in the modeled CFG, throw edges in a catch block propagate to the next enclosing catch or EXIT, and CRASH always exits without being catchable. Catch parameter type paths are declarations, not exception filters; multiple catch parameters are unsupported. Unreached nodes are not proof of dead code. Node IDs are deterministic within a procedure revision."
     }))
 }
@@ -831,75 +832,58 @@ pub(super) fn reaching(ctx:&dm::Context,p:ProcRef,name:&str,binding_node:Option<
 
 // Cooper-Harvey-Kennedy immediate dominators over reachable CFG nodes.
 // Reverse postorder is computed iteratively to avoid graph-depth recursion.
-const MAX_DOMINANCE_WORK:usize=4_000_000;
+const MAX_FRONTIER_WORK:usize=4_000_000;
 const MAX_FRONTIER_ENTRIES:usize=131_072;
 struct Dominance{
     idom:Vec<Option<usize>>,
     frontier:Vec<BTreeSet<usize>>,
     predecessors:Vec<Vec<usize>>,
     rpo:Vec<usize>,
-    passes:usize,
-    work:usize,
+    frontier_work:usize,
 }
-fn dominance_tick(work:&mut usize)->Result<(),String>{
+fn frontier_tick(work:&mut usize)->Result<(),String>{
     *work+=1;
-    if *work>MAX_DOMINANCE_WORK{Err("Dominance analysis work budget exceeded".into())}else{Ok(())}
+    if *work>MAX_FRONTIER_WORK{Err("Dominance frontier work budget exceeded".into())}else{Ok(())}
 }
-fn intersect_idom(mut a:usize,mut b:usize,rank:&[usize],idom:&[Option<usize>],work:&mut usize)->Result<usize,String>{
-    while a!=b{
-        dominance_tick(work)?;
-        if rank[a]>rank[b]{a=idom[a].ok_or("Missing dominator")?;}
-        else{b=idom[b].ok_or("Missing dominator")?;}
+// Preserve revision-local node IDs; the graph is a projection, not a second IR.
+// Petgraph owns traversal and immediate dominators. Limit input size before
+// allocation; the host timeout bounds the library call, not a fake step counter.
+fn bounded_graph(nodes:&[Node])->Result<DiGraph<(),()>,String>{
+    if nodes.is_empty()||nodes.len()>MAX_NODES{return Err("Control-flow graph node capacity exceeded".into());}
+    let edge_count=nodes.iter().try_fold(0usize,|count,n|count.checked_add(n.edges.len()))
+        .filter(|&count|count<=MAX_EDGES).ok_or("Control-flow graph edge capacity exceeded")?;
+    let mut graph=DiGraph::with_capacity(nodes.len(),edge_count);
+    for _ in nodes{graph.add_node(());}
+    for (id,node) in nodes.iter().enumerate(){
+        for edge in &node.edges{
+            if edge.target>=nodes.len(){return Err("Invalid control-flow edge".into());}
+            graph.add_edge(NodeIndex::new(id),NodeIndex::new(edge.target),());
+        }
     }
-    Ok(a)
+    Ok(graph)
 }
 impl Dominance{
     fn build(nodes:&[Node])->Result<Self,String>{
         let count=nodes.len();
-        let mut visited=vec![false;count];
-        let mut stack=vec![(ENTRY,false)];
+        let graph=bounded_graph(nodes)?;
+        let entry=NodeIndex::new(ENTRY);
+        let dom=simple_fast(&graph,entry);
+        let mut traversal=DfsPostOrder::new(&graph,entry);
         let mut rpo=Vec::new();
-        while let Some((id,exit))=stack.pop(){
-            if exit{rpo.push(id);continue;}
-            if visited[id]{continue;}
-            visited[id]=true;
-            stack.push((id,true));
-            for edge in nodes[id].edges.iter().rev(){
-                if !visited[edge.target]{stack.push((edge.target,false));}
-            }
-        }
+        while let Some(node)=traversal.next(&graph){rpo.push(node.index());}
         rpo.reverse();
-        let mut rank=vec![usize::MAX;count];
-        for (i,&id) in rpo.iter().enumerate(){rank[id]=i;}
+        let mut idom=vec![None;count];
+        idom[ENTRY]=Some(ENTRY);
+        for &id in rpo.iter().skip(1){
+            idom[id]=Some(dom.immediate_dominator(NodeIndex::new(id))
+                .ok_or("Missing reachable dominator")?.index());
+        }
         let mut predecessors=vec![Vec::<usize>::new();count];
         for &id in &rpo{
             for edge in &nodes[id].edges{predecessors[edge.target].push(id);}
         }
         for pred in &mut predecessors{pred.sort_unstable();pred.dedup();}
-        let mut idom=vec![None;count];
-        idom[ENTRY]=Some(ENTRY);
-        let mut passes=0usize;
         let mut work=0usize;
-        loop{
-            passes+=1;
-            let mut changed=false;
-            for &id in rpo.iter().skip(1){
-                dominance_tick(&mut work)?;
-                let mut candidate=None;
-                for &pred in &predecessors[id]{
-                    dominance_tick(&mut work)?;
-                    if idom[pred].is_none(){continue;}
-                    candidate=Some(match candidate{
-                        None=>pred,
-                        Some(other)=>intersect_idom(other,pred,&rank,&idom,&mut work)?,
-                    });
-                }
-                if let Some(parent)=candidate{
-                    if idom[id]!=Some(parent){idom[id]=Some(parent);changed=true;}
-                }
-            }
-            if !changed{break;}
-        }
         let mut frontier=vec![BTreeSet::new();count];
         let mut entries=0usize;
         for &join in &rpo{
@@ -908,7 +892,7 @@ impl Dominance{
             for &pred in &predecessors[join]{
                 let mut runner=pred;
                 while runner!=stop{
-                    dominance_tick(&mut work)?;
+                    frontier_tick(&mut work)?;
                     if frontier[runner].insert(join){
                         entries+=1;
                         if entries>MAX_FRONTIER_ENTRIES{return Err("Dominance frontier capacity exceeded".into());}
@@ -919,7 +903,7 @@ impl Dominance{
                 }
             }
         }
-        Ok(Self{idom,frontier,predecessors,rpo,passes,work})
+        Ok(Self{idom,frontier,predecessors,rpo,frontier_work:work})
     }
 }
 pub(super) fn dominators(ctx:&dm::Context,p:ProcRef,offset:usize,limit:usize)->Result<Value,String>{
@@ -946,8 +930,9 @@ pub(super) fn dominators(ctx:&dm::Context,p:ProcRef,offset:usize,limit:usize)->R
             "symbolId":super::position_index::proc_id(&p.ty().path,p.name(),p.index())},
         "semanticIrVersion":1,
         "entry":ENTRY,"reachableNodes":d.rpo.len(),"unreachableNodes":ir.nodes.len()-d.rpo.len(),
-        "nodes":page(rows,offset,limit),"passes":d.passes,"work":d.work,
-        "maxWork":MAX_DOMINANCE_WORK,"maxFrontierEntries":MAX_FRONTIER_ENTRIES,
+        "nodes":page(rows,offset,limit),"solver":"petgraph-simple-fast-v1",
+        "frontierWork":d.frontier_work,"maxFrontierWork":MAX_FRONTIER_WORK,
+        "maxNodes":MAX_NODES,"maxEdges":MAX_EDGES,"maxFrontierEntries":MAX_FRONTIER_ENTRIES,
         "allStatementKindsModeled":b.unsupported.is_empty(),"unsupportedConstructs":b.unsupported,"complete":false,
         "coverage":"Immediate dominators and dominance frontiers of the modeled statement CFG. Only reachable predecessors are included. Entry and unreachable nodes have null immediateDominator. Opaque control flow, implicit exceptions, scheduling, expression-level branches and runtime feasibility are not modeled; not a runtime dominance or SSA soundness guarantee."
     }))
@@ -1039,7 +1024,7 @@ fn ssa_binding(ctx:&dm::Context,ir:&ProcedureIr,offset:usize,limit:usize)->Resul
             "readVersion":read_version[id],"writeVersion":write_version[id],
             "phi":phi_version[id].map(|version|json!({"version":version,"operands":operands}))})
     }).collect();
-    Ok(json!({"status":"analyzed","complete":false,"solver":"monotone-worklist-v1","semanticIrVersion":1,"undefinedVersion":0,
+    Ok(json!({"status":"analyzed","complete":false,"solver":"monotone-worklist-v1","dominanceSolver":"petgraph-simple-fast-v1","semanticIrVersion":1,"undefinedVersion":0,
         "undefinedReads":undefined_reads,"undefinedPhiInputs":undefined_phi_inputs,
         "versionCount":next_version-1,"phiCount":phi.iter().filter(|v|**v).count(),
         "phiOperandCount":operand_count,"nodes":page(rows,offset,limit),

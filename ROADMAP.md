@@ -23,9 +23,9 @@ The host runs on .NET 10. The primary semantic backend embeds pinned SpacemanDMM
 
 No backward compatibility for development MCP contracts, native worker protocols, snapshots, cache bundles or recovery journal schemas. Use current host and worker together; reject obsolete formats rather than maintaining migrations. Coverage-limited analysis and conservative recovery checks remain mandatory. Stabilize public contracts for 1.0.0.
 
-## Current architecture cut — reuse first (2026-12-17, CI pending)
+## Current architecture cut — reuse first (2026-12-17)
 
-[Architecture decision and library responsibilities](docs/reuse-first-architecture.md). Baseline `8209afd` passed Core #184 and BlueMoon #171. The new implementation removes both custom procedure-summary solvers and their expression IR, exposes DreamChecker facts from the same checker pass as diagnostics, and replaces the pre-1.0 summary contract. CFG, SSA, source origins and refactoring guarantees remain. Local build unavailable in this environment; exact-SHA CI is required. Historical checkpoints below describe previous releases, not current summary behavior.
+[Architecture decision and library responsibilities](docs/reuse-first-architecture.md). Baseline `8209afd` passed Core #184 and BlueMoon #171. The first replacement removes both custom procedure-summary solvers and their expression IR, exposes DreamChecker facts from the same checker pass as diagnostics, and replaces the pre-1.0 summary contract. CI verified at `5107d12` (Core #185 Windows/Linux and BlueMoon #172). The second replacement uses Petgraph 0.6.5 for CFG traversal and immediate dominators, including SSA's dominance projection, pending CI. CFG, SSA, source origins and refactoring guarantees remain. Local build unavailable in this environment; exact-SHA CI is required. Historical checkpoints below describe previous releases, not current summary behavior.
 
 ## Current delivery checkpoint — a3fe34a / v0.1.182 (2026-12-17)
 

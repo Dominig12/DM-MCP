@@ -59,6 +59,43 @@ dependencies = [
     }
     [IO.File]::WriteAllText($crateManifest, $manifestText.Replace($manifestAnchor, $manifestAnchor + "`n" + 'sha2 = "=0.10.9"'))
     [IO.File]::WriteAllText($lockfile, $lockText.Replace($lockAnchor, $lockAnchor.Substring(0,$lockAnchor.Length-1) + ' "sha2",' + "`n]"))
+    # Add only the two new locked registry packages. Reuse upstream indexmap.
+    # Checksums match the published crates.io lock entries.
+    $manifestText = [IO.File]::ReadAllText($crateManifest).Replace("`r`n", "`n")
+    $lockText = [IO.File]::ReadAllText($lockfile).Replace("`r`n", "`n")
+    $petgraphAnchor = "[[package]]`nname = `"phf`""
+    $fixedbitsetAnchor = "[[package]]`nname = `"flate2`""
+    $checkerLockAnchor = $lockAnchor.Substring(0,$lockAnchor.Length-1) + ' "sha2",' + "`n]"
+    if (-not $manifestText.Contains('sha2 = "=0.10.9"') -or
+        -not $lockText.Contains($checkerLockAnchor) -or
+        -not $lockText.Contains($petgraphAnchor) -or -not $lockText.Contains($fixedbitsetAnchor) -or
+        $lockText.Contains('name = "petgraph"') -or $lockText.Contains('name = "fixedbitset"')) {
+        throw 'Petgraph dependency anchors changed'
+    }
+    $petgraphLock = @'
+[[package]]
+name = "petgraph"
+version = "0.6.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b4c5cc86750666a3ed20bdaf5ca2a0344f9c67674cae0515bec2da16fbaa47db"
+dependencies = [
+ "fixedbitset",
+ "indexmap",
+]
+'@
+    $fixedbitsetLock = @'
+[[package]]
+name = "fixedbitset"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0ce7134b9999ecaf8bcd65542e436736ef32ddca1b3e06094cb6ec5755203b80"
+'@
+    $checkerGraphLock = $checkerLockAnchor.Replace(' "serde_json",', ' "petgraph",' + "`n" + ' "serde_json",')
+    $lockText = $lockText.Replace($checkerLockAnchor, $checkerGraphLock)
+    $lockText = $lockText.Replace($fixedbitsetAnchor, $fixedbitsetLock.Replace("`r`n", "`n").TrimEnd() + "`n`n" + $fixedbitsetAnchor)
+    $lockText = $lockText.Replace($petgraphAnchor, $petgraphLock.Replace("`r`n", "`n").TrimEnd() + "`n`n" + $petgraphAnchor)
+    [IO.File]::WriteAllText($crateManifest, $manifestText.Replace('sha2 = "=0.10.9"', 'sha2 = "=0.10.9"' + "`n" + 'petgraph = { version = "=0.6.5", default-features = false }'))
+    [IO.File]::WriteAllText($lockfile, $lockText)
     # Both native examples use SHA-256; each package needs its own
     # direct dependency and matching locked package dependency list.
     $resourceManifest = Join-Path $checkout 'crates/dmm-tools-cli/Cargo.toml'
@@ -140,6 +177,21 @@ dependencies = [
     Copy-Item (Join-Path $targetDirectory "release/examples/dm_mcp_tree$suffix") (Join-Path $Destination "dm-mcp-tree$suffix") -Force
     Copy-Item (Join-Path $targetDirectory "release/examples/dm_mcp_resources$suffix") (Join-Path $Destination "dm-mcp-resources$suffix") -Force
     Copy-Item (Join-Path $checkout 'LICENSE') (Join-Path $Destination 'SpacemanDMM-LICENSE.txt') -Force
+    # Ship the license notices of the newly introduced crates from the sources
+    # Cargo actually unpacked while resolving the pinned registry packages.
+    $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME '.cargo' }
+    $registrySources = Join-Path $cargoHome 'registry/src'
+    foreach ($crate in @('petgraph-0.6.5', 'fixedbitset-0.4.2')) {
+        $crateDir = Get-ChildItem -LiteralPath $registrySources -Directory |
+            ForEach-Object { Get-Item -LiteralPath (Join-Path $_.FullName $crate) -ErrorAction SilentlyContinue } |
+            Select-Object -First 1
+        if (-not $crateDir) { throw "Missing locked source for $crate" }
+        $licenses = @(Get-ChildItem -LiteralPath $crateDir.FullName -File | Where-Object { $_.Name -match '^(LICENSE|COPYING|NOTICE)' })
+        if ($licenses.Count -eq 0) { throw "Missing license notices for $crate" }
+        foreach ($license in $licenses) {
+            Copy-Item -LiteralPath $license.FullName -Destination (Join-Path $Destination "$crate-$($license.Name)") -Force
+        }
+    }
     Copy-Item (Join-Path $PSScriptRoot '../native/README.md') (Join-Path $Destination 'dm-mcp-tree-SOURCE.md') -Force
     if ($IsLinux) { chmod +x (Join-Path $Destination "dm-mcp-tree$suffix") (Join-Path $Destination "dm-mcp-resources$suffix"); Assert-Native }
 } finally {

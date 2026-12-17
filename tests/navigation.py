@@ -1102,7 +1102,9 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
             original={n["id"]:n for n in graph["nodes"]["items"]}
             assert set(actual)==set(original),dom
             assert dom["procedure"]["symbolId"]==graph["procedure"]["symbolId"],dom
-            assert dom["semanticIrVersion"]==1,dom
+            assert dom["semanticIrVersion"]==1 and dom["solver"]=="petgraph-simple-fast-v1",dom
+            assert dom["maxNodes"]==4096 and dom["maxEdges"]==16384 and dom["frontierWork"]<=dom["maxFrontierWork"]==4_000_000,dom
+            assert "passes" not in dom and "maxWork" not in dom,dom
             reachable={n for n,v in original.items() if v["reachableInGraph"]}
             entry=graph["entry"]
             pred={n:{p for p in reachable if any(e["target"]==n for e in original[p]["successors"])} for n in reachable}
@@ -1122,6 +1124,8 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
                 assert set(row["predecessors"])==pred[n],row
                 assert set(row["dominatorChildren"])=={v for v,r in actual.items() if r["immediateDominator"]==n},row
             assert dom["reachableNodes"]==len(reachable),dom
+            assert {row["reversePostorder"] for row in actual.values() if row["reachableInGraph"]}==set(range(len(reachable))),dom
+            assert actual[entry]["reversePostorder"]==0 and all(row["reversePostorder"] is None for row in actual.values() if not row["reachableInGraph"]),dom
             assert dom["unsupportedConstructs"]==graph["unsupportedConstructs"],dom
             dom_page=call("dm_get_dominators",path="/",name=proc_name,offset=1,limit=1,expectedRevision=dom["revision"])
             assert dom_page["nodes"]["items"]==dom["nodes"]["items"][1:2],dom_page
@@ -1133,7 +1137,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
             if binding is not None:args["bindingNodeId"]=binding
             ssa=call("dm_get_ssa",**args)
             assert ssa["status"]=="analyzed" and ssa["undefinedVersion"]==0 and not ssa["complete"],ssa
-            assert ssa["solver"]=="monotone-worklist-v1" and ssa["semanticIrVersion"]==1 and ssa["work"]>=1,ssa
+            assert ssa["solver"]=="monotone-worklist-v1" and ssa["dominanceSolver"]=="petgraph-simple-fast-v1" and ssa["semanticIrVersion"]==1 and ssa["work"]>=1,ssa
             assert ssa["procedure"]["symbolId"]==reference["procedure"]["symbolId"],ssa
             ss_nodes={n["id"]:n for n in ssa["nodes"]["items"]}
             rr_nodes={n["id"]:n for n in reference["nodes"]["items"]}
