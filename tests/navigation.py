@@ -2579,6 +2579,22 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
             p.kill();p.wait(timeout=5)
             raise AssertionError("MCP host did not exit after an oversized input frame")
         assert oversized_code==0,oversized_code
+        # End-to-end corrupted worker responses: mutate the real process
+        # stdout stream once for the first query, then verify the host discards
+        # that worker and transparently retries on a freshly initialized one.
+        for corruption_mode in ("malformed","oversized","truncated","missing_result"):
+            restart_host({"DM_MCP_TEST_CORRUPT_NATIVE_WORKER_RESPONSES":corruption_mode})
+            recovered_corrupt=call("dm_search_symbols",query="long_origin")
+            assert recovered_corrupt.get("backend")=="native" and "error" not in recovered_corrupt,(\
+                corruption_mode,recovered_corrupt)
+            assert any(v["name"]=="long_origin_probe" for v in recovered_corrupt["items"]),(\
+                corruption_mode,recovered_corrupt)
+            corrupt_status=call("dm_index_status")
+            assert corrupt_status["graphStarts"]==2 and not corrupt_status["graphDirty"],(\
+                corruption_mode,corrupt_status)
+            corrupt_perf=call("dm_get_performance")
+            assert corrupt_perf["processes"]["semanticWorker"] is not None and \
+                corrupt_perf["processes"]["semanticWorker"]["workingSetBytes"]>0,(corruption_mode,corrupt_perf)
         print("Native navigation, reviewed rename, signature and type move application, multi-file recovery, fail-closed origin, real crash recovery, worker timeout/cancellation shutdown and single residency passed",flush=True)
     finally:
         if p.poll() is None:

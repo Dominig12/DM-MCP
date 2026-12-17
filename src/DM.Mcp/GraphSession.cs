@@ -5,6 +5,7 @@ internal sealed class GraphSession : IDisposable
 {
     private readonly Process process;
     private readonly NativeJsonFrames frames;
+    private readonly ResponseFaultStream responseFaults;
     // Operator-only fault injection for native worker restart tests. No MCP
     // request can set environment variables. The first N Query calls across
     // workers in this host terminate their worker before writing the request.
@@ -17,6 +18,20 @@ internal sealed class GraphSession : IDisposable
     private static readonly int TestHangQuery=
         int.TryParse(Environment.GetEnvironmentVariable("DM_MCP_TEST_HANG_NATIVE_WORKER_QUERIES"),out var ordinal)&&
         ordinal is >=1 and <=16?ordinal:0;
+    // Operator-only end-to-end response corruption for one response in this
+    // host. Modes cover malformed/truncated/oversized JSON and a valid frame
+    // missing the protocol result object.
+    private static readonly string? TestCorruptMode=
+        Environment.GetEnvironmentVariable("DM_MCP_TEST_CORRUPT_NATIVE_WORKER_RESPONSES")?.Trim().ToLowerInvariant() switch
+        {
+            null or ""=>null,
+            "malformed"=>"malformed",
+            "oversized"=>"oversized",
+            "truncated"=>"truncated",
+            "missing_result"=>"missing_result",
+            var other=>throw new ArgumentException("Unsupported DM_MCP_TEST_CORRUPT_NATIVE_WORKER_RESPONSES mode: "+other)
+        };
+    private static int testCorruptRemaining=TestCorruptMode is null?0:1;
     private static int testQueryAttempts;
     internal object Traffic()=>frames.Traffic();
     public bool IsAlive => !process.HasExited;
@@ -30,7 +45,8 @@ internal sealed class GraphSession : IDisposable
         ProcessContainment.Assign(process);
         process.ErrorDataReceived += (_, e) => { if (e.Data is not null) Console.Error.WriteLine(e.Data); };
         process.BeginErrorReadLine();
-        frames=new NativeJsonFrames(process.StandardOutput.BaseStream,process.StandardInput.BaseStream);
+        responseFaults=new ResponseFaultStream(process.StandardOutput.BaseStream);
+        frames=new NativeJsonFrames(responseFaults,process.StandardInput.BaseStream);
     }
     private Task<JsonElement> Read(CancellationToken token)=>frames.Read(token);
     public async Task Initialize(CancellationToken token)
@@ -48,12 +64,77 @@ internal sealed class GraphSession : IDisposable
             if(TestKillQueries>0&&attempt<=TestKillQueries)Workspace.Kill(process);
             if(TestHangQuery>0&&attempt==TestHangQuery)await Task.Delay(Timeout.Infinite,token);
         }
-        await frames.Write(args,token);
-        return await Read(token);
+        var corrupt=TestCorruptMode is not null&&Interlocked.Decrement(ref testCorruptRemaining)>=0;
+        if(corrupt)responseFaults.Arm(TestCorruptMode!);
+        try
+        {
+            await frames.Write(args,token);
+            return await Read(token);
+        }
+        finally
+        {
+            if(corrupt)responseFaults.Disarm();
+        }
     }
     public void Dispose()
     {
         Workspace.Kill(process);
         process.Dispose();
     }
+}
+
+internal sealed class ResponseFaultStream(Stream inner):Stream
+{
+    private static readonly byte[] Malformed="{\"broken\":true,}\n"u8.ToArray();
+    private static readonly byte[] Truncated="{\"result\":"u8.ToArray();
+    private static readonly byte[] MissingResult="{\"unexpected\":1}\n"u8.ToArray();
+    private string? mode;
+    private int offset;
+    internal void Arm(string corruptionMode){mode=corruptionMode;offset=0;}
+    internal void Disarm(){mode=null;offset=0;}
+    private int FillFault(Span<byte> buffer)
+    {
+        if(mode=="oversized")
+        {
+            if(buffer.Length==0||offset==int.MaxValue)return 0;
+            var count=(int)Math.Min(buffer.Length,(long)int.MaxValue-offset);
+            buffer[..count].Fill((byte)'x');
+            offset+=count;
+            return count;
+        }
+        var payload=mode switch{"malformed"=>Malformed,"truncated"=>Truncated,"missing_result"=>MissingResult,_=>Malformed};
+        if(offset>=payload.Length)return 0;
+        var take=Math.Min(buffer.Length,payload.Length-offset);
+        payload.AsSpan(offset,take).CopyTo(buffer);
+        offset+=take;
+        return take;
+    }
+    public override bool CanRead=>inner.CanRead;
+    public override bool CanSeek=>false;
+    public override bool CanWrite=>false;
+    public override long Length=>throw new NotSupportedException();
+    public override long Position{get=>throw new NotSupportedException();set=>throw new NotSupportedException();}
+    public override int Read(byte[] buffer,int offset,int count)
+    {
+        ArgumentNullException.ThrowIfNull(buffer);
+        ArgumentOutOfRangeException.ThrowIfNegative(offset);
+        ArgumentOutOfRangeException.ThrowIfNegative(count);
+        if(offset>buffer.Length-count)throw new ArgumentException("Invalid offset/count.");
+        if(mode is null)return inner.Read(buffer,offset,count);
+        return FillFault(buffer.AsSpan(offset,count));
+    }
+    public override int Read(Span<byte> buffer)
+    {
+        if(mode is null)return inner.Read(buffer);
+        return FillFault(buffer);
+    }
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer,CancellationToken cancellationToken=default)
+    {
+        if(mode is null)return await inner.ReadAsync(buffer,cancellationToken);
+        return FillFault(buffer.Span);
+    }
+    public override void Flush(){}
+    public override long Seek(long offset,SeekOrigin origin)=>throw new NotSupportedException();
+    public override void SetLength(long value)=>throw new NotSupportedException();
+    public override void Write(byte[] buffer,int offset,int count)=>throw new NotSupportedException();
 }
