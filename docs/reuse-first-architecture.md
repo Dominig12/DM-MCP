@@ -74,3 +74,7 @@ Retire standalone dm_get_data_flow, including its visitor overlay, event collect
 5. Freeze public contracts for RC, audit write/process/file surfaces, run real client and clean installation/update on Windows/Linux, and record BlueMoon edit-time benchmark. Do not require full language/compiler parity or publish 1.0 without approval.
 
 The latest fully verified baseline is `acd0466` (Core #190 and BlueMoon #177). No local build or CI success is claimed for the seventh cut.
+
+## Repository intelligence priority
+
+See [repository-intelligence.md](repository-intelligence.md). Shift from speculative compiler capabilities to broad exploration, compact context and measured agent workflows. General repo tools stay in the host and do not start semantic workers. Semantic table projection belongs to the existing native Object Tree; no duplicate DM parser.

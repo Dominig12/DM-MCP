@@ -57,7 +57,7 @@ try:
     names = {t["name"] for t in tools}
     assert {"dm_get_ssa","dm_get_reaching_definitions","dm_get_interprocedural_flow"}.isdisjoint(names),names
     assert {"dm_get_data_flow","dm_get_dominators","dm_get_virtual_callers"}.isdisjoint(names),names
-    assert len(names)==112,names
+    assert len(names)==115,names
     assert {"dm_search_symbols", "dm_get_type", "dm_find_references", "dm_check_errors", "dm_compile"} <= names, names
     info = call(3, "dm_workspace_info", {})
     assert "probe.dme" in info["environments"], info
@@ -76,8 +76,52 @@ try:
     before = call(311, "dm_get_performance", {})
     assert before["processes"]["host"]["pid"] == p.pid, before
     assert before["processes"]["semanticWorker"] is None and before["processes"]["languageServer"] is None, before
-    source = call(4, "dm_read_source", dict(file="probe.dm"))
-    assert "dm_mcp_probe" in source["lines"][0]["text"], source
+    # Repository intelligence is independent of the native worker.
+    (root/"survey").mkdir()
+    (root/"survey"/"a.dm").write_text("needle needle\nneedle\nother\n",encoding="utf-8")
+    (root/"survey"/"b.dm").write_text("other\nneedle\n",encoding="utf-8")
+    (root/"survey"/"notes.md").write_text("Кириллица\nneedle\n",encoding="utf-8")
+    (root/"survey"/"build.yaml").write_text("needle: true\n",encoding="utf-8")
+    (root/"survey"/"binary.dat").write_bytes(b"needle\x00")
+    inventory=call(1700,"dm_list_repository",dict(include=["survey/**/*"],groupBy="directory"))
+    assert inventory["filesMatched"]==5 and inventory["entries"]["items"][0]["files"]==5,inventory
+    survey=call(1701,"dm_search_text",dict(patterns=["needle","other"],include=["survey/**/*.dm"],groupBy="file"))
+    assert survey["patternTotals"]==[3,2] and survey["complete"],survey
+    assert survey["results"]["items"][0]=={"path":"survey/a.dm","pattern":0,"count":2},survey
+    grouped=call(1702,"dm_search_text",dict(patterns=["needle"],include=["survey/**/*"],exclude=["**/*.dat"],groupBy="topDirectory"))
+    assert grouped["patternTotals"]==[5] and grouped["complete"],grouped
+    matched=call(1703,"dm_search_text",dict(patterns=["needle"],include=["survey/notes.md"],mode="matches",context=1))
+    row=matched["results"]["items"][0]
+    assert row["line"]==2 and row["before"]==["Кириллица"],matched
+    binary=call(1704,"dm_search_text",dict(patterns=["needle"],include=["survey/*.dat"]))
+    assert binary["skippedText"]==1 and not binary["complete"] and binary["countsAreLowerBounds"],binary
+    page=call(1710,"dm_search_text",dict(patterns=["needle","other"],include=["survey/**/*.dm"],limit=1,offset=1))
+    assert page["results"]["items"]==survey["results"]["items"][1:2] and page["patternTotals"]==survey["patternTotals"],page
+    bad_regex=request(1711,"tools/call",dict(name="dm_search_text",arguments=dict(patterns=["["])))
+    assert bad_regex.get("isError"),bad_regex
+    if os.name!="nt":
+        (root/"survey"/"outside.md").symlink_to(config_file)
+        linked=request(1712,"tools/call",dict(name="dm_read_source",arguments=dict(file="survey/outside.md")))
+        assert linked.get("isError"),linked
+        skipped=call(1713,"dm_list_repository",dict(include=["survey/**/*.md"]))
+        assert skipped["filesMatched"]==1 and skipped["skipped"]>=1,skipped
+        (root/"survey"/"outside.md").unlink()
+    raw=request(1705,"tools/call",dict(name="dm_read_source",arguments=dict(ranges=[dict(file="survey/notes.md",startLine=1,count=1),dict(file="survey/b.dm",startLine=2,count=1)])))
+    assert not raw.get("isError") and "Кириллица" in raw["content"][0]["text"] and "2: needle" in raw["content"][0]["text"],raw
+    source=call(4,"dm_read_source",dict(file="probe.dm",format="json"))
+    assert "dm_mcp_probe" in source["sections"][0]["lines"][0]["text"],source
+    rejected=request(1706,"tools/call",dict(name="dm_read_source",arguments=dict(file="../dm-mcp.json")))
+    assert rejected.get("isError"),rejected
+    if shutil.which("git"):
+        subprocess.run(["git","init","-q",str(root)],check=True)
+        subprocess.run(["git","-C",str(root),"add","survey/notes.md"],check=True)
+        git_status=call(1707,"dm_git_inspect",{})
+        assert git_status["exitCode"]==0 and "survey/notes.md" in git_status["stdout"],git_status
+        git_diff=call(1708,"dm_git_inspect",dict(operation="diff",staged=True,file="survey/notes.md"))
+        assert git_diff["exitCode"]==0 and "+needle" in git_diff["stdout"],git_diff
+    shutil.rmtree(root/"survey")
+    after_survey=call(1709,"dm_get_performance",{})
+    assert after_survey["processes"]["semanticWorker"] is None and after_survey["processes"]["languageServer"] is None,after_survey
     result = call(5, "dm_search_symbols", dict(query="dm_mcp_probe"))
     assert result["total"] > 0, result
     tree = call(6, "dm_get_type", dict(path="/datum/dm_mcp_probe"))

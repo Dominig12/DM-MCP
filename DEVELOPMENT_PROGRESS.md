@@ -1,5 +1,10 @@
 # Development progress
 
+## Repository intelligence — first implementation (2026-12-17)
+
+Agent feedback: broad repo exploration is the bottleneck, not more compiler analysis. Added bounded batch regex matching-line counts/context, glob inventory across extensions, multi-range UTF-8 plain-text source reads, and fixed read-only Git status/diff. Uses standard .NET Regex and FileSystemGlobbing 10.0.0; no semantic worker or arbitrary shell. Tests cover two patterns, file/directory counts, Unicode, multi-range, binary/traversal rejection, Git and worker independence. Explicit limitations: live reads/no snapshot, no .gitignore evaluation, UTF-8 only, fixed budgets; type-field projection and general typed composition still outstanding. Local toolchain unavailable; exact-SHA CI pending.
+
+
 ## Reuse-first cut 7 — one graph projection and fewer compiler-only contracts (2026-12-17)
 
 Fifth cut 5c9bc8d passed Core #189/BlueMoon #176. Sixth cut acd0466 passed [Core #190](https://github.com/Dominig12/DM-MCP/actions/runs/50141748369) and [BlueMoon #177](https://github.com/Dominig12/DM-MCP/actions/runs/50141748492). Retire dm_get_data_flow and its dedicated visitor/event projection; retain expression input evidence for signature and argument review, plus all read/write and source binding checks. Merge dm_get_dominators into dm_get_control_flow(includeDominance: true), using one modeled graph and enriched node page with Petgraph dominance. Keep the independent oracle and check every structural node field against the default view. Merge dm_get_virtual_callers into dm_get_callers(includeVirtual: true), preserving virtual candidate evidence. 112 tools, no new dependencies. Removed standalone data-flow functionality is not replaced. Local toolchain unavailable; new SHA CI pending.

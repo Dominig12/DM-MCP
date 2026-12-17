@@ -12,6 +12,8 @@ Read [ROADMAP.md](ROADMAP.md), [DEVELOPMENT_PROGRESS.md](DEVELOPMENT_PROGRESS.md
 - Before 1.0.0 no backward compatibility for development MCP APIs, worker protocols or persisted schemas is required. Prefer a single coherent contract and reject obsolete formats. Preserve safety and recovery guarantees; resolve outstanding journals before upgrades.
 - No game-specific mechanics in the core. Put project-specific build/test behavior behind adapters. Follow [reuse-first architecture](docs/reuse-first-architecture.md): reuse pinned DreamChecker facts, retire duplicated speculative analysis; prioritize measured agent context/call/latency savings. No parallel legacy summary engine or retired SSA/reaching-definitions implementation. Prefer compact definition/call context and upstream evidence over speculative compiler-level features. Adopt generic libraries only when they replace actual maintained code or provide measured benefit; preserve all safety gates.
 
+Repository intelligence is a first-class priority: wide search/count, compact batch reads, general file inventory, semantic type projections and read-only Git. Reuse standard libraries and explicit typed operations, not a general shell or game-specific queries. See [docs/repository-intelligence.md](docs/repository-intelligence.md).
+
 ## Development workflow
 
 1. Inspect git status, branches, latest commits and CI; preserve local/user changes. The integration branch is main, not master. Work in dev; fast-forward from main when dev is behind, never force-push or overwrite divergent/uncommitted work. If divergent, inspect and reconcile safely.

@@ -103,7 +103,10 @@ If several .dme files exist, configure SpacemanDMM.toml's environment option for
 | dm_export_reference_shard | versioned paginated native reference shard export |
 | dm_find_implementations | implementation navigation |
 | dm_hover | type and documentation at a position |
-| dm_read_source | bounded source lines |
+| dm_read_source | batch UTF-8 ranges from any workspace text file; plain text by default |
+| dm_search_text | batch regex counts or matches with context and glob filters |
+| dm_list_repository | workspace-wide file/glob inventory and directory aggregation |
+| dm_git_inspect | read-only Git status and staged/unstaged diff |
 | dm_get_map_info | map dimensions and placed type inventory |
 | dm_find_map_objects | locate placements by exact or lexical type path |
 | dm_get_tile | tile prefabs and local variable overrides |
@@ -184,6 +187,12 @@ The native parser captures SpacemanDMM preprocessor annotations and definition h
 ## Resource analysis
 
 Four read-only tools use a separate native executable, dm-mcp-resources, built from pinned SpacemanDMM dmm-tools-cli. It parses standard DMM and TGM and PNG-based DMI without loading the DME. Map coordinates are one-based, lower-left origin, search order Z ascending/Y descending/X ascending/prefab order. Counts represent serialized placements, including turf and area entries. Descendant matching is lexical, not semantic parent_type. Tile overrides are local serialized values in DM constant syntax; inherited defaults are not loaded. DMI metadata includes duplicate state indices, frame delays, directions, movement and loop flags. A persistent resource worker caches the most recently parsed map and DMI metadata independently, keyed by file path and SHA-256; the host checks the fingerprint before and after each request. Manual index refresh drops the resource worker. The lazy semantic resource index covers folded initializers and explicit literals in visited procedure AST/parameters, with per-revision pagination and explicit coverage limitations. `dm_validate_map_types` joins one inventory page against the active DME; pass both expectedRevision and expectedSha256 for later pages. It reports unknown paths, not a guarantee of build validity. Rendering, dynamic resource resolution, icon-state cross-validation and resource mutation remain unimplemented. Results are paginated and bounded; file size/mtime are reported for comparison across requests. Limits: 64 MiB file, 4 million map tiles, 32 million DMI bitmap pixels. The upstream DMM parser is patched during the build to guard dense grid allocation and coordinate overflow. Malformed files return errors; trusted local projects only. No resource sandbox is claimed.
+
+## Repository intelligence
+
+The repository survey tools work without a DME, language server or semantic worker. Use `dm_search_text` with `patterns: ["^/datum/", "required_temp"]`, `include: ["**/*.dm"]`, `groupBy: "topDirectory"`, `mode: "count"` and `sort: "count"` for matching-line counts per pattern and layer. Set mode to matches and context to 1–5 to get source lines with surrounding text in the same call. Pattern indices are zero-based. Counts count lines (like rg -c), not occurrences. `dm_list_repository` inventories any file extension using include/exclude globs and optional directory aggregation. `dm_read_source` accepts a single file or up to 16 ranges (file/startLine/count); text is line-numbered by default, JSON sections are optional and preserve Unicode. Source reads may cover Markdown, YAML, scripts, JS/TS and other UTF-8 text. `dm_git_inspect` accepts only status or diff, with optional staged/stat/file; Git must be installed and workspace must be its worktree root. Git output uses the existing bounded process runner; no arbitrary shell, external diff or textconv. Git may honor configured clean filters and repository configuration, so use only trusted local worktrees.
+
+Repository reads are live, not semantic revision snapshots. Common metadata/dependency/build directories and symlink/reparse paths are excluded; .gitignore is not evaluated. Regex patterns are .NET line regexes (1–8, max 512 characters, 50 ms match timeout). Traversal caps 200K entries/40K matched files, 15 seconds; scan caps 256 MiB attempted bytes/25 seconds, per file 4 MiB/200K lines, UTF-8 only. Skipped files, timeouts and caps are reported as incomplete/lower bounds. Read ranges cap 400 lines each, 16 MiB distinct-file input and 60K output character budget; response indicates pagination/truncation. This is general repository exploration, not source-write evidence or an atomic snapshot.
 
 ## Workspace and dependency analysis
 

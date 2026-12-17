@@ -402,14 +402,21 @@ public sealed class DmTools(Workspace workspace)
             ? NativePosition("native_implementations",file,line,column,offset,limit,cancellationToken,expectedRevision)
             : Position("textDocument/implementation", file, line, column, offset, limit, cancellationToken);
 
-    [McpServerTool(Name = "dm_read_source"), Description("Read a bounded line range of a .dm file relative to the workspace root. Lines are one-based.")]
-    public string Read(string file, int startLine = 1, int count = 80)
-    {
-        if (startLine < 1) throw new ArgumentException("startLine must be positive.");
-        var full = workspace.FileInRoot(file, ".dm");
-        var lines = File.ReadLines(full).Skip(startLine - 1).Take(Math.Clamp(count, 1, 200)).Select((s, i) => new { line = startLine + i, text = s.Length > 2000 ? s[..2000] + " [truncated]" : s }).ToList();
-        return JsonSerializer.Serialize(new { file, lines });
-    }
+    [McpServerTool(Name = "dm_read_source"), Description("Read one file or up to 16 workspace-relative UTF-8 file/line ranges, including non-DM files. One-based startLine and count 1..400. Default format text is line-numbered plain text; format json returns sections. Bounded and read-only; no semantic worker.")]
+    public Task<string> Read(string? file=null,int startLine=1,int count=80,RepositoryRange[]? ranges=null,string format="text",CancellationToken cancellationToken=default)
+        => RepositorySurvey.Read(workspace,file,startLine,count,ranges,format,cancellationToken);
+
+    [McpServerTool(Name = "dm_search_text"), Description("Batch regex survey across the repository: 1..8 .NET line regex patterns, include/exclude globs (e.g. **/*.dm), mode count or matches, groupBy file/directory/topDirectory, sort count/path, context 0..5 lines for matches. Pattern indices are zero-based. Count means matching lines. Bounded live UTF-8 scan; partial/lower-bound flags; no semantic worker.")]
+    public Task<string> SearchText(string[] patterns,string[]? include=null,string[]? exclude=null,string mode="count",string groupBy="file",string sort="count",bool ignoreCase=false,int context=0,int offset=0,int limit=100,CancellationToken cancellationToken=default)
+        => RepositorySurvey.Search(workspace,patterns,include,exclude,mode,groupBy,sort,ignoreCase,context,offset,limit,cancellationToken);
+
+    [McpServerTool(Name = "dm_list_repository"), Description("Survey any workspace files by include/exclude globs, groupBy file/directory/topDirectory, with file counts and byte totals. Not restricted to DME or DM; no semantic worker. Common metadata/build/dependency folders and links skipped.")]
+    public string ListRepository(string[]? include=null,string[]? exclude=null,string groupBy="file",int offset=0,int limit=100,CancellationToken cancellationToken=default)
+        => RepositorySurvey.List(workspace,include,exclude,groupBy,offset,limit,cancellationToken);
+
+    [McpServerTool(Name = "dm_git_inspect"), Description("Read-only Git status (porcelain) or diff of unstaged/staged tracked changes, optional stat and workspace-relative file. Requires Git and workspace at worktree root. No arbitrary commands, external diffs or textconv. Output bounded.")]
+    public Task<string> GitInspect(string operation="status",bool staged=false,bool stat=false,string? file=null,CancellationToken cancellationToken=default)
+        => RepositorySurvey.Git(workspace,operation,staged,stat,file,cancellationToken);
 
     [McpServerTool(Name = "dm_get_map_info"), Description("Read DMM/TGM dimensions, dictionary usage and paginated placed-object type counts. One-based BYOND coordinates. No DME or runtime required.")]
     public Task<string> MapInfo(string file, int offset = 0, int limit = 30, CancellationToken cancellationToken = default)
