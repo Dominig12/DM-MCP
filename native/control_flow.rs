@@ -3,7 +3,7 @@
 use super::{loc,page};
 use super::semantic_ir::{
     Edge,Effect,GotoResolution,IrChannels,LabelSite,LexicalBlock,Node,ProcedureIr,
-    MAX_IR_EXPR_WORK,ir_declare_op,ir_expression_stmt_op,ir_return_op,summarize_linear_subset,
+    MAX_IR_EXPR_WORK,ir_branch_op,ir_declare_op,ir_expression_stmt_op,ir_return_op,summarize_structured_subset,
 };
 use dreammaker as dm;
 use dm::ast::{Block,Statement,Expression,Term,Follow,UnaryOp,AssignOp,Case};
@@ -232,6 +232,7 @@ impl Builder{
                 for (condition,body) in arms.iter().rev(){
                     let id=self.node("if_condition",condition.location)?;
                     self.effect(id,&condition.elem,false);
+                    self.nodes[id].stmt=Some(ir_branch_op(&condition.elem,next,&mut self.ir_work));
                     let yes=self.block(body,next,loop_targets,depth)?;
                     self.edge(id,yes,"true");self.edge(id,otherwise,"false");otherwise=id;
                 }
@@ -583,7 +584,7 @@ pub(super) fn summary_subset(p:ProcRef)->Result<IrChannels,&'static str>{
     let mut b=Builder::new(None,None,false);
     b.build_body(code).map_err(|_|"control_flow_capacity")?;
     let ir=b.ir(p);
-    summarize_linear_subset(&ir)
+    summarize_structured_subset(&ir)
 }
 // Bounded monotone worklist foundation shared by CFG data-flow analyses.
 // Transfer closures own construct-specific semantics; the worklist owns

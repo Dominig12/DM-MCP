@@ -1724,13 +1724,21 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         overwrite=call("dm_get_procedure_summary",path="/",name="summary_overwrite")
         assert overwrite["summary"]["returnParameterIndices"]==[1],overwrite
         assert overwrite["summary"]["cfgDifferential"]["status"]=="equivalent",overwrite
-        assert overwrite["summary"]["cfgDifferential"]["subset"]=="linear_scalar_v1",overwrite
+        assert overwrite["summary"]["cfgDifferential"]["subset"]=="structured_scalar_v1",overwrite
         assert overwrite["summary"]["cfgDifferential"]["cfg"]["returnMask"]==overwrite["summary"]["cfgDifferential"]["ast"]["returnMask"],overwrite
         for proc,indices in (("summary_branch",[0]),("summary_join",[0,1,2]),("summary_early",[0,1,2]),
                              ("summary_guard",[0,1,2]),("summary_definite",[0,2,3]),("summary_reset",[3]),
                              ("summary_branch_call",[0,1,2]),("summary_nested",[0,1,2,3]),("summary_scoped",[1])):
             conditional=call("dm_get_procedure_summary",path="/",name=proc)
             assert conditional["summary"]["status"]=="analyzed" and conditional["summary"]["returnParameterIndices"]==indices,conditional
+        for proc in ("summary_branch","summary_join","summary_early","summary_guard",
+                     "summary_definite","summary_reset","summary_nested","summary_scoped"):
+            branch_diff=call("dm_get_procedure_summary",path="/",name=proc)
+            diff=branch_diff["summary"]["cfgDifferential"]
+            assert diff["status"]=="equivalent",diff
+            assert diff["subset"]=="structured_scalar_v1",diff
+            assert diff["cfg"]["returnMask"]==diff["ast"]["returnMask"],diff
+            assert diff["cfg"]["returnControlMask"]==diff["ast"]["returnControlMask"],diff
         for proc,indices in (("summary_loop",[0]),("summary_loop_chain",[0,1]),("summary_loop_guard",[0,1,2]),
                              ("summary_loop_return",[0,1,2,3]),("summary_loop_overwrite",[2]),("summary_loop_call",[0,1]),
                              ("summary_loop_jump",[0,1]),("summary_break_value",[0,1,2]),("summary_continue_value",[0,1,2]),
@@ -1964,11 +1972,18 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert spawn_summary["summary"]["cfgDifferential"]["reason"]=="unsupported_construct",spawn_summary
         nonlinear_subset=call("dm_get_procedure_summary",path="/",name="fix_callee_throw")
         assert nonlinear_subset["summary"]["cfgDifferential"]["status"]=="unsupported_subset",nonlinear_subset
-        assert nonlinear_subset["summary"]["cfgDifferential"]["reason"]=="nonlinear_cfg",nonlinear_subset
+        assert nonlinear_subset["summary"]["cfgDifferential"]["reason"]=="unsupported_statement",nonlinear_subset
         for proc,reason in (("summary_omitted","nonexact_argument_arity"),("summary_named","unsupported_expression"),
                             ("summary_missing","no_explicit_final_return"),("summary_shadow","ambiguous_local")):
             rejected=call("dm_get_procedure_summary",path="/",name=proc)
             assert rejected["summary"]["status"]=="unsupported" and rejected["summary"]["reason"]==reason,rejected
+        missing_cfg=call("dm_get_procedure_summary",path="/",name="summary_missing")
+        assert missing_cfg["summary"]["cfgDifferential"]["status"]=="unsupported_subset",missing_cfg
+        assert missing_cfg["summary"]["cfgDifferential"]["reason"]=="no_explicit_final_return",missing_cfg
+        shadow_cfg=call("dm_get_procedure_summary",path="/",name="summary_shadow")
+        assert shadow_cfg["summary"]["cfgDifferential"]["status"]=="unsupported_subset",shadow_cfg
+        assert shadow_cfg["summary"]["cfgDifferential"]["reason"]=="ambiguous_local",shadow_cfg
+        assert shadow_cfg["summary"]["cfgDifferential"]["astReason"]=="ambiguous_local",shadow_cfg
         # Native rename uses the same semantic worker and never writes files.
         before_rename=(root/"probe.dm").read_bytes(),(root/"other.dm").read_bytes()
         rename=call("dm_prepare_rename",file="probe.dm",line=5,column=17,newName="probe_value_new",referenceFiles=["other.dm"])

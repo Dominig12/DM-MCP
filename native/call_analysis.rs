@@ -2047,15 +2047,15 @@ fn procedure_summary(ctx:&dm::Context,tree:&ObjectTree,p:ProcRef,offset:usize,li
                 ast.return_control_mask==cfg.return_control_mask&&
                 ast.throw==cfg.throw&&ast.throw_mask==cfg.throw_mask&&
                 ast.throw_control_mask==cfg.throw_control_mask&&ast.crash==cfg.crash;
-            json!({"status":if equal{"equivalent"}else{"mismatch"},"subset":"linear_scalar_v1",
+            json!({"status":if equal{"equivalent"}else{"mismatch"},"subset":"structured_scalar_v1",
                 "ast":ast_channels,"cfg":cfg_channels,
                 "classification":if equal{None}else{Some("needs_review")}})
         }
-        (Ok(_),Err(reason))=>json!({"status":"unsupported_subset","subset":"linear_scalar_v1",
+        (Ok(_),Err(reason))=>json!({"status":"unsupported_subset","subset":"structured_scalar_v1",
             "reason":reason,"ast":ast_channels}),
-        (Err(ast_reason),Ok(_))=>json!({"status":"unsupported_ast","subset":"linear_scalar_v1",
+        (Err(ast_reason),Ok(_))=>json!({"status":"unsupported_ast","subset":"structured_scalar_v1",
             "reason":ast_reason,"cfg":cfg_channels}),
-        (Err(ast_reason),Err(reason))=>json!({"status":"unsupported_subset","subset":"linear_scalar_v1",
+        (Err(ast_reason),Err(reason))=>json!({"status":"unsupported_subset","subset":"structured_scalar_v1",
             "reason":reason,"astReason":ast_reason}),
     };
     root_value["cfgDifferential"]=cfg_differential;
