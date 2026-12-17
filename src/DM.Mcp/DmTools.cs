@@ -230,9 +230,15 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> ChangeImpact(string path, string name, int? definitionIndex = null, int depth = 2, int maxAffected = 30, bool includeStaticCandidates = true, bool includeVirtual = false, long? expectedRevision = null, CancellationToken cancellationToken = default)
         => workspace.Graph("impact", path, name, includeStaticCandidates, 0, maxAffected, cancellationToken, definitionIndex, depth, expectedRevision: expectedRevision, includeVirtual: includeVirtual);
 
-    [McpServerTool(Name = "dm_find_subtypes"), Description("Find actual semantic descendants (including parent_type reparenting), not lexical path prefixes. Set direct=true for immediate children.")]
-    public Task<string> Subtypes(string path, bool direct = false, int offset = 0, int limit = 30, long? expectedRevision = null, CancellationToken cancellationToken = default)
-        => workspace.Graph("subtypes", path, null, direct, offset, limit, cancellationToken, expectedRevision: expectedRevision);
+    [McpServerTool(Name = "dm_find_subtypes"), Description("Find actual semantic descendants (including parent_type reparenting), not lexical path prefixes. Set direct=true for immediate children. Optional fields (up to 8 distinct variable names) project static initial values, owner and declaration in the same revision. fieldScope: effective (inherited or overridden), local (own declaration or override), declared (own declarations only). Missing and not-evaluated values are explicit. Page by offset and expectedRevision; no runtime execution.")]
+    public Task<string> Subtypes(string path, bool direct = false, int offset = 0, int limit = 30, long? expectedRevision = null, string[]? fields = null, string fieldScope = "effective", CancellationToken cancellationToken = default)
+    {
+        if(fieldScope is not ("effective" or "local" or "declared"))
+            throw new ArgumentException("fieldScope must be effective, local or declared.");
+        if(fields is not null && (fields.Length>8 || fields.Any(f=>string.IsNullOrWhiteSpace(f)||f.Length>128) || fields.Distinct(StringComparer.Ordinal).Count()!=fields.Length))
+            throw new ArgumentException("Specify at most 8 distinct, nonempty variable names of at most 128 characters.");
+        return workspace.Graph("subtypes", path, null, direct, offset, limit, cancellationToken, expectedRevision: expectedRevision, fields: fields, fieldScope: fieldScope);
+    }
 
     [McpServerTool(Name = "dm_find_overrides"), Description("Find descendant types that define the named inherited procedure. Reports locations and same-type definition counts; does not resolve runtime dispatch.")]
     public Task<string> Overrides(string path, string name, int offset = 0, int limit = 30, long? expectedRevision = null, CancellationToken cancellationToken = default)

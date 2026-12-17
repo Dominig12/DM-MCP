@@ -336,9 +336,9 @@ public sealed class Workspace : IDisposable
         graphRevision = -1;
         graphCache.Clear();
     }
-    public Task<string> Graph(string method, string path, string? name, bool direct, int offset, int limit, CancellationToken token, int? definitionIndex = null, int depth = 2, string? severity = null, string? code = null, int timeoutSeconds = 300, long? expectedRevision = null, bool includeVirtual = false)
-        => metrics.Track("graph/" + method, () => GraphCore(method, path, name, direct, offset, limit, token, definitionIndex, depth, severity, code, timeoutSeconds, expectedRevision, includeVirtual));
-    private async Task<string> GraphCore(string method, string path, string? name, bool direct, int offset, int limit, CancellationToken token, int? definitionIndex, int depth, string? severity, string? code, int timeoutSeconds, long? expectedRevision, bool includeVirtual)
+    public Task<string> Graph(string method, string path, string? name, bool direct, int offset, int limit, CancellationToken token, int? definitionIndex = null, int depth = 2, string? severity = null, string? code = null, int timeoutSeconds = 300, long? expectedRevision = null, bool includeVirtual = false, string[]? fields = null, string? fieldScope = null)
+        => metrics.Track("graph/" + method, () => GraphCore(method, path, name, direct, offset, limit, token, definitionIndex, depth, severity, code, timeoutSeconds, expectedRevision, includeVirtual, fields, fieldScope));
+    private async Task<string> GraphCore(string method, string path, string? name, bool direct, int offset, int limit, CancellationToken token, int? definitionIndex, int depth, string? severity, string? code, int timeoutSeconds, long? expectedRevision, bool includeVirtual, string[]? fields, string? fieldScope)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         var effectiveTimeoutSeconds=Math.Clamp(timeoutSeconds,1,1800);
@@ -386,7 +386,7 @@ public sealed class Workspace : IDisposable
                 }
                 if (expectedRevision.HasValue && expectedRevision.Value != current)
                     return JsonSerializer.Serialize(new { error = "Index changed; restart pagination.", revision = current });
-                var parameters=new { method, path, name, direct, definitionIndex, severity, code, includeVirtual, depth = Math.Clamp(depth, 1, method == "pp_dependencies" ? 64 : method == "pp_macro_dependencies" ? 16 : 5), offset = Math.Max(0, offset), limit = Math.Clamp(limit, 1, 100) };
+                var parameters=new { method, path, name, direct, definitionIndex, severity, code, includeVirtual, fields, fieldScope, depth = Math.Clamp(depth, 1, method == "pp_dependencies" ? 64 : method == "pp_macro_dependencies" ? 16 : 5), offset = Math.Max(0, offset), limit = Math.Clamp(limit, 1, 100) };
                 // Pure, deterministic queries only. Diagnostics and indexes
                 // with hit counters are not cached at the host layer.
                 string? cacheKey=method is "context" or "proc" or "subtypes" or "overrides" or "var_context" or "var_list" or

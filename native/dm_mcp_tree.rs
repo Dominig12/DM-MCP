@@ -998,6 +998,23 @@ fn query<'a>(ctx: &'a dm::Context, tree: &'a ObjectTree, q: &Value, errors: usiz
             if method=="overrides" && ty.get_proc(name).is_none() {
                 return Err(format!("No inherited or declared proc {name} on {path}"));
             }
+            let fields:Vec<&str>=match q.get("fields"){
+                None|Some(Value::Null)=>Vec::new(),
+                Some(Value::Array(values))=>{
+                    if values.len()>8{return Err("At most 8 projection fields".into());}
+                    let mut unique=HashSet::new();
+                    let mut fields=Vec::new();
+                    for value in values{
+                        let field=value.as_str().ok_or("Expected variable name string")?;
+                        if field.trim().is_empty()||field.len()>512||!unique.insert(field){return Err("Invalid or duplicate projection field".into());}
+                        fields.push(field);
+                    }
+                    fields
+                },
+                _=>return Err("Expected projection field array".into()),
+            };
+            let scope=q["fieldScope"].as_str().unwrap_or("effective");
+            if !matches!(scope,"effective"|"local"|"declared"){return Err("Invalid fieldScope".into());}
             let mut matches=BTreeMap::new();
             for t in tree.iter_types() {
                 if t.is_root() || t.path==path { continue; }
@@ -1013,8 +1030,29 @@ fn query<'a>(ctx: &'a dm::Context, tree: &'a ObjectTree, q: &Value, errors: usiz
                     "parentType":t.parent_type_without_root().map(|p|p.path.clone()),"location":loc(ctx,t.location)})};
                 matches.insert(t.path.clone(),item);
             }
-            json!({"path":path,"symbolId":position_index::type_id(&ty.path),
-                "name":if method=="overrides"{Some(name)}else{None},"matches":page(matches.into_values().collect(),offset,limit)})
+            if method=="subtypes"&&!fields.is_empty(){
+                let total=matches.len();
+                let start=offset.min(total);
+                let mut items=Vec::new();
+                let mut bytes=0;
+                // Resolve only the requested page, never materialize every descendant's constants.
+                for (type_path,mut item) in matches.into_iter().skip(start).take(limit){
+                    let subtype=tree.find(&type_path).ok_or("Subtype disappeared from retained tree")?;
+                    item["fields"]=constant_values::project_fields(ctx,subtype,&fields,scope)?;
+                    let cost=item.to_string().len();
+                    if bytes+cost>100_000{break;}
+                    bytes+=cost;
+                    items.push(item);
+                }
+                let end=start+items.len();
+                json!({"path":path,"symbolId":position_index::type_id(&ty.path),"fields":fields,"fieldScope":scope,
+                    "coverage":"Static initial values from retained Object Tree, not runtime state. Missing, outside scope and not evaluated are distinct. Compound values can be symbolic or truncated.",
+                    "matches":{"total":total,"offset":start,"nextOffset":if end<total&&end>start{Some(end)}else{None},
+                        "oversizedItem":end==start&&start<total,"items":items}})
+            }else{
+                json!({"path":path,"symbolId":position_index::type_id(&ty.path),
+                    "name":if method=="overrides"{Some(name)}else{None},"matches":page(matches.into_values().collect(),offset,limit)})
+            }
         },
         _=>return Err("Unknown graph method".into()),
     };

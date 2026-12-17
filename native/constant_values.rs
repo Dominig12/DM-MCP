@@ -80,6 +80,35 @@ fn definition(ctx:&dm::Context,t:TypeRef<'_>,v:&TypeVar,symbol_id:Option<&str>)-
         "state":if c.is_some(){"available"}else{"not_evaluated"},
         "initialValue":c.map(value)})
 }
+// Compact projection reuses the same hierarchy and constant representation as var_context.
+pub(super) fn project_fields(ctx:&dm::Context,ty:TypeRef<'_>,fields:&[&str],scope:&str)->Result<Value,String>{
+    let types=hierarchy(ty)?;
+    let mut result=Vec::with_capacity(fields.len());
+    for &name in fields{
+        let defs:Vec<_>=types.iter().filter_map(|&t|t.get().vars.get(name).map(|v|(t,v))).collect();
+        let declaration=defs.iter().find_map(|&(t,v)|v.declaration.as_ref().map(|d|(t,d)));
+        let selected=defs.first().copied().filter(|(t,v)|match scope{
+            "effective"=>true,
+            "local"=>t.path==ty.path,
+            "declared"=>t.path==ty.path&&v.declaration.is_some(),
+            _=>false,
+        });
+        let Some((t,v))=selected else{
+            result.push(json!({"name":name,"state":if defs.is_empty(){"missing"}else{"outside_scope"}}));
+            continue;
+        };
+        let symbol_id=declaration.and_then(|(_,d)|super::position_index::declaration_id("var",name,&loc(ctx,d.location)));
+        let mut row=definition(ctx,t,v,symbol_id.as_deref());
+        row["name"]=json!(name);
+        row["declarationOwner"]=json!(declaration.map(|(t,_)|owner(t)));
+        // A single large compound constant must not make the entire page unpageable.
+        if row["initialValue"].to_string().len()>6000{
+            row["initialValue"]=json!({"data":{"kind":"truncated"},"truncated":true});
+        }
+        result.push(row);
+    }
+    Ok(json!(result))
+}
 pub(super) fn evaluate(expression:&str)->Result<Value,String>{
     if expression.is_empty()||expression.len()>4096{return Err("Expected a nonempty context-free DM expression of at most 4096 UTF-8 bytes".into());}
     // This is the upstream context-free constant folder, not a VM or compiler run.

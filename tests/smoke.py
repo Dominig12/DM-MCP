@@ -275,6 +275,26 @@ try:
     assert val["definitions"]["total"] == 2, val
     assert all(v["symbolId"] == val["symbolId"] for v in val["definitions"]["items"]), val
     assert val["definitions"]["items"][1]["initialValue"]["data"]["value"] == 4, val
+    projection = call(1740,"dm_find_subtypes",dict(path="/datum/dm_mcp_values",fields=["amount","mask","dm_mcp_missing_projection"],limit=100))
+    child = next(v for v in projection["matches"]["items"] if v["path"]=="/datum/dm_mcp_values/child")
+    projected = {v["name"]:v for v in child["fields"]}
+    assert projected["amount"]["owner"]==val["effective"]["owner"] and projected["amount"]["initialValue"]==val["effective"]["initialValue"],projection
+    assert projected["amount"]["symbolId"]==val["symbolId"] and projected["amount"]["declarationOwner"]=="/datum/dm_mcp_values",projection
+    assert projected["mask"]["owner"]=="/datum/dm_mcp_values" and projected["mask"]["initialValue"]["data"]["value"]==10,projection
+    assert projected["dm_mcp_missing_projection"]["state"]=="missing",projection
+    local = call(1741,"dm_find_subtypes",dict(path="/datum/dm_mcp_values",fields=["amount","mask"],fieldScope="local"))
+    local_fields={v["name"]:v for v in next(v for v in local["matches"]["items"] if v["path"]==child["path"])["fields"]}
+    assert local_fields["amount"]["state"]=="available" and local_fields["mask"]["state"]=="outside_scope",local
+    declared = call(1742,"dm_find_subtypes",dict(path="/datum/dm_mcp_values",fields=["amount"],fieldScope="declared"))
+    assert next(v for v in declared["matches"]["items"] if v["path"]==child["path"])["fields"][0]["state"]=="outside_scope",declared
+    paged = call(1743,"dm_find_subtypes",dict(path="/datum/dm_mcp_values",fields=projection["fields"],limit=1,expectedRevision=projection["revision"]))
+    assert paged["matches"]["items"]==projection["matches"]["items"][:1] and paged["matches"]["total"]==projection["matches"]["total"],paged
+    stale = call(1744,"dm_find_subtypes",dict(path="/datum/dm_mcp_values",fields=["amount"],expectedRevision=projection["revision"]+1))
+    assert "error" in stale,stale
+    reparented_projection = call(1745,"dm_find_subtypes",dict(path="/datum/dm_mcp_probe",direct=True,fields=["value"]))
+    assert reparented_projection["matches"]["items"][0]["path"]=="/datum/dm_mcp_reparented",reparented_projection
+    invalid_projection=request(1746,"tools/call",dict(name="dm_find_subtypes",arguments=dict(path="/datum/dm_mcp_values",fields=["amount","amount"])))
+    assert invalid_projection.get("isError"),invalid_projection
     constants = call(241, "dm_list_variables", dict(path="/datum/dm_mcp_values/child", onlyConst=True, query="mask"))
     assert constants["variables"]["total"] == 1, constants
     assert constants["variables"]["items"][0]["symbolId"], constants
