@@ -1019,6 +1019,15 @@ fn query<'a>(ctx: &'a dm::Context, tree: &'a ObjectTree, q: &Value, errors: usiz
             let sort_field=q["sortField"].as_str();
             if sort_field.is_some_and(|s|s.trim().is_empty()||s.len()>512){return Err("Invalid sortField".into());}
             let descending=q["descending"].as_bool().unwrap_or(false);
+            let mode=q["subtypeMode"].as_str().unwrap_or("rows");
+            let group_field=q["groupField"].as_str();
+            let aggregate_field=q["aggregateField"].as_str();
+            if !matches!(mode,"rows"|"count")||[group_field,aggregate_field].into_iter().flatten().any(|s|s.trim().is_empty()||s.len()>512)
+                ||(mode=="rows"&&(group_field.is_some()||aggregate_field.is_some()))
+                ||(mode=="count"&&(method!="subtypes"||!fields.is_empty()||sort_field.is_some()||descending)){
+                return Err("Invalid subtype count mode or fields".into());
+            }
+            let mut counts=constant_values::SubtypeCounts::default();
             let mut unknown=vec![0;filters.len()];
             let mut descendants=0usize;
             let mut matches=BTreeMap::new();
@@ -1033,13 +1042,27 @@ fn query<'a>(ctx: &'a dm::Context, tree: &'a ObjectTree, q: &Value, errors: usiz
                 descendants+=1;
                 let (selected,key)=constant_values::select(t,&filters,sort_field,scope,&mut unknown)?;
                 if !selected{continue;}
+                if mode=="count"{
+                    counts.add(t,scope,group_field,aggregate_field)?;
+                    continue;
+                }
                 let item=if method=="overrides" {
                     let Some(v)=member(ctx,t,name,true) else {continue;}; v
                 } else {json!({"path":t.path,"symbolId":position_index::type_id(&t.path),
                     "parentType":t.parent_type_without_root().map(|p|p.path.clone()),"location":loc(ctx,t.location)})};
                 matches.insert(t.path.clone(),(item,key));
             }
-            if method=="subtypes"&&(!fields.is_empty()||!filters.is_empty()||sort_field.is_some()){
+            if mode=="count"{
+                let mut result=counts.result(group_field,aggregate_field,offset,limit);
+                result["path"]=json!(path);
+                result["symbolId"]=json!(position_index::type_id(&ty.path));
+                result["mode"]=json!(mode);
+                result["fieldScope"]=json!(scope);
+                result["descendantsScanned"]=json!(descendants);
+                result["filterUnknownCounts"]=json!(unknown);
+                result["coverage"]=json!("Counts cover matching descendants of the retained Object Tree. Numeric statistics include only finite numeric initial values; other values are excluded. Group keys are strict scalars or state buckets; strings over 4096 UTF-8 bytes and non-scalars use explicit buckets. No runtime values.");
+                result
+            }else if method=="subtypes"&&(!fields.is_empty()||!filters.is_empty()||sort_field.is_some()){
                 let total=matches.len();
                 let start=offset.min(total);
                 let mut items=Vec::new();

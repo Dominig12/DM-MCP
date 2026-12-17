@@ -232,8 +232,8 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> ChangeImpact(string path, string name, int? definitionIndex = null, int depth = 2, int maxAffected = 30, bool includeStaticCandidates = true, bool includeVirtual = false, long? expectedRevision = null, CancellationToken cancellationToken = default)
         => workspace.Graph("impact", path, name, includeStaticCandidates, 0, maxAffected, cancellationToken, definitionIndex, depth, expectedRevision: expectedRevision, includeVirtual: includeVirtual);
 
-    [McpServerTool(Name = "dm_find_subtypes"), Description("Find actual semantic descendants (including parent_type reparenting), not lexical path prefixes. Set direct=true for immediate children. Optional fields (up to 8 distinct variable names) project static initial values, owner and declaration in the same revision. fieldScope: effective (inherited or overridden), local (own declaration or override), declared (own declarations only). Missing and not-evaluated values are explicit. Up to 8 AND filters: field, op (eq/ne/lt/le/gt/ge/state), value (number/string/null, or state name). Unknown/incompatible scalar comparisons do not match. sortField orders numbers, strings and null, then unknown/compound values; descending reverses known ordering only. Path breaks ties. Page by offset and expectedRevision; no runtime execution.")]
-    public Task<string> Subtypes(string path, bool direct = false, int offset = 0, int limit = 30, long? expectedRevision = null, string[]? fields = null, string fieldScope = "effective", SubtypeFilter[]? filters = null, string? sortField = null, bool descending = false, CancellationToken cancellationToken = default)
+    [McpServerTool(Name = "dm_find_subtypes"), Description("Find actual semantic descendants (including parent_type reparenting), not lexical path prefixes. Set direct=true for immediate children. Optional fields (up to 8 distinct variable names) project static initial values, owner and declaration in the same revision. fieldScope: effective (inherited or overridden), local (own declaration or override), declared (own declarations only). Missing and not-evaluated values are explicit. Up to 8 AND filters: field, op (eq/ne/lt/le/gt/ge/state), value (number/string/null, or state name). Unknown/incompatible scalar comparisons do not match. sortField orders numbers, strings and null, then unknown/compound values; descending reverses known ordering only. Path breaks ties. mode=count skips row materialization; optional groupField groups by scalar value or explicit unknown state, aggregateField computes numeric count/sum/min/max/mean over selected descendants and each group. Count groups are ordered by count descending, then deterministic key. Page by offset and expectedRevision; no runtime execution.")]
+    public Task<string> Subtypes(string path, bool direct = false, int offset = 0, int limit = 30, long? expectedRevision = null, string[]? fields = null, string fieldScope = "effective", SubtypeFilter[]? filters = null, string? sortField = null, bool descending = false, string mode = "rows", string? groupField = null, string? aggregateField = null, CancellationToken cancellationToken = default)
     {
         if(fieldScope is not ("effective" or "local" or "declared"))
             throw new ArgumentException("fieldScope must be effective, local or declared.");
@@ -246,7 +246,14 @@ public sealed class DmTools(Workspace workspace)
             throw new ArgumentException("Specify at most 8 scalar filters with valid fields/operators and values.");
         if(sortField is not null && (string.IsNullOrWhiteSpace(sortField)||sortField.Length>128))
             throw new ArgumentException("Invalid sortField.");
-        return workspace.Graph("subtypes", path, null, direct, offset, limit, cancellationToken, expectedRevision: expectedRevision, fields: fields, fieldScope: fieldScope, filters: filters, sortField: sortField, descending: descending);
+        if(mode is not ("rows" or "count"))
+            throw new ArgumentException("mode must be rows or count.");
+        if(new[]{groupField,aggregateField}.Any(f=>f is not null&&(string.IsNullOrWhiteSpace(f)||f.Length>128)))
+            throw new ArgumentException("Invalid groupField or aggregateField.");
+        if(mode=="rows"&&(groupField is not null||aggregateField is not null) ||
+            mode=="count"&&(fields is {Length:>0}||sortField is not null||descending))
+            throw new ArgumentException("groupField/aggregateField require count mode; row projection and sorting require rows mode.");
+        return workspace.Graph("subtypes", path, null, direct, offset, limit, cancellationToken, expectedRevision: expectedRevision, fields: fields, fieldScope: fieldScope, filters: filters, sortField: sortField, descending: descending, subtypeMode: mode, groupField: groupField, aggregateField: aggregateField);
     }
 
     [McpServerTool(Name = "dm_find_overrides"), Description("Find descendant types that define the named inherited procedure. Reports locations and same-type definition counts; does not resolve runtime dispatch.")]

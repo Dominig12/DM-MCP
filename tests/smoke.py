@@ -309,6 +309,25 @@ try:
     assert unknown_filter["matches"]["total"]==0 and unknown_filter["filterUnknownCounts"]==[4],unknown_filter
     invalid_filter=call(1752,"dm_find_subtypes",dict(path="/datum/dm_mcp_values",filters=[dict(field="amount",op="state",value="bogus")]))
     assert "error" in invalid_filter,invalid_filter
+    count=call(1753,"dm_find_subtypes",dict(path="/datum/dm_mcp_values",mode="count",filters=filter_args["filters"]))
+    assert count["matchedCount"]==2 and count["descendantsScanned"]==4 and "matches" not in count,count
+    aggregate=call(1754,"dm_find_subtypes",dict(path="/datum/dm_mcp_values",mode="count",aggregateField="amount",groupField="mask"))
+    assert aggregate["matchedCount"]==4 and aggregate["aggregate"]==dict(numericCount=3,excludedCount=1,sum=14,min=2,max=8,mean=14/3),aggregate
+    assert aggregate["groups"]["total"]==1 and aggregate["groups"]["items"][0]["count"]==4,aggregate
+    assert aggregate["groups"]["items"][0]["key"]["value"]==10 and aggregate["groups"]["items"][0]["aggregate"]==aggregate["aggregate"],aggregate
+    group_args=dict(path="/datum/dm_mcp_values",mode="count",groupField="amount",fieldScope="local")
+    grouped_values=call(1755,"dm_find_subtypes",group_args)
+    assert grouped_values["groups"]["total"]==4 and sum(v["count"] for v in grouped_values["groups"]["items"])==4,grouped_values
+    assert any(v["key"]["state"]=="outside_scope" for v in grouped_values["groups"]["items"]),grouped_values
+    group_page=call(1756,"dm_find_subtypes",dict(group_args,limit=1,offset=1,expectedRevision=grouped_values["revision"]))
+    assert group_page["groups"]["items"]==grouped_values["groups"]["items"][1:2] and group_page["groups"]["nextOffset"]==2,group_page
+    absent=call(1757,"dm_find_subtypes",dict(path="/datum/dm_mcp_values",mode="count",groupField="nonexistent",aggregateField="nonexistent"))
+    assert absent["groups"]["items"][0]["key"]["state"]=="missing" and absent["groups"]["items"][0]["count"]==4,absent
+    assert absent["aggregate"]==dict(numericCount=0,excludedCount=4,sum=None,min=None,max=None,mean=None),absent
+    empty_count=call(1758,"dm_find_subtypes",dict(path="/datum/dm_mcp_values",mode="count",aggregateField="amount",filters=[dict(field="amount",op="gt",value=100)]))
+    assert empty_count["matchedCount"]==0 and empty_count["aggregate"]["sum"] is None,empty_count
+    invalid_count=request(1759,"tools/call",dict(name="dm_find_subtypes",arguments=dict(path="/datum/dm_mcp_values",mode="count",fields=["amount"])))
+    assert invalid_count.get("isError"),invalid_count
     constants = call(241, "dm_list_variables", dict(path="/datum/dm_mcp_values/child", onlyConst=True, query="mask"))
     assert constants["variables"]["total"] == 1, constants
     assert constants["variables"]["items"][0]["symbolId"], constants

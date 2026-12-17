@@ -184,6 +184,86 @@ pub(super) fn sort_compare(a:Option<Scalar<'_>>,b:Option<Scalar<'_>>,descending:
         (Some(_),None)=>Less,(None,Some(_))=>Greater,(None,None)=>Equal,
     }
 }
+// Aggregate native scalar values, not the potentially truncated JSON projection.
+// Group keys borrow strings from the retained Object Tree; no copies per descendant.
+#[derive(Clone,Copy,PartialEq,Eq,PartialOrd,Ord)]
+enum GroupKey<'a>{ Number(u64), Text(&'a str), Null, Unknown(&'static str) }
+impl<'a> GroupKey<'a>{
+    fn from_field(state:&'static str,scalar:Option<Scalar<'a>>)->Self{
+        match scalar{
+            Some(Scalar::Number(n))=>GroupKey::Number(if n==0.0{0}else{n.to_bits()}),
+            Some(Scalar::Text(s)) if s.len()<=4096=>GroupKey::Text(s),
+            Some(Scalar::Text(_))=>GroupKey::Unknown("oversized_string"),
+            Some(Scalar::Null)=>GroupKey::Null,
+            None=>GroupKey::Unknown(if state=="available"{"non_scalar"}else{state}),
+        }
+    }
+    fn json(self)->Value{
+        match self{
+            Self::Number(bits)=>json!({"state":"available","kind":"number","value":f64::from_bits(bits)}),
+            Self::Text(s)=>json!({"state":"available","kind":"string","value":s}),
+            Self::Null=>json!({"state":"available","kind":"null","value":null}),
+            Self::Unknown(state)=>json!({"state":state}),
+        }
+    }
+}
+#[derive(Default)]
+struct Statistics{count:usize,numeric_count:usize,sum:f64,min:Option<f64>,max:Option<f64>}
+impl Statistics{
+    fn add(&mut self,scalar:Option<Scalar<'_>>){
+        self.count+=1;
+        if let Some(Scalar::Number(n))=scalar{
+            self.numeric_count+=1;self.sum+=n;
+            self.min=Some(self.min.map_or(n,|v|v.min(n)));
+            self.max=Some(self.max.map_or(n,|v|v.max(n)));
+        }
+    }
+    fn json(&self)->Value{
+        json!({"numericCount":self.numeric_count,"excludedCount":self.count-self.numeric_count,
+            "sum":(self.numeric_count>0).then_some(self.sum),"min":self.min,"max":self.max,
+            "mean":(self.numeric_count>0).then(||self.sum/self.numeric_count as f64)})
+    }
+}
+#[derive(Default)]
+pub(super) struct SubtypeCounts<'a>{all:Statistics,groups:BTreeMap<GroupKey<'a>,Statistics>}
+impl<'a> SubtypeCounts<'a>{
+    pub(super) fn add(&mut self,ty:TypeRef<'a>,scope:&str,group_field:Option<&str>,aggregate_field:Option<&str>)->Result<(),String>{
+        if group_field.is_none()&&aggregate_field.is_none(){self.all.add(None);return Ok(());}
+        let types=hierarchy(ty)?;
+        let aggregate=aggregate_field.and_then(|name|field(ty,&types,name,scope).1);
+        self.all.add(aggregate);
+        if let Some(name)=group_field{
+            let (state,scalar)=field(ty,&types,name,scope);
+            let key=GroupKey::from_field(state,scalar);
+            if self.groups.len()>=20_000&&!self.groups.contains_key(&key){return Err("Group capacity exceeded; narrow the subtype query".into());}
+            self.groups.entry(key).or_default().add(aggregate);
+        }
+        Ok(())
+    }
+    pub(super) fn result(self,group_field:Option<&str>,aggregate_field:Option<&str>,offset:usize,limit:usize)->Value{
+        let mut result=json!({"matchedCount":self.all.count,"groupField":group_field,"aggregateField":aggregate_field});
+        if aggregate_field.is_some(){result["aggregate"]=self.all.json();}
+        if group_field.is_some(){
+            let mut groups:Vec<_>=self.groups.into_iter().collect();
+            groups.sort_by(|(ak,a),(bk,b)|b.count.cmp(&a.count).then_with(||ak.cmp(bk)));
+            let total=groups.len();
+            let start=offset.min(total);
+            let mut bytes=0;
+            let mut items=Vec::new();
+            for (key,stats) in groups.into_iter().skip(start).take(limit){
+                let mut row=json!({"key":key.json(),"count":stats.count});
+                if aggregate_field.is_some(){row["aggregate"]=stats.json();}
+                let cost=row.to_string().len();
+                if bytes+cost>100_000{break;}
+                bytes+=cost;items.push(row);
+            }
+            let end=start+items.len();
+            result["groups"]=json!({"total":total,"offset":start,"nextOffset":if end<total&&end>start{Some(end)}else{None},
+                "oversizedItem":end==start&&start<total,"items":items});
+        }
+        result
+    }
+}
 // Compact projection reuses the same hierarchy and constant representation as var_context.
 pub(super) fn project_fields(ctx:&dm::Context,ty:TypeRef<'_>,fields:&[&str],scope:&str)->Result<Value,String>{
     let types=hierarchy(ty)?;
