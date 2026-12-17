@@ -117,6 +117,28 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         result=request("tools/call",dict(name=tool,arguments=args))
         assert not result.get("isError"),result
         return json.loads(result["content"][0]["text"])
+    def restart_host(extra_env=None):
+        global p,q
+        if p.poll() is None:
+            p.stdin.close()
+            try:p.wait(timeout=10)
+            except subprocess.TimeoutExpired:p.kill();p.wait(timeout=5)
+        host_env=dict(env)
+        host_env.pop("DM_MCP_TEST_CRASH_AFTER_REFACTOR_WRITES",None)
+        if extra_env:host_env.update(extra_env)
+        p=subprocess.Popen([exe],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,encoding="utf-8",env=host_env)
+        q=queue.Queue()
+        threading.Thread(target=reader,args=(p,q),daemon=True).start()
+        request("initialize",dict(protocolVersion="2025-03-26",capabilities={},clientInfo=dict(name="recovery",version="1")))
+        p.stdin.write(json.dumps(dict(jsonrpc="2.0",method="notifications/initialized"))+"\n");p.stdin.flush()
+    def run_tool_expecting_crash(tool,args):
+        p.stdin.write(json.dumps(dict(jsonrpc="2.0",id=900000,method="tools/call",
+            params=dict(name=tool,arguments=args)))+"\n");p.stdin.flush()
+        try:code=p.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            p.kill();p.wait(timeout=5)
+            raise AssertionError("fault-injected host did not terminate")
+        assert code!=0,"fault-injected host exited successfully"
     try:
         request("initialize",dict(protocolVersion="2025-03-26",capabilities={},clientInfo=dict(name="navigation",version="1")))
         p.stdin.write(json.dumps(dict(jsonrpc="2.0",method="notifications/initialized"))+"\n");p.stdin.flush()
@@ -2202,7 +2224,70 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
             acknowledgePartialRename=True,semanticValidationId=semantic["id"])
         assert long_apply["status"]=="precondition_failed" and not long_apply["writesPerformed"],long_apply
         assert (root/"long_origin.dm").read_bytes()==long_before
-        print("Native navigation, reviewed rename, signature and type move application, multi-file recovery, fail-closed origin and single residency passed",flush=True)
+        # Real process-death recovery: kill the host immediately after the
+        # first completed file move in a two-file persistent transaction.
+        # The second file must remain untouched and the restarted host must
+        # expose the mixed state and restore both exact originals.
+        restart_host({"DM_MCP_TEST_CRASH_AFTER_REFACTOR_WRITES":"1"})
+        forward_plan=strict_plan("strict_multi_value","strict_crash_forward",referenceFiles=["other.dm"])
+        forward_ids=[e["id"] for e in forward_plan["edits"]]
+        forward_validation=call("dm_validate_rename_patch",planId=forward_plan["id"],editIds=forward_ids)
+        assert forward_validation["status"]=="text_preconditions_verified" and len(forward_validation["files"])==2,forward_validation
+        assert forward_validation["semanticValidation"]["eligible"],forward_validation
+        forward_hashes={f["file"]:f["afterSha256"] for f in forward_validation["files"]}
+        forward_before={f:(root/f).read_bytes() for f in forward_hashes}
+        assert call("dm_refactor_recovery_status")["status"]=="empty"
+        run_tool_expecting_crash("dm_apply_rename_transaction",dict(
+            planId=forward_plan["id"],editIds=forward_ids,expectedAfterHashes=forward_hashes,
+            acknowledgePartialRename=True,semanticValidationId=forward_validation["semanticValidation"]["id"]))
+        forward_updated=[f for f in forward_hashes if hashlib.sha256((root/f).read_bytes()).hexdigest()==forward_hashes[f]]
+        assert len(forward_updated)==1,forward_updated
+        restart_host()
+        state=call("dm_refactor_recovery_status")
+        assert state["status"]=="partially_applied" and state["rollbackId"],state
+        rows={r["file"]:r["status"] for r in state["files"]}
+        assert rows[forward_updated[0]]=="applied_present",rows
+        assert [r["status"] for r in state["files"] if r["file"]!=forward_updated[0]]==["original_present"],rows
+        restored=call("dm_refactor_rollback",rollbackId=state["rollbackId"],expectedRevision=state["currentRevision"],acknowledgeRollback=True)
+        assert restored["status"]=="rolled_back" and restored["restoredFiles"]==1,restored
+        assert all((root/f).read_bytes()==v for f,v in forward_before.items())
+        assert call("dm_refactor_recovery_status")["status"]=="original_present"
+        assert call("dm_refactor_recovery_discard",rollbackId=state["rollbackId"],acknowledgeDiscard=True)["status"]=="discarded"
+        assert call("dm_refactor_recovery_status")["status"]=="empty"
+        # Also interrupt rollback itself after one restored file. The
+        # retained receipt must allow an explicit retry to restore the
+        # remaining applied file without losing either original byte.
+        rollback_plan=strict_plan("strict_multi_value","strict_crash_rollback",referenceFiles=["other.dm"])
+        rollback_ids=[e["id"] for e in rollback_plan["edits"]]
+        rollback_validation=call("dm_validate_rename_patch",planId=rollback_plan["id"],editIds=rollback_ids)
+        assert rollback_validation["semanticValidation"]["eligible"],rollback_validation
+        rollback_hashes={f["file"]:f["afterSha256"] for f in rollback_validation["files"]}
+        rollback_before={f:(root/f).read_bytes() for f in rollback_hashes}
+        applied=call("dm_apply_rename_transaction",planId=rollback_plan["id"],editIds=rollback_ids,
+            expectedAfterHashes=rollback_hashes,acknowledgePartialRename=True,
+            semanticValidationId=rollback_validation["semanticValidation"]["id"])
+        assert applied["status"]=="applied" and applied["replacedFiles"]==2,applied
+        rollback_id=applied["rollbackId"]
+        assert all(hashlib.sha256((root/f).read_bytes()).hexdigest()==h for f,h in rollback_hashes.items())
+        restart_host({"DM_MCP_TEST_CRASH_AFTER_REFACTOR_WRITES":"1"})
+        state=call("dm_refactor_recovery_status")
+        assert state["status"]=="applied_present" and state["rollbackId"]==rollback_id,state
+        run_tool_expecting_crash("dm_refactor_rollback",dict(rollbackId=rollback_id,
+            expectedRevision=state["currentRevision"],acknowledgeRollback=True))
+        rollback_restored=[f for f in rollback_hashes if (root/f).read_bytes()==rollback_before[f]]
+        rollback_left=[f for f in rollback_hashes if f not in rollback_restored]
+        assert len(rollback_restored)==1 and len(rollback_left)==1,(rollback_restored,rollback_left)
+        assert hashlib.sha256((root/rollback_left[0]).read_bytes()).hexdigest()==rollback_hashes[rollback_left[0]]
+        restart_host()
+        state=call("dm_refactor_recovery_status")
+        assert state["status"]=="partially_applied" and state["rollbackId"]==rollback_id,state
+        retried=call("dm_refactor_rollback",rollbackId=rollback_id,expectedRevision=state["currentRevision"],acknowledgeRollback=True)
+        assert retried["status"]=="rolled_back" and retried["restoredFiles"]==1,retried
+        assert all((root/f).read_bytes()==v for f,v in rollback_before.items())
+        assert call("dm_refactor_recovery_status")["status"]=="original_present"
+        assert call("dm_refactor_recovery_discard",rollbackId=rollback_id,acknowledgeDiscard=True)["status"]=="discarded"
+        assert call("dm_refactor_recovery_status")["status"]=="empty"
+        print("Native navigation, reviewed rename, signature and type move application, multi-file recovery, fail-closed origin, real crash recovery and single residency passed",flush=True)
     finally:
         if p.poll() is None:
             p.stdin.close()

@@ -17,6 +17,12 @@ internal sealed class RefactoringTransaction(Workspace workspace)
     internal sealed record Application(WriteOutcome outcome,string rollbackId,bool persistent);
     internal static bool WriteEnabled=>Environment.GetEnvironmentVariable("DM_MCP_ALLOW_REFACTOR_WRITE")=="1";
     internal bool PersistentRecovery=>journal.Enabled;
+    // Operator-only test fault injection. No MCP request can set environment
+    // variables; the crash is honored only for a persistent journal so the
+    // recovery tests exercise the real write-ahead protocol.
+    private static readonly int TestCrashAfterWrites=
+        int.TryParse(Environment.GetEnvironmentVariable("DM_MCP_TEST_CRASH_AFTER_REFACTOR_WRITES"),out var crashAfter)&&
+        crashAfter is >=1 and <=RenameRecoveryJournal.MaxFiles?crashAfter:0;
     private Task<byte[]> Read(string file,CancellationToken token)=>RefactoringText.ReadTransaction(workspace,file,token);
     private static string Hash(byte[] bytes)=>RefactoringText.Hash(bytes);
 
@@ -100,6 +106,14 @@ internal sealed class RefactoringTransaction(Workspace workspace)
                     ct.ThrowIfCancellationRequested();
                     File.Move(item.temp,item.full,true);
                     written++;
+                    if(lease is not null&&written==TestCrashAfterWrites)
+                    {
+                        // Simulate an abrupt process death after a completed
+                        // file replacement. The persisted receipt already
+                        // exists and the remaining files are untouched.
+                        System.Diagnostics.Process.GetCurrentProcess().Kill();
+                        Thread.Sleep(Timeout.Infinite);
+                    }
                     undo=save;
                     workspace.Invalidate();
                     SourcesReplaced?.Invoke();
