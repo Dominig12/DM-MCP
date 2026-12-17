@@ -6,6 +6,43 @@ def kill_pid(pid):
         subprocess.run(["taskkill","/F","/PID",str(pid)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
     else:
         os.kill(pid,signal.SIGKILL)
+def suspend_pid(pid):
+    if os.name=="nt":
+        import ctypes
+        kernel=ctypes.windll.kernel32
+        ntdll=ctypes.windll.ntdll
+        kernel.OpenProcess.argtypes=[ctypes.c_uint32,ctypes.c_int,ctypes.c_uint32]
+        kernel.OpenProcess.restype=ctypes.c_void_p
+        kernel.CloseHandle.argtypes=[ctypes.c_void_p]
+        kernel.CloseHandle.restype=ctypes.c_int
+        ntdll.NtSuspendProcess.argtypes=[ctypes.c_void_p]
+        ntdll.NtSuspendProcess.restype=ctypes.c_long
+        handle=kernel.OpenProcess(0x0800,False,pid)
+        if not handle:raise OSError("OpenProcess failed for worker "+str(pid))
+        try:
+            status=ntdll.NtSuspendProcess(handle)
+            if status!=0:raise OSError("NtSuspendProcess failed with status "+str(status))
+        finally:kernel.CloseHandle(handle)
+    else:
+        os.kill(pid,signal.SIGSTOP)
+def process_alive(pid):
+    if os.name=="nt":
+        result=subprocess.run(["tasklist","/FO","CSV","/NH","/FI","PID eq "+str(pid)],
+            capture_output=True,text=True)
+        return ('"'+str(pid)+'"') in result.stdout
+    try:
+        os.kill(pid,0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+def wait_process_dead(pid,timeout=5):
+    deadline=time.monotonic()+timeout
+    while time.monotonic()<deadline:
+        if not process_alive(pid):return
+        time.sleep(.05)
+    raise AssertionError("worker process remained alive: "+str(pid))
 with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as journal_dir:
     root=Path(temp)
     (root/"probe.dme").write_text('#include "probe.dm"\n#include "other.dm"\n',encoding="utf-8")
@@ -2378,6 +2415,60 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert "error" not in recovered_timed_map and recovered_timed_map["tileCount"]==1,recovered_timed_map
         recovered_map_status=call("dm_index_status")
         assert recovered_map_status["resourceStarts"]==2 and recovered_map_status["resourceAlive"],recovered_map_status
+        # A genuinely wedged native semantic process (OS-suspended, not a
+        # host-side hook) must hit the bounded timeout and be terminated before
+        # the structured error is returned.
+        restart_host()
+        suspended_warm=call("dm_search_symbols",query="long_origin")
+        assert suspended_warm.get("backend")=="native" and "error" not in suspended_warm,suspended_warm
+        suspended_pid=call("dm_get_performance")["processes"]["semanticWorker"]["pid"]
+        suspended_starts=call("dm_index_status")["graphStarts"]
+        suspend_pid(suspended_pid)
+        wedged_semantic=call("dm_get_diagnostics",mode="parse",timeoutSeconds=1)
+        assert wedged_semantic.get("timedOut") is True and wedged_semantic.get("workerTimedOut") is True,wedged_semantic
+        assert "Native semantic worker query timed out after 1s" in wedged_semantic["error"],wedged_semantic
+        wait_process_dead(suspended_pid)
+        wedged_semantic_status=call("dm_index_status")
+        assert wedged_semantic_status["graphStarts"]==suspended_starts and wedged_semantic_status["graphDirty"],wedged_semantic_status
+        assert call("dm_get_performance")["processes"]["semanticWorker"] is None
+        after_wedged_semantic=call("dm_search_symbols",query="long_origin")
+        assert after_wedged_semantic.get("backend")=="native" and "error" not in after_wedged_semantic,after_wedged_semantic
+        after_wedged_semantic_status=call("dm_index_status")
+        assert after_wedged_semantic_status["graphStarts"]==suspended_starts+1 and not after_wedged_semantic_status["graphDirty"],after_wedged_semantic_status
+        assert call("dm_get_performance")["processes"]["semanticWorker"]["pid"]!=suspended_pid
+        # The same real OS-level wedge test for an independently suspended
+        # resource worker using a one-second test timeout.
+        restart_host({"DM_MCP_TEST_RESOURCE_TIMEOUT_SECONDS":"1"})
+        warm_map=call("dm_get_map_info",file="type_move_transaction.dmm",limit=1)
+        assert "error" not in warm_map and warm_map["tileCount"]==1,warm_map
+        suspended_resource_pid=call("dm_get_performance")["processes"]["resourceWorker"]["pid"]
+        suspended_resource_starts=call("dm_index_status")["resourceStarts"]
+        suspend_pid(suspended_resource_pid)
+        wedged_resource=call("dm_get_map_info",file="type_move_transaction.dmm",limit=1)
+        assert "error" in wedged_resource and wedged_resource.get("timedOut") is True and wedged_resource.get("workerTimedOut") is True,wedged_resource
+        assert "Native resource worker query timed out" in wedged_resource["error"],wedged_resource
+        wait_process_dead(suspended_resource_pid)
+        wedged_resource_status=call("dm_index_status")
+        assert wedged_resource_status["resourceStarts"]==suspended_resource_starts and not wedged_resource_status["resourceAlive"],wedged_resource_status
+        assert call("dm_get_performance")["processes"]["resourceWorker"] is None
+        after_wedged_resource=call("dm_get_map_info",file="type_move_transaction.dmm",limit=1)
+        assert "error" not in after_wedged_resource and after_wedged_resource["tileCount"]==1,after_wedged_resource
+        after_wedged_resource_status=call("dm_index_status")
+        assert after_wedged_resource_status["resourceStarts"]==suspended_resource_starts+1 and after_wedged_resource_status["resourceAlive"],after_wedged_resource_status
+        assert call("dm_get_performance")["processes"]["resourceWorker"]["pid"]!=suspended_resource_pid
+        # Force-kill the MCP Host itself while a request and worker are
+        # active. The native worker observes stdin EOF and exits promptly
+        # rather than remaining as an orphan process.
+        restart_host({"DM_MCP_TEST_HANG_NATIVE_WORKER_QUERIES":"2"})
+        forced_warm=call("dm_search_symbols",query="long_origin")
+        assert forced_warm.get("backend")=="native" and "error" not in forced_warm,forced_warm
+        forced_worker_pid=call("dm_get_performance")["processes"]["semanticWorker"]["pid"]
+        seq+=1
+        p.stdin.write(json.dumps(dict(jsonrpc="2.0",id=seq,method="tools/call",
+            params=dict(name="dm_get_diagnostics",arguments=dict(mode="parse",timeoutSeconds=300))))+"\n");p.stdin.flush()
+        time.sleep(.2)
+        p.kill();p.wait(timeout=5)
+        wait_process_dead(forced_worker_pid)
         # A real client notifications/cancelled message must cancel an
         # in-flight hung semantic query, release the workspace gate, discard
         # its worker and let the next request start a fresh worker.
