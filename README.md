@@ -104,7 +104,8 @@ If several .dme files exist, configure SpacemanDMM.toml's environment option for
 | dm_find_implementations | implementation navigation |
 | dm_hover | type and documentation at a position |
 | dm_read_source | batch UTF-8 ranges from any workspace text file; plain text by default |
-| dm_search_text | batch regex counts or matches with context and glob filters |
+| dm_search_text | batch regex counts, matches or merged source ranges with glob filters |
+| dm_query_pipeline | bounded typed list/search/read steps with explicit prior-page file/range references |
 | dm_list_repository | workspace-wide file/glob inventory and directory aggregation |
 | dm_git_inspect | read-only Git status and staged/unstaged diff |
 | dm_get_map_info | map dimensions and placed type inventory |

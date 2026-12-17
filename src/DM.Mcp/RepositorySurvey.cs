@@ -11,6 +11,15 @@ public sealed record RepositoryRange(
     [property:JsonPropertyName("startLine")] int StartLine=1,
     [property:JsonPropertyName("count")] int Count=80);
 
+// Shared per-pipeline budget. Charge bytes actually returned by the stream,
+ // including files subsequently rejected as binary/invalid UTF-8.
+internal sealed class SurveyReadBudget(long limit)
+{
+    internal long Remaining {get;private set;}=limit;
+    internal long Used=>limit-Remaining;
+    internal void Charge(int bytes)=>Remaining-=bytes;
+}
+
 // Live repository reads, independent of the semantic worker/revision.
 // All paths are workspace-relative. No symlink traversal, arbitrary commands,
 // binary decoding, or persistent index. Limits are explicit.
@@ -103,6 +112,24 @@ internal static class RepositorySurvey
         entries.Sort((a,b)=>StringComparer.Ordinal.Compare(a.File,b.File));
         return new(entries,examined,skipped,inaccessible,truncated);
     }
+    private static Inventory ExplicitFiles(Workspace ws,string[] files,CancellationToken token)
+    {
+        if(files.Length>16)throw new ArgumentException("At most 16 explicit search files.");
+        var entries=new List<Entry>();
+        int inaccessible=0;
+        foreach(var file in files.Distinct(StringComparer.Ordinal))
+        {
+            token.ThrowIfCancellationRequested();
+            try
+            {
+                var full=Resolve(ws,file);
+                entries.Add(new(Relative(ws,full),new FileInfo(full).Length));
+            }
+            catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or ArgumentException){inaccessible++;}
+        }
+        entries.Sort((a,b)=>StringComparer.Ordinal.Compare(a.File,b.File));
+        return new(entries,files.Length,0,inaccessible,false);
+    }
     private static string Group(string file,string groupBy)=>groupBy switch
     {
         "file"=>file,
@@ -134,16 +161,26 @@ internal static class RepositorySurvey
             complete=!inventory.Truncated&&inventory.Inaccessible==0,truncated=inventory.Truncated,entries=Page(rows,offset,limit),
             coverage="Live workspace file inventory, not DME membership. Common metadata/dependency/build directories and links skipped; .gitignore is not evaluated. Directory groups contain matched files, not empty directories. No filesystem snapshot guarantee."});
     }
-    private static async Task<TextFile> ReadText(string full,long maxBytes,CancellationToken token)
+    private static async Task<TextFile> ReadText(string full,long maxBytes,CancellationToken token,SurveyReadBudget? budget=null)
     {
         RefactoringText.RejectLinkedPath(full);
         await using var stream=new FileStream(full,FileMode.Open,FileAccess.Read,FileShare.ReadWrite,65536,true);
-        if(stream.Length>maxBytes)throw new IOException("File exceeds read byte limit.");
+        if(stream.Length>maxBytes||budget is not null&&stream.Length>budget.Remaining)
+            throw new IOException("File exceeds read byte limit.");
         using var buffer=new MemoryStream();
         var chunk=new byte[65536];
-        int n;
-        while((n=await stream.ReadAsync(chunk.AsMemory(),token))>0)
+        while(true)
         {
+            token.ThrowIfCancellationRequested();
+            int requested=(int)Math.Min(chunk.Length,budget?.Remaining??chunk.Length);
+            if(requested==0)
+            {
+                if(stream.Position<stream.Length)throw new IOException("Pipeline read budget exhausted.");
+                break;
+            }
+            int n=await stream.ReadAsync(chunk.AsMemory(0,requested),token);
+            if(n==0)break;
+            budget?.Charge(n);
             if(buffer.Length+n>maxBytes)throw new IOException("File exceeds read byte limit.");
             buffer.Write(chunk,0,n);
         }
@@ -159,7 +196,7 @@ internal static class RepositorySurvey
         return new(lines,bytes.Length);
     }
     private static string Clip(string line,int max)=>line.Length<=max?line:line[..max]+" [line truncated]";
-    internal static async Task<string> Read(Workspace ws,string? file,int startLine,int count,RepositoryRange[]? ranges,string format,CancellationToken token)
+    internal static async Task<string> Read(Workspace ws,string? file,int startLine,int count,RepositoryRange[]? ranges,string format,CancellationToken token,SurveyReadBudget? budget=null)
     {
         if(format is not ("text" or "json"))throw new ArgumentException("format must be text or json.");
         if(ranges is {Length:>0}&&file is not null)throw new ArgumentException("Specify file or ranges, not both.");
@@ -178,7 +215,7 @@ internal static class RepositorySurvey
             var full=Resolve(ws,req.File);
             if(!loaded.TryGetValue(full,out var source))
             {
-                source=await ReadText(full,Math.Min(MaxFileBytes,16L*1024*1024-bytes),token);
+                source=await ReadText(full,Math.Min(MaxFileBytes,16L*1024*1024-bytes),token,budget);
                 bytes+=source.Bytes;loaded.Add(full,source);
             }
             var lines=new List<object>();
@@ -248,7 +285,7 @@ internal static class RepositorySurvey
         else ranges.Add(candidate);
         return true;
     }
-    internal static async Task<string> Search(Workspace ws,string[] patterns,string[]? include,string[]? exclude,string mode,string groupBy,string sort,bool ignoreCase,int context,int offset,int limit,CancellationToken token,int rangeBefore=10,int rangeAfter=30)
+    internal static async Task<string> Search(Workspace ws,string[] patterns,string[]? include,string[]? exclude,string mode,string groupBy,string sort,bool ignoreCase,int context,int offset,int limit,CancellationToken token,int rangeBefore=10,int rangeAfter=30,string[]? files=null,SurveyReadBudget? budget=null)
     {
         if(patterns is null||patterns.Length is <1 or >8||patterns.Any(p=>string.IsNullOrEmpty(p)||p.Length>512))
             throw new ArgumentException("Specify 1..8 nonempty regex patterns, max 512 characters each.");
@@ -259,7 +296,8 @@ internal static class RepositorySurvey
         if(mode!="count"&&sort=="count")sort="path";
         context=Math.Clamp(context,0,5);
         var regex=patterns.Select(p=>new Regex(p,RegexOptions.CultureInvariant|(ignoreCase?RegexOptions.IgnoreCase:RegexOptions.None),TimeSpan.FromMilliseconds(50))).ToArray();
-        var inventory=Walk(ws,include,exclude,token);
+        if(files is not null&&(include is not null||exclude is not null))throw new ArgumentException("Explicit files cannot be combined with globs.");
+        var inventory=files is null?Walk(ws,include,exclude,token):ExplicitFiles(ws,files,token);
         var counts=new Dictionary<(string,int),long>();
         var totals=new long[patterns.Length];
         var matches=new List<MatchRow>();
@@ -273,13 +311,13 @@ internal static class RepositorySurvey
         foreach(var entry in inventory.Entries)
         {
             token.ThrowIfCancellationRequested();
-            if(clock.Elapsed.TotalSeconds>25||bytes>=MaxScanBytes){truncated=true;break;}
+            if(clock.Elapsed.TotalSeconds>25||bytes>=MaxScanBytes||budget?.Remaining==0){truncated=true;break;}
             if(entry.Bytes>MaxFileBytes){skippedText++;continue;}
             if(entry.Bytes>MaxScanBytes-bytes){truncated=true;break;}
             TextFile source;
             // Charge attempted bytes even for invalid UTF-8 or binary files.
             bytes+=entry.Bytes;
-            try{source=await ReadText(Resolve(ws,entry.File),Math.Min(MaxFileBytes,MaxScanBytes-bytes+entry.Bytes),token);}
+            try{source=await ReadText(Resolve(ws,entry.File),Math.Min(MaxFileBytes,MaxScanBytes-bytes+entry.Bytes),token,budget);}
             catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException){skippedText++;continue;}
             bytes+=Math.Max(0,source.Bytes-entry.Bytes);
             filesRead++;

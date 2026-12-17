@@ -57,7 +57,7 @@ try:
     names = {t["name"] for t in tools}
     assert {"dm_get_ssa","dm_get_reaching_definitions","dm_get_interprocedural_flow"}.isdisjoint(names),names
     assert {"dm_get_data_flow","dm_get_dominators","dm_get_virtual_callers"}.isdisjoint(names),names
-    assert len(names)==115,names
+    assert len(names)==116,names
     assert {"dm_search_symbols", "dm_get_type", "dm_find_references", "dm_check_errors", "dm_compile"} <= names, names
     info = call(3, "dm_workspace_info", {})
     assert "probe.dme" in info["environments"], info
@@ -126,6 +126,48 @@ try:
     huge_range=call(1778,"dm_search_text",dict(patterns=["hit"],include=["survey/huge.txt"],mode="ranges",rangeBefore=30))
     assert huge_range["complete"] and huge_range["results"]["oversizedItem"] and huge_range["results"]["representedMatches"]==0,huge_range
     (root/"survey"/"huge.txt").unlink()
+    pipeline_steps=[
+        dict(id="files",operation="list",include=["survey/**/*.dm"],limit=10),
+        dict(id="hits",operation="search",from_="files",patterns=["needle"],mode="matches",limit=10),
+        dict(id="source",operation="read",from_="hits",before=0,count=1)]
+    for step in pipeline_steps:
+        if "from_" in step:step["from"]=step.pop("from_")
+    pipeline=call(1780,"dm_query_pipeline",dict(steps=pipeline_steps))
+    assert pipeline["status"]=="ok" and pipeline["coverageComplete"] and pipeline["bytesRead"]>0,pipeline
+    assert len(pipeline["steps"])==3 and "result" not in pipeline["steps"][0] and "result" not in pipeline["steps"][1],pipeline
+    assert pipeline["steps"][1]["inputsUsed"]==2 and pipeline["steps"][2]["inputsUsed"]==3,pipeline
+    sections=pipeline["steps"][2]["result"]["sections"]
+    assert [(s["file"],s["startLine"]) for s in sections]==[("survey/a.dm",1),("survey/a.dm",2),("survey/b.dm",2)],pipeline
+    assert sections[0]["lines"][0]["text"]=="needle needle",pipeline
+    scoped=call(1781,"dm_query_pipeline",dict(steps=[
+        dict(id="files",operation="list",include=["survey/**/*.dm"],limit=1,emit=True),
+        dict(id="hits",operation="search",**{"from":"files"},patterns=["needle"],mode="count")]))
+    assert scoped["status"]=="ok" and not scoped["coverageComplete"] and scoped["steps"][1]["sourceLimited"],scoped
+    assert scoped["steps"][1]["result"]["patternTotals"]==[2],scoped
+    empty=call(1782,"dm_query_pipeline",dict(steps=[
+        dict(id="files",operation="list",include=["no-such-folder/**/*"]),
+        dict(id="hits",operation="search",**{"from":"files"},patterns=["needle"]),
+        dict(id="read",operation="read",**{"from":"hits"})]))
+    assert empty["status"]=="ok" and empty["steps"][1]["inputsUsed"]==0 and empty["steps"][2]["result"]["sections"]==[],empty
+    limited=call(1783,"dm_query_pipeline",dict(steps=[
+        dict(id="hits",operation="search",include=["survey/**/*.dm"],patterns=["needle"],mode="matches"),
+        dict(id="read",operation="read",**{"from":"hits"},maxInputs=1)]))
+    assert limited["steps"][1]["inputsTruncated"] and not limited["coverageComplete"],limited
+    chained=call(1784,"dm_query_pipeline",dict(steps=[
+        dict(id="read",operation="read",ranges=[dict(file="survey/b.dm",startLine=1,count=1)]),
+        dict(id="search",operation="search",**{"from":"read"},patterns=["needle"],mode="count")]))
+    assert chained["steps"][1]["result"]["patternTotals"]==[1],chained
+    for invalid_steps in [
+        [dict(id="x",operation="search",**{"from":"future"},patterns=["needle"])],
+        [dict(id="x",operation="compile")],
+        [dict(id="x",operation="list"),dict(id="x",operation="read",**{"from":"x"})],
+        [dict(id="x",operation="list",groupBy="directory"),dict(id="y",operation="read",**{"from":"x"})],
+        [dict(id="x",operation="list"),dict(id="y",operation="search",patterns=["needle"])],
+        [dict(id="x",operation="list"),dict(id="y",operation="search",**{"from":"x"},patterns=["needle"],include=["**/*"])]]:
+        rejected_pipeline=request(1785,"tools/call",dict(name="dm_query_pipeline",arguments=dict(steps=invalid_steps)))
+        assert rejected_pipeline.get("isError"),rejected_pipeline
+    denied_path=call(1786,"dm_query_pipeline",dict(steps=[dict(id="read",operation="read",ranges=[dict(file="../dm-mcp.json")])]))
+    assert denied_path["status"]=="error" and not denied_path["coverageComplete"],denied_path
     bad_regex=request(1711,"tools/call",dict(name="dm_search_text",arguments=dict(patterns=["["])))
     assert bad_regex.get("isError"),bad_regex
     if os.name!="nt":

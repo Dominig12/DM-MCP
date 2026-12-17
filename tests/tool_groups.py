@@ -27,7 +27,7 @@ with tempfile.TemporaryDirectory() as temp:
         p.stdin.write(json.dumps(dict(jsonrpc="2.0",method="notifications/initialized"))+"\n");p.stdin.flush()
         all_tools=request("tools/list")["result"]["tools"]
         names={v["name"] for v in all_tools}
-        assert names=={"dm_workspace_info","dm_get_project_config","dm_get_performance","dm_index_status","dm_refresh_index","dm_read_source","dm_search_text","dm_list_repository","dm_git_inspect",
+        assert names=={"dm_workspace_info","dm_get_project_config","dm_get_performance","dm_index_status","dm_refresh_index","dm_read_source","dm_search_text","dm_query_pipeline","dm_list_repository","dm_git_inspect",
             "dm_profile_read","dm_profile_compare","dm_profile_coverage"},names
         result=request("tools/call",dict(name="dm_workspace_info",arguments={}))
         assert "result" in result and not result["result"].get("isError"),result

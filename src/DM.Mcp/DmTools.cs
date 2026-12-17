@@ -432,6 +432,10 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> SearchText(string[] patterns,string[]? include=null,string[]? exclude=null,string mode="count",string groupBy="file",string sort="count",bool ignoreCase=false,int context=0,int offset=0,int limit=100,int rangeBefore=10,int rangeAfter=30,CancellationToken cancellationToken=default)
         => RepositorySurvey.Search(workspace,patterns,include,exclude,mode,groupBy,sort,ignoreCase,context,offset,limit,cancellationToken,rangeBefore,rangeAfter);
 
+    [McpServerTool(Name = "dm_query_pipeline"), Description("Execute 1..4 typed read-only repository steps (list, search, read). One full workspace walk maximum. Use from to reference an earlier step's returned file/match/range page; maxInputs 1..16 bounds fanout, explicit files never become globs. Search defaults to matches in pipeline. Read takes ranges or from, before/count for match windows. Emit defaults to final step only. Shared 256 MiB read budget and bounded deadline/output; partial source pages and coverage are explicit. No arbitrary tool dispatch, writes, shell, semantic worker or snapshot guarantee.")]
+    public Task<string> QueryPipeline(RepositoryQueryStep[] steps,int timeoutSeconds=45,CancellationToken cancellationToken=default)
+        => RepositoryPipeline.Run(workspace,steps,timeoutSeconds,cancellationToken);
+
     [McpServerTool(Name = "dm_list_repository"), Description("Survey any workspace files by include/exclude globs, groupBy file/directory/topDirectory, with file counts and byte totals. Not restricted to DME or DM; no semantic worker. Common metadata/build/dependency folders and links skipped.")]
     public string ListRepository(string[]? include=null,string[]? exclude=null,string groupBy="file",int offset=0,int limit=100,CancellationToken cancellationToken=default)
         => RepositorySurvey.List(workspace,include,exclude,groupBy,offset,limit,cancellationToken);
