@@ -295,6 +295,20 @@ try:
     assert reparented_projection["matches"]["items"][0]["path"]=="/datum/dm_mcp_reparented",reparented_projection
     invalid_projection=request(1746,"tools/call",dict(name="dm_find_subtypes",arguments=dict(path="/datum/dm_mcp_values",fields=["amount","amount"])))
     assert invalid_projection.get("isError"),invalid_projection
+    filter_args=dict(path="/datum/dm_mcp_values",fields=["amount"],filters=[dict(field="amount",op="ge",value=4),dict(field="mask",op="eq",value=10)],sortField="amount",descending=True)
+    filtered=call(1747,"dm_find_subtypes",filter_args)
+    assert [v["path"] for v in filtered["matches"]["items"]]==["/datum/dm_mcp_values/child","/datum/dm_mcp_values/inherited"],filtered
+    assert filtered["descendantsScanned"]==4 and filtered["filterUnknownCounts"]==[1,0],filtered
+    descending=call(1748,"dm_find_subtypes",dict(path="/datum/dm_mcp_values",sortField="amount",descending=True,limit=1))
+    assert descending["matches"]["items"][0]["path"]=="/datum/dm_mcp_values/text_value",descending
+    following=call(1749,"dm_find_subtypes",dict(path="/datum/dm_mcp_values",sortField="amount",descending=True,offset=1,limit=1,expectedRevision=descending["revision"]))
+    assert following["matches"]["items"][0]["path"]==child["path"],following
+    state_filter=call(1750,"dm_find_subtypes",dict(path="/datum/dm_mcp_values",fieldScope="local",filters=[dict(field="amount",op="state",value="outside_scope")]))
+    assert [v["path"] for v in state_filter["matches"]["items"]]==["/datum/dm_mcp_values/inherited"],state_filter
+    unknown_filter=call(1751,"dm_find_subtypes",dict(path="/datum/dm_mcp_values",filters=[dict(field="nonexistent",op="ne",value=0)]))
+    assert unknown_filter["matches"]["total"]==0 and unknown_filter["filterUnknownCounts"]==[4],unknown_filter
+    invalid_filter=call(1752,"dm_find_subtypes",dict(path="/datum/dm_mcp_values",filters=[dict(field="amount",op="state",value="bogus")]))
+    assert "error" in invalid_filter,invalid_filter
     constants = call(241, "dm_list_variables", dict(path="/datum/dm_mcp_values/child", onlyConst=True, query="mask"))
     assert constants["variables"]["total"] == 1, constants
     assert constants["variables"]["items"][0]["symbolId"], constants

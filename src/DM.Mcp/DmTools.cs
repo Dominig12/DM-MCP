@@ -2,6 +2,8 @@ using System.ComponentModel;
 using System.Text.Json;
 using ModelContextProtocol.Server;
 
+public sealed record SubtypeFilter(string Field, string Op, JsonElement? Value = null);
+
 [McpServerToolType]
 public sealed class DmTools(Workspace workspace)
 {
@@ -230,14 +232,21 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> ChangeImpact(string path, string name, int? definitionIndex = null, int depth = 2, int maxAffected = 30, bool includeStaticCandidates = true, bool includeVirtual = false, long? expectedRevision = null, CancellationToken cancellationToken = default)
         => workspace.Graph("impact", path, name, includeStaticCandidates, 0, maxAffected, cancellationToken, definitionIndex, depth, expectedRevision: expectedRevision, includeVirtual: includeVirtual);
 
-    [McpServerTool(Name = "dm_find_subtypes"), Description("Find actual semantic descendants (including parent_type reparenting), not lexical path prefixes. Set direct=true for immediate children. Optional fields (up to 8 distinct variable names) project static initial values, owner and declaration in the same revision. fieldScope: effective (inherited or overridden), local (own declaration or override), declared (own declarations only). Missing and not-evaluated values are explicit. Page by offset and expectedRevision; no runtime execution.")]
-    public Task<string> Subtypes(string path, bool direct = false, int offset = 0, int limit = 30, long? expectedRevision = null, string[]? fields = null, string fieldScope = "effective", CancellationToken cancellationToken = default)
+    [McpServerTool(Name = "dm_find_subtypes"), Description("Find actual semantic descendants (including parent_type reparenting), not lexical path prefixes. Set direct=true for immediate children. Optional fields (up to 8 distinct variable names) project static initial values, owner and declaration in the same revision. fieldScope: effective (inherited or overridden), local (own declaration or override), declared (own declarations only). Missing and not-evaluated values are explicit. Up to 8 AND filters: field, op (eq/ne/lt/le/gt/ge/state), value (number/string/null, or state name). Unknown/incompatible scalar comparisons do not match. sortField orders numbers, strings and null, then unknown/compound values; descending reverses known ordering only. Path breaks ties. Page by offset and expectedRevision; no runtime execution.")]
+    public Task<string> Subtypes(string path, bool direct = false, int offset = 0, int limit = 30, long? expectedRevision = null, string[]? fields = null, string fieldScope = "effective", SubtypeFilter[]? filters = null, string? sortField = null, bool descending = false, CancellationToken cancellationToken = default)
     {
         if(fieldScope is not ("effective" or "local" or "declared"))
             throw new ArgumentException("fieldScope must be effective, local or declared.");
         if(fields is not null && (fields.Length>8 || fields.Any(f=>string.IsNullOrWhiteSpace(f)||f.Length>128) || fields.Distinct(StringComparer.Ordinal).Count()!=fields.Length))
             throw new ArgumentException("Specify at most 8 distinct, nonempty variable names of at most 128 characters.");
-        return workspace.Graph("subtypes", path, null, direct, offset, limit, cancellationToken, expectedRevision: expectedRevision, fields: fields, fieldScope: fieldScope);
+        if(filters is not null && (filters.Length>8 || filters.Any(f=>f is null || string.IsNullOrWhiteSpace(f.Field) || f.Field.Length>128 ||
+            f.Op is not ("eq" or "ne" or "lt" or "le" or "gt" or "ge" or "state") ||
+            (f.Value.HasValue && (f.Value.Value.ValueKind is not (JsonValueKind.Number or JsonValueKind.String or JsonValueKind.Null) ||
+                f.Value.Value.GetRawText().Length>4096)))))
+            throw new ArgumentException("Specify at most 8 scalar filters with valid fields/operators and values.");
+        if(sortField is not null && (string.IsNullOrWhiteSpace(sortField)||sortField.Length>128))
+            throw new ArgumentException("Invalid sortField.");
+        return workspace.Graph("subtypes", path, null, direct, offset, limit, cancellationToken, expectedRevision: expectedRevision, fields: fields, fieldScope: fieldScope, filters: filters, sortField: sortField, descending: descending);
     }
 
     [McpServerTool(Name = "dm_find_overrides"), Description("Find descendant types that define the named inherited procedure. Reports locations and same-type definition counts; does not resolve runtime dispatch.")]

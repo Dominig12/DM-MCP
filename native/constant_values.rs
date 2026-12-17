@@ -80,6 +80,110 @@ fn definition(ctx:&dm::Context,t:TypeRef<'_>,v:&TypeVar,symbol_id:Option<&str>)-
         "state":if c.is_some(){"available"}else{"not_evaluated"},
         "initialValue":c.map(value)})
 }
+fn scope_allows(ty:TypeRef<'_>,t:TypeRef<'_>,v:&TypeVar,scope:&str)->bool{
+    match scope{
+        "effective"=>true,
+        "local"=>t.path==ty.path,
+        "declared"=>t.path==ty.path&&v.declaration.is_some(),
+        _=>false,
+    }
+}
+#[derive(Clone,Copy)]
+pub(super) enum Scalar<'a>{ Number(f64), Text(&'a str), Null }
+impl Scalar<'_>{
+    fn rank(self)->u8{match self{Self::Number(_)=>0,Self::Text(_)=>1,Self::Null=>2}}
+    fn compare(self,other:Scalar<'_>)->Option<std::cmp::Ordering>{
+        match (self,other){
+            (Self::Number(a),Scalar::Number(b))=>a.partial_cmp(&b),
+            (Self::Text(a),Scalar::Text(b))=>Some(a.cmp(b)),
+            (Self::Null,Scalar::Null)=>Some(std::cmp::Ordering::Equal),
+            _=>None,
+        }
+    }
+}
+fn scalar(c:&Constant)->Option<Scalar<'_>>{
+    match c{
+        Constant::Float(n) if n.is_finite()=>Some(Scalar::Number(*n as f64)),
+        Constant::String(s)=>Some(Scalar::Text(s.as_ref())),
+        Constant::Null(_)=>Some(Scalar::Null),
+        _=>None,
+    }
+}
+fn field<'a>(ty:TypeRef<'a>,types:&[TypeRef<'a>],name:&str,scope:&str)->(&'static str,Option<Scalar<'a>>){
+    let Some((t,v))=types.iter().find_map(|&t|t.get().vars.get(name).map(|v|(t,v))) else{return ("missing",None);};
+    if !scope_allows(ty,t,v,scope){return ("outside_scope",None);}
+    match v.value.constant.as_ref(){
+        Some(c)=>("available",scalar(c)),
+        None=>("not_evaluated",None),
+    }
+}
+pub(super) struct Predicate<'a>{field:&'a str,op:&'a str,value:&'a Value}
+pub(super) fn predicates(q:&Value)->Result<Vec<Predicate<'_>>,String>{
+    let values=match q.get("filters"){
+        None|Some(Value::Null)=>return Ok(Vec::new()),
+        Some(Value::Array(values)) if values.len()<=8=>values,
+        _=>return Err("Expected at most 8 filters".into()),
+    };
+    let mut result=Vec::new();
+    for p in values{
+        let field=p["field"].as_str().filter(|s|!s.trim().is_empty()&&s.len()<=512).ok_or("Invalid filter field")?;
+        let op=p["op"].as_str().ok_or("Missing filter operator")?;
+        let value=&p["value"];
+        match op{
+            "state"=>if !matches!(value.as_str(),Some("available"|"missing"|"outside_scope"|"not_evaluated")){return Err("Invalid state filter".into());},
+            "eq"|"ne"|"lt"|"le"|"gt"|"ge"=>{
+                let comparable=match value{
+                    Value::Number(n)=>n.as_f64().is_some_and(f64::is_finite),
+                    Value::String(s)=>s.len()<=4096,
+                    Value::Null=>matches!(op,"eq"|"ne"),
+                    _=>false,
+                };
+                if !comparable{return Err("Invalid scalar filter value".into());}
+            },
+            _=>return Err("Invalid filter operator".into()),
+        }
+        result.push(Predicate{field,op,value});
+    }
+    Ok(result)
+}
+impl Predicate<'_>{
+    fn test(&self,state:&str,actual:Option<Scalar<'_>>)->Option<bool>{
+        use std::cmp::Ordering::{Equal,Less,Greater};
+        if self.op=="state"{return Some(self.value.as_str()==Some(state));}
+        let expected=match self.value{
+            Value::Number(n)=>Scalar::Number(n.as_f64()?),
+            Value::String(s)=>Scalar::Text(s),
+            Value::Null=>Scalar::Null,
+            _=>return None,
+        };
+        let order=actual?.compare(expected)?;
+        Some(match self.op{
+            "eq"=>order==Equal,"ne"=>order!=Equal,"lt"=>order==Less,"le"=>order!=Greater,
+            "gt"=>order==Greater,"ge"=>order!=Less,_=>return None,
+        })
+    }
+}
+pub(super) fn select<'a>(ty:TypeRef<'a>,filters:&[Predicate<'_>],sort_field:Option<&str>,scope:&str,unknown:&mut [usize])->Result<(bool,Option<Scalar<'a>>),String>{
+    if filters.is_empty()&&sort_field.is_none(){return Ok((true,None));}
+    let types=hierarchy(ty)?;
+    let mut matches=true;
+    for (i,p) in filters.iter().enumerate(){
+        let (state,actual)=field(ty,&types,p.field,scope);
+        match p.test(state,actual){Some(true)=>{},Some(false)=>matches=false,None=>{unknown[i]+=1;matches=false;}}
+    }
+    let key=if matches{sort_field.and_then(|name|field(ty,&types,name,scope).1)}else{None};
+    Ok((matches,key))
+}
+pub(super) fn sort_compare(a:Option<Scalar<'_>>,b:Option<Scalar<'_>>,descending:bool)->std::cmp::Ordering{
+    use std::cmp::Ordering::{Equal,Less,Greater};
+    match (a,b){
+        (Some(a),Some(b))=>{
+            let order=a.rank().cmp(&b.rank()).then_with(||a.compare(b).unwrap_or(Equal));
+            if descending{order.reverse()}else{order}
+        },
+        (Some(_),None)=>Less,(None,Some(_))=>Greater,(None,None)=>Equal,
+    }
+}
 // Compact projection reuses the same hierarchy and constant representation as var_context.
 pub(super) fn project_fields(ctx:&dm::Context,ty:TypeRef<'_>,fields:&[&str],scope:&str)->Result<Value,String>{
     let types=hierarchy(ty)?;
@@ -87,12 +191,7 @@ pub(super) fn project_fields(ctx:&dm::Context,ty:TypeRef<'_>,fields:&[&str],scop
     for &name in fields{
         let defs:Vec<_>=types.iter().filter_map(|&t|t.get().vars.get(name).map(|v|(t,v))).collect();
         let declaration=defs.iter().find_map(|&(t,v)|v.declaration.as_ref().map(|d|(t,d)));
-        let selected=defs.first().copied().filter(|(t,v)|match scope{
-            "effective"=>true,
-            "local"=>t.path==ty.path,
-            "declared"=>t.path==ty.path&&v.declaration.is_some(),
-            _=>false,
-        });
+        let selected=defs.first().copied().filter(|(t,v)|scope_allows(ty,*t,v,scope));
         let Some((t,v))=selected else{
             result.push(json!({"name":name,"state":if defs.is_empty(){"missing"}else{"outside_scope"}}));
             continue;

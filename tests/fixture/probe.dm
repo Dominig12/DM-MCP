@@ -86,6 +86,14 @@ var/const/dm_mcp_global_mask = (1 << 4) | 3
 /datum/dm_mcp_values/child
     amount = 8
 
+/datum/dm_mcp_values/low
+    amount = 2
+
+/datum/dm_mcp_values/inherited
+
+/datum/dm_mcp_values/text_value
+    amount = "eight"
+
 
 /datum/dm_mcp_dispatch_base/proc/dispatch_ping()
     return 1

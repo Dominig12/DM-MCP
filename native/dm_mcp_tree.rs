@@ -1015,6 +1015,12 @@ fn query<'a>(ctx: &'a dm::Context, tree: &'a ObjectTree, q: &Value, errors: usiz
             };
             let scope=q["fieldScope"].as_str().unwrap_or("effective");
             if !matches!(scope,"effective"|"local"|"declared"){return Err("Invalid fieldScope".into());}
+            let filters=constant_values::predicates(q)?;
+            let sort_field=q["sortField"].as_str();
+            if sort_field.is_some_and(|s|s.trim().is_empty()||s.len()>512){return Err("Invalid sortField".into());}
+            let descending=q["descending"].as_bool().unwrap_or(false);
+            let mut unknown=vec![0;filters.len()];
+            let mut descendants=0usize;
             let mut matches=BTreeMap::new();
             for t in tree.iter_types() {
                 if t.is_root() || t.path==path { continue; }
@@ -1024,21 +1030,30 @@ fn query<'a>(ctx: &'a dm::Context, tree: &'a ObjectTree, q: &Value, errors: usiz
                     chain(t)?.iter().skip(1).any(|p|p.path==path)
                 };
                 if !inherits {continue;}
+                descendants+=1;
+                let (selected,key)=constant_values::select(t,&filters,sort_field,scope,&mut unknown)?;
+                if !selected{continue;}
                 let item=if method=="overrides" {
                     let Some(v)=member(ctx,t,name,true) else {continue;}; v
                 } else {json!({"path":t.path,"symbolId":position_index::type_id(&t.path),
                     "parentType":t.parent_type_without_root().map(|p|p.path.clone()),"location":loc(ctx,t.location)})};
-                matches.insert(t.path.clone(),item);
+                matches.insert(t.path.clone(),(item,key));
             }
-            if method=="subtypes"&&!fields.is_empty(){
+            if method=="subtypes"&&(!fields.is_empty()||!filters.is_empty()||sort_field.is_some()){
                 let total=matches.len();
                 let start=offset.min(total);
                 let mut items=Vec::new();
                 let mut bytes=0;
-                // Resolve only the requested page, never materialize every descendant's constants.
-                for (type_path,mut item) in matches.into_iter().skip(start).take(limit){
-                    let subtype=tree.find(&type_path).ok_or("Subtype disappeared from retained tree")?;
-                    item["fields"]=constant_values::project_fields(ctx,subtype,&fields,scope)?;
+                let mut ordered:Vec<_>=matches.into_iter().collect();
+                if sort_field.is_some(){
+                    ordered.sort_by(|(ap,(_,a)),(bp,(_,b))|constant_values::sort_compare(*a,*b,descending).then_with(||ap.cmp(bp)));
+                }
+                // Compare native scalar constants before paging; serialize only the selected page.
+                for (type_path,(mut item,_)) in ordered.into_iter().skip(start).take(limit){
+                    if !fields.is_empty(){
+                        let subtype=tree.find(&type_path).ok_or("Subtype disappeared from retained tree")?;
+                        item["fields"]=constant_values::project_fields(ctx,subtype,&fields,scope)?;
+                    }
                     let cost=item.to_string().len();
                     if bytes+cost>100_000{break;}
                     bytes+=cost;
@@ -1046,12 +1061,13 @@ fn query<'a>(ctx: &'a dm::Context, tree: &'a ObjectTree, q: &Value, errors: usiz
                 }
                 let end=start+items.len();
                 json!({"path":path,"symbolId":position_index::type_id(&ty.path),"fields":fields,"fieldScope":scope,
-                    "coverage":"Static initial values from retained Object Tree, not runtime state. Missing, outside scope and not evaluated are distinct. Compound values can be symbolic or truncated.",
+                    "descendantsScanned":descendants,"filterUnknownCounts":unknown,"sortField":sort_field,"descending":descending,
+                    "coverage":"Static initial values from retained Object Tree, not runtime state. AND filters compare same-kind scalar constants; unknown, compound and incompatible comparisons do not match. State filters are explicit. Unknown sort keys last, path ties ascending. Compound projected values may be symbolic or truncated.",
                     "matches":{"total":total,"offset":start,"nextOffset":if end<total&&end>start{Some(end)}else{None},
                         "oversizedItem":end==start&&start<total,"items":items}})
             }else{
                 json!({"path":path,"symbolId":position_index::type_id(&ty.path),
-                    "name":if method=="overrides"{Some(name)}else{None},"matches":page(matches.into_values().collect(),offset,limit)})
+                    "name":if method=="overrides"{Some(name)}else{None},"matches":page(matches.into_values().map(|(item,_)|item).collect(),offset,limit)})
             }
         },
         _=>return Err("Unknown graph method".into()),
