@@ -320,7 +320,7 @@ public sealed class DmTools(Workspace workspace)
         return NativePosition("native_definition",file,line,column,0,30,cancellationToken);
     }
 
-    [McpServerTool(Name = "dm_prepare_rename_patch"), Description("Create a session-local immutable review plan from native rename preview's bounded exact-token candidates. Includes SymbolId, original hashes, exact ranges and coverage limitations. Replaces the previous plan. No writes or claim of complete rename.")]
+    [McpServerTool(Name = "dm_prepare_rename_patch"), Description("Self-contained native rename planner: runs one bounded rename preview internally and creates a session-local immutable review plan. Do not call dm_prepare_rename first unless you only need a standalone preview. Includes SymbolId, original hashes, exact ranges and coverage limitations. Replaces the previous plan. No writes or claim of complete rename.")]
     public Task<string> PrepareRenamePatch(string file,int line,int column,string newName,string[]? referenceFiles=null,long? expectedRevision=null,CancellationToken cancellationToken=default)
         =>workspace.RenamePatches.Prepare(file,line,column,newName,referenceFiles,expectedRevision,cancellationToken);
 
@@ -348,7 +348,7 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> ValidateRenamePatch(string planId,int[] editIds,bool semanticCheck=true,CancellationToken cancellationToken=default)
         =>workspace.RenamePatches.Validate(planId,editIds,cancellationToken,semanticCheck);
 
-    [McpServerTool(Name = "dm_prepare_rename"), Description("Read-only reference-based rename preview at a source identifier. Shows exact-token candidate replacements, approximate locations for manual review, file SHA-256, revision and global name collision hints. Never applies edits or claims complete/safe rename. ASCII identifiers and source lines only. Native mode uses one bounded reference page; referenceFiles adds up to 15 active files for fields/types.")]
+    [McpServerTool(Name = "dm_prepare_rename"), Description("Standalone read-only reference-based rename preview at a source identifier. Shows exact-token candidate replacements, approximate locations for manual review, file SHA-256, revision and global name collision hints. Calling dm_prepare_rename_patch already performs this preview internally; do not call this first unless you only want preview output. Never applies edits or claims complete/safe rename. ASCII identifiers and source lines only. Native mode uses one bounded reference page; referenceFiles adds up to 15 active files for fields/types.")]
     public Task<string> PrepareRename(string file, int line, int column, string newName, int offset = 0, int limit = 30, long? expectedRevision = null, string[]? referenceFiles=null, CancellationToken cancellationToken = default)
         => workspace.PrepareRename(file, line, column, newName, offset, limit, expectedRevision, cancellationToken, referenceFiles);
 

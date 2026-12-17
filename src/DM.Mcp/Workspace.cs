@@ -404,7 +404,11 @@ public sealed class Workspace : IDisposable
                 }
                 if(cacheKey is not null)graphCacheMisses++;
                 JsonElement answer;
-                try { answer = await graph.Query(parameters, timeout.Token); }
+                try {
+                    answer = await graph.Query(parameters, timeout.Token);
+                    if(answer.ValueKind!=JsonValueKind.Object)
+                        throw new InvalidDataException("Native semantic worker response is not a JSON object.");
+                }
                 catch(Exception e) when(IsTransientWorkerQueryFailure(e)&&!timeout.Token.IsCancellationRequested)
                 {
                     DropGraph();

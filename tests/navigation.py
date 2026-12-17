@@ -97,6 +97,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         fixture.write("/datum/access_probe\n    var/access_value = 0\n    proc/test_access()\n        access_value = 1\n        access_value += 2\n        ++access_value\n        if(access_value > 0)\n            src.access_value = access_value + 1\n        return access_value * 2\n")
         fixture.write("/proc/inter_throw_value(x,y)\n    throw x\n/proc/inter_throw_constant(x)\n    throw 7\n/proc/inter_catch_value(a,b)\n    try\n        inter_throw_value(a,b)\n    catch(var/e)\n        return e\n    return b\n/proc/inter_catch_constant(x)\n    try\n        inter_throw_constant(x)\n    catch(var/e)\n        return 5\n    return x\n/proc/inter_maybe_throw(flag,x)\n    if(flag)\n        throw x\n    return flag\n/proc/inter_catch_maybe(flag,x)\n    var/result = flag\n    try\n        result = inter_maybe_throw(flag,x)\n    catch(var/e)\n        result = e\n    return result\n/proc/inter_propagate(flag,x,y)\n    var/result = y\n    try\n        inter_maybe_throw(flag,x)\n    catch(var/e)\n        throw e\n    return result\n/proc/inter_inner(x)\n    inter_throw_value(x,x)\n/proc/inter_outer(x)\n    inter_inner(x)\n    return 1\n/proc/inter_nested_rethrow(a,b,c)\n    try\n        inter_throw_value(a,b)\n    catch(var/first)\n        try\n            throw first + c\n        catch(var/second)\n            return second\n    return b\n/proc/inter_mutual_a(flag,x)\n    if(flag)\n        throw x\n    return inter_mutual_b(1,x)\n/proc/inter_mutual_b(flag,x)\n    if(flag)\n        throw x\n    return inter_mutual_a(1,x)\n/proc/inter_crash_callee(flag)\n    CRASH(\"stop\")\n/proc/inter_crash_caller(flag)\n    try\n        inter_crash_callee(flag)\n    catch(var/e)\n        return 1\n    return 2\n/proc/inter_dynamic_caller(target)\n    return target.inter_dynamic_target()\n")
         fixture.write("/proc/spawn_delay_inventory_target(x)\n    return x\n/proc/spawn_async_inventory_target(x)\n    return x\n/proc/spawn_inventory_probe(flag)\n    var/result = flag\n    spawn(spawn_delay_inventory_target(flag))\n        result = spawn_async_inventory_target(flag)\n        return flag\n    result = flag\n    return result\n")
+        fixture.write("/proc/fix_always_throw(x)\n    throw x\n/proc/fix_always_crash(x)\n    CRASH(\"stop\")\n/proc/fix_callee_throw(flag,x)\n    if(flag)\n        throw x\n    return 0\n/proc/fix_catch_callee(flag,x)\n    try\n        fix_callee_throw(flag,x)\n    catch(e)\n        return 0\n    return 1\n/proc/fix_rethrow_callee(flag,x,y)\n    var/result = y\n    try\n        fix_callee_throw(flag,x)\n    catch(e)\n        throw e\n    return result\n/proc/fix_iter_throw(x)\n    for(var/item in fix_always_throw(x))\n        return 1\n    return 2\n/proc/fix_iter_crash(x)\n    for(var/item in fix_always_crash(x))\n        return 1\n    return 2\n/proc/fix_ternary(flag,a,b)\n    return flag ? a : b\n/proc/fix_ternary_throw(flag,x)\n    var/result = 0\n    try\n        result = flag ? fix_always_throw(x) : 5\n    catch(e)\n        result = e\n    return result\n/proc/fix_rec_a(flag,x)\n    if(flag)\n        return x\n    fix_rec_a(flag - 1,x)\n    fix_throw_after(x)\n    return 0\n/proc/fix_throw_after(x)\n    throw x\n/proc/fix_do_crash(flag,x)\n    do\n        if(flag) break\n    while(fix_always_crash(x))\n    return 0\n/proc/fix_for_crash(flag,x)\n    for(var/i=0;;i=fix_always_crash(x))\n        if(flag) break\n    return 0\n/proc/fix_switch_case(x)\n    switch(1)\n        if(fix_always_throw(x))\n            return 1\n    return 2\n")
     # Dedicated fixtures for semantically consistent write/recovery paths.
     with (root/"probe.dm").open("a",encoding="utf-8") as fixture:
         fixture.write("/datum/type_move_transaction\n    var/transaction_probe = 1\n")
@@ -1751,7 +1752,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert uncaught_throw["summary"]["throwParameterIndices"]==[0],uncaught_throw
         uncaught_channels=uncaught_throw["summary"]["completionChannels"]
         assert uncaught_channels["normalReturn"]=={"status":"not_observed","parameterIndices":[]},uncaught_channels
-        assert uncaught_channels["explicitThrow"]=={"status":"observed","parameterIndices":[0]},uncaught_channels
+        assert uncaught_channels["explicitThrow"]=={"status":"observed","parameterIndices":[0],"selectionParameterIndices":[]},uncaught_channels
         assert uncaught_channels["crash"]["status"]=="not_observed" and uncaught_channels["unknownExceptional"]["status"]=="unmodeled",uncaught_channels
         crash_only=call("dm_get_procedure_summary",path="/",name="summary_crash_only")
         assert crash_only["summary"]["status"]=="analyzed" and crash_only["summary"]["returnParameterIndices"]==[],crash_only
@@ -1773,7 +1774,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         inter_constant=call("dm_get_procedure_summary",path="/",name="inter_catch_constant")
         assert inter_constant["summary"]["returnParameterIndices"]==[] and inter_constant["summary"]["throwParameterIndices"]==[],inter_constant
         inter_constant_callee=call("dm_get_procedure_summary",path="/",name="inter_throw_constant")
-        assert inter_constant_callee["summary"]["completionChannels"]["explicitThrow"]=={"status":"observed","parameterIndices":[]},inter_constant_callee
+        assert inter_constant_callee["summary"]["completionChannels"]["explicitThrow"]=={"status":"observed","parameterIndices":[],"selectionParameterIndices":[]},inter_constant_callee
         inter_maybe=call("dm_get_procedure_summary",path="/",name="inter_maybe_throw")
         assert inter_maybe["summary"]["returnParameterIndices"]==[0] and inter_maybe["summary"]["throwParameterIndices"]==[1],inter_maybe
         assert inter_maybe["summary"]["completionChannels"]["normalReturn"]["status"]=="observed",inter_maybe
@@ -1782,7 +1783,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert inter_catch_maybe["summary"]["status"]=="analyzed" and inter_catch_maybe["summary"]["returnParameterIndices"]==[0,1],inter_catch_maybe
         assert inter_catch_maybe["summary"]["throwParameterIndices"]==[] and inter_catch_maybe["summary"]["completionChannels"]["explicitThrow"]["status"]=="not_observed",inter_catch_maybe
         inter_propagate=call("dm_get_procedure_summary",path="/",name="inter_propagate")
-        assert inter_propagate["summary"]["returnParameterIndices"]==[2] and inter_propagate["summary"]["throwParameterIndices"]==[1],inter_propagate
+        assert inter_propagate["summary"]["returnParameterIndices"]==[0,2] and inter_propagate["summary"]["throwParameterIndices"]==[1],inter_propagate
         inter_outer=call("dm_get_procedure_summary",path="/",name="inter_outer",limit=100)
         assert inter_outer["summary"]["returnParameterIndices"]==[] and inter_outer["summary"]["throwParameterIndices"]==[0],inter_outer
         assert inter_outer["summary"]["completionChannels"]["normalReturn"]["status"]=="not_observed",inter_outer
@@ -1807,6 +1808,35 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         dynamic_channels=inter_dynamic["summary"]["completionChannels"]
         assert dynamic_channels["normalReturn"]["status"]=="unsupported" and dynamic_channels["explicitThrow"]["status"]=="unsupported",dynamic_channels
         assert dynamic_channels["crash"]["status"]=="unsupported" and dynamic_channels["unknownExceptional"]["status"]=="unmodeled",dynamic_channels
+        fix_callee=call("dm_get_procedure_summary",path="/",name="fix_callee_throw")
+        assert fix_callee["summary"]["returnParameterIndices"]==[0] and fix_callee["summary"]["throwParameterIndices"]==[1],fix_callee
+        assert fix_callee["summary"]["completionChannels"]["explicitThrow"]["selectionParameterIndices"]==[0],fix_callee
+        fix_catch=call("dm_get_procedure_summary",path="/",name="fix_catch_callee")
+        assert fix_catch["summary"]["returnParameterIndices"]==[0] and fix_catch["summary"]["throwParameterIndices"]==[],fix_catch
+        fix_rethrow=call("dm_get_procedure_summary",path="/",name="fix_rethrow_callee")
+        assert fix_rethrow["summary"]["returnParameterIndices"]==[0,2] and fix_rethrow["summary"]["throwParameterIndices"]==[1],fix_rethrow
+        fix_iter_throw=call("dm_get_procedure_summary",path="/",name="fix_iter_throw")
+        assert fix_iter_throw["summary"]["status"]=="analyzed" and fix_iter_throw["summary"]["returnParameterIndices"]==[],fix_iter_throw
+        assert fix_iter_throw["summary"]["throwParameterIndices"]==[0] and fix_iter_throw["summary"]["completionChannels"]["normalReturn"]["status"]=="not_observed",fix_iter_throw
+        fix_iter_crash=call("dm_get_procedure_summary",path="/",name="fix_iter_crash")
+        assert fix_iter_crash["summary"]["status"]=="analyzed" and fix_iter_crash["summary"]["returnParameterIndices"]==[],fix_iter_crash
+        assert fix_iter_crash["summary"]["throwParameterIndices"]==[] and fix_iter_crash["summary"]["completionChannels"]["normalReturn"]["status"]=="not_observed",fix_iter_crash
+        assert fix_iter_crash["summary"]["completionChannels"]["crash"]["status"]=="observed",fix_iter_crash
+        fix_ternary=call("dm_get_procedure_summary",path="/",name="fix_ternary")
+        assert fix_ternary["summary"]["returnParameterIndices"]==[0,1,2],fix_ternary
+        fix_ternary_throw=call("dm_get_procedure_summary",path="/",name="fix_ternary_throw")
+        assert fix_ternary_throw["summary"]["returnParameterIndices"]==[0,1] and fix_ternary_throw["summary"]["throwParameterIndices"]==[],fix_ternary_throw
+        fix_rec=call("dm_get_procedure_summary",path="/",name="fix_rec_a",limit=100)
+        assert fix_rec["summary"]["status"]=="analyzed" and fix_rec["recursionRounds"]>=1,fix_rec
+        assert fix_rec["summary"]["returnParameterIndices"]==[0,1] and fix_rec["summary"]["throwParameterIndices"]==[1],fix_rec
+        assert {v["procedure"]["name"] for v in fix_rec["summaries"]["items"]}=={"fix_rec_a","fix_throw_after"},fix_rec
+        fix_do=call("dm_get_procedure_summary",path="/",name="fix_do_crash")
+        assert fix_do["summary"]["returnParameterIndices"]==[0] and fix_do["summary"]["completionChannels"]["crash"]["status"]=="observed",fix_do
+        fix_for=call("dm_get_procedure_summary",path="/",name="fix_for_crash")
+        assert fix_for["summary"]["returnParameterIndices"]==[0] and fix_for["summary"]["completionChannels"]["crash"]["status"]=="observed",fix_for
+        fix_switch=call("dm_get_procedure_summary",path="/",name="fix_switch_case")
+        assert fix_switch["summary"]["status"]=="analyzed" and fix_switch["summary"]["returnParameterIndices"]==[],fix_switch
+        assert fix_switch["summary"]["throwParameterIndices"]==[0] and fix_switch["summary"]["completionChannels"]["normalReturn"]["status"]=="not_observed",fix_switch
         spawn_callees=call("dm_get_callees",path="/",name="spawn_inventory_probe",limit=100)
         spawn_callee_rows=spawn_callees["calls"]["items"]
         delay_row=next(v for v in spawn_callee_rows if v["name"]=="spawn_delay_inventory_target")
@@ -2686,7 +2716,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         # End-to-end corrupted worker responses: mutate the real process
         # stdout stream once for the first query, then verify the host discards
         # that worker and transparently retries on a freshly initialized one.
-        for corruption_mode in ("malformed","oversized","truncated","missing_result"):
+        for corruption_mode in ("malformed","oversized","truncated","missing_result","nonobject"):
             restart_host({"DM_MCP_TEST_CORRUPT_NATIVE_WORKER_RESPONSES":corruption_mode})
             recovered_corrupt=call("dm_search_symbols",query="long_origin")
             assert recovered_corrupt.get("backend")=="native" and "error" not in recovered_corrupt,(\
@@ -2702,7 +2732,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         # The same end-to-end response corruption through a real resource
         # worker must transparently replace it, including a result-less frame
         # that the host could otherwise mistake for a successful response.
-        for corruption_mode in ("malformed","oversized","truncated","missing_result"):
+        for corruption_mode in ("malformed","oversized","truncated","missing_result","nonobject"):
             restart_host({"DM_MCP_TEST_CORRUPT_NATIVE_WORKER_RESPONSES":corruption_mode})
             recovered_map_corrupt=call("dm_get_map_info",file="type_move_transaction.dmm",limit=1)
             assert "error" not in recovered_map_corrupt and recovered_map_corrupt["tileCount"]==1,(\

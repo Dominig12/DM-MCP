@@ -1,6 +1,6 @@
 # DM-MCP 1.0 release-candidate acceptance matrix
 
-Date: 2026-12-17. This matrix is a review checklist, not a subjective completion percentage. Statuses distinguish CI-verified evidence from local-only, pending and unimplemented work. A row marked “documented limitation” may be acceptable for 1.0 only if the limitation remains visible to agents and the tool is conservative in affected cases; critical source corruption, unbounded process leaks, falsely exact semantic claims or false write authorization remain release blockers.
+Date: 2026-12-17. This matrix is a review checklist, not a subjective completion percentage. Statuses distinguish CI-verified evidence from local-only, pending and unimplemented work. A row marked “documented limitation” may be acceptable for 1.0 only if the limitation remains visible to agents and the tool is conservative in affected cases; critical source corruption, unbounded process leaks, falsely exact semantic claims or false write authorization remain release blockers. The latest CI-verified checkpoint is `e56770b` / v0.1.181; a review-fix batch is locally validated and pending CI.
 
 | Area | Current status | Verifiable evidence | Remaining defect / limitation | 1.0 gate |
 | --- | --- | --- | --- | --- |

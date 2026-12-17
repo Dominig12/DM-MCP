@@ -38,7 +38,7 @@ internal sealed class GraphSession : IDisposable
         if(string.IsNullOrEmpty(raw))return (null,0);
         var parts=raw.Split(':',2,StringSplitOptions.TrimEntries);
         var mode=parts[0].ToLowerInvariant();
-        if(mode is not ("malformed" or "oversized" or "truncated" or "missing_result"))
+        if(mode is not ("malformed" or "oversized" or "truncated" or "missing_result" or "nonobject"))
             throw new ArgumentException("Unsupported "+variable+" mode: "+mode);
         var count=1;
         if(parts.Length==2&&(!int.TryParse(parts[1],out count)||count is <1 or >8))
@@ -128,6 +128,7 @@ internal sealed class ResponseFaultStream(Stream inner):Stream
     private static readonly byte[] Malformed="{\"broken\":true,}\n"u8.ToArray();
     private static readonly byte[] Truncated="{\"result\":"u8.ToArray();
     private static readonly byte[] MissingResult="{\"unexpected\":1}\n"u8.ToArray();
+    private static readonly byte[] NonObject="[]\n"u8.ToArray();
     private string? mode;
     private int offset;
     internal void Arm(string corruptionMode){mode=corruptionMode;offset=0;}
@@ -142,7 +143,7 @@ internal sealed class ResponseFaultStream(Stream inner):Stream
             offset+=count;
             return count;
         }
-        var payload=mode switch{"malformed"=>Malformed,"truncated"=>Truncated,"missing_result"=>MissingResult,_=>Malformed};
+        var payload=mode switch{"malformed"=>Malformed,"truncated"=>Truncated,"missing_result"=>MissingResult,"nonobject"=>NonObject,_=>Malformed};
         if(offset>=payload.Length)return 0;
         var take=Math.Min(buffer.Length,payload.Length-offset);
         payload.AsSpan(offset,take).CopyTo(buffer);

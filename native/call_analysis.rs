@@ -946,6 +946,7 @@ struct SummaryChannels{
     return_mask:u32,
     throw:bool,
     throw_mask:u32,
+    throw_control_mask:u32,
     crash:bool,
 }
 impl SummaryChannels{
@@ -956,6 +957,7 @@ impl SummaryChannels{
             return_mask:self.return_mask|previous.return_mask,
             throw:self.throw||previous.throw,
             throw_mask:self.throw_mask|previous.throw_mask,
+            throw_control_mask:self.throw_control_mask|previous.throw_control_mask,
             crash:self.crash||previous.crash,
         }
     }
@@ -966,9 +968,10 @@ struct ExprOutcome{
     normal:bool,
     throws:Option<SummaryThrow>,
     crash:bool,
+    selection:u32,
 }
 impl ExprOutcome{
-    fn pure(value:u32)->Self{Self{value,normal:true,throws:None,crash:false}}
+    fn pure(value:u32)->Self{Self{value,normal:true,throws:None,crash:false,selection:0}}
 }
 #[derive(Clone)]
 struct ProcedureSummary{
@@ -985,7 +988,8 @@ impl ProcedureSummary{
                 let observed=|value:bool|if value{"observed"}else{"not_observed"};
                 ("analyzed",None,Some(indices(found.return_mask)),Some(indices(found.throw_mask)),json!({
                     "normalReturn":{"status":observed(found.normal),"parameterIndices":indices(found.return_mask)},
-                    "explicitThrow":{"status":observed(found.throw),"parameterIndices":indices(found.throw_mask)},
+                    "explicitThrow":{"status":observed(found.throw),"parameterIndices":indices(found.throw_mask),
+                        "selectionParameterIndices":indices(found.throw_control_mask)},
                     "crash":{"status":observed(found.crash)},
                     "unknownExceptional":{"status":"unmodeled","possible":true,
                         "reason":"Implicit runtime exceptions, dynamic dispatch and unmodeled effects are outside this summary."}
@@ -1019,6 +1023,7 @@ struct SummaryAnalysis<'a>{
     replay:bool,
     recursion_rounds:usize,
     limits:BTreeSet<&'static str>,
+    missing:BTreeSet<Key>,
 }
 impl<'a> SummaryAnalysis<'a>{
     fn visit(&mut self,p:ProcRef<'a>,depth:usize)->Result<SummaryChannels,&'static str>{
@@ -1027,7 +1032,9 @@ impl<'a> SummaryAnalysis<'a>{
         // all calls read the previous round's immutable summary table.
         if self.replay{
             self.hits+=1;
-            return self.memo.get(&key).map(|s|s.result).unwrap_or(Err("summary_graph_incomplete"));
+            if let Some(summary)=self.memo.get(&key){return summary.result;}
+            self.missing.insert(key);
+            return Err("summary_graph_incomplete");
         }
         if self.active.contains(&key){self.recursive=true;return Ok(SummaryChannels::bottom());}
         if depth>=MAX_SUMMARY_DEPTH{self.limits.insert("call_depth");return Err("call_depth");}
@@ -1077,21 +1084,50 @@ impl<'a> SummaryAnalysis<'a>{
         let mut converged=false;
         for _ in 0..MAX_SUMMARY_RECURSION_ROUNDS{
             self.recursion_rounds+=1;
+            self.missing.clear();
             let entries:Vec<_>=self.memo.iter().map(|(k,s)|(k.clone(),s.clone())).collect();
             let mut next=BTreeMap::new();let mut changed=false;
             for (key,mut previous) in entries{
                 if let Ok(old)=previous.result{
                     let mut calls=BTreeSet::new();
-                    let result=if let Some(p)=find(self.tree,&key){
-                        self.body(p,&previous.params,0,&mut calls).map(|channels|channels.join_monotone(old))
+                    let computed=if let Some(p)=find(self.tree,&key){
+                        self.body(p,&previous.params,0,&mut calls)
                     }else{Err("summary_graph_incomplete")};
-                    changed|=result!=previous.result;
-                    previous.result=result;
-                    previous.calls.extend(calls);
+                    match computed{
+                        Ok(channels)=>{
+                            let result=Ok(channels.join_monotone(old));
+                            changed|=result!=previous.result;
+                            previous.result=result;
+                            previous.calls.extend(calls);
+                        }
+                        Err("summary_graph_incomplete")=>{
+                            changed=true;
+                        }
+                        Err(reason)=>{
+                            changed|=previous.result!=Err(reason);
+                            previous.result=Err(reason);
+                        }
+                    }
                 }
                 next.insert(key,previous);
             }
             self.memo=next;
+            let missing=std::mem::take(&mut self.missing);
+            if !missing.is_empty(){
+                let was_replay=self.replay;
+                self.replay=false;
+                for key in missing{
+                    if self.memo.contains_key(&key){continue;}
+                    let Some(p)=find(self.tree,&key) else{continue;};
+                    if self.memo.len()+self.active.len()>=MAX_SUMMARY_PROCS{
+                        self.limits.insert("procedure_budget");
+                        continue;
+                    }
+                    let _=self.visit(p,0);
+                }
+                self.replay=was_replay;
+                changed=true;
+            }
             if !changed{converged=true;break;}
         }
         self.replay=false;
@@ -1121,6 +1157,7 @@ impl<'a> SummaryAnalysis<'a>{
             return_mask:result.returns,
             throw:result.throws.is_some(),
             throw_mask:result.throws.as_ref().map_or(0,|throw|throw.value),
+            throw_control_mask:result.throws.as_ref().map_or(0,|throw|throw.control),
             crash:result.may_crash,
         })
     }
@@ -1144,6 +1181,7 @@ impl<'a> SummaryAnalysis<'a>{
             if !outcome.normal{
                 return Ok(SummaryBlock{returns:0,falls_through:false,may_return:false,control,breaks:None,continues:None,throws:loop_throws,may_crash:loop_may_crash});
             }
+            control|=outcome.selection;
         }
         let mut head=loop_env;
         let mut loop_control=control;
@@ -1161,7 +1199,7 @@ impl<'a> SummaryAnalysis<'a>{
                 if !outcome.normal{
                     return Ok(SummaryBlock{returns:loop_returns,falls_through:false,may_return:loop_may_return,control,breaks:None,continues:None,throws:loop_throws,may_crash:loop_may_crash});
                 }
-                predicate|=outcome.value;
+                predicate|=outcome.value|outcome.selection;
             }
             if test.is_some(){
                 SummaryExit::merge(&mut exits,SummaryExit{values:head.clone(),control:0});
@@ -1182,6 +1220,7 @@ impl<'a> SummaryAnalysis<'a>{
                 let mut values=head.keys().map(|name|(name.clone(),local[name])).collect();
                 let state_control=branch.control;
                 let mut continues=true;
+                let mut next_control=state_control;
                 if let Some(step)=inc{
                     if *statements>=MAX_SUMMARY_STMTS{self.limits.insert("statement_capacity");return Err("statement_capacity");}
                     *statements+=1;
@@ -1189,13 +1228,15 @@ impl<'a> SummaryAnalysis<'a>{
                     if let Some(throw)=outcome.throws.clone(){SummaryThrow::merge(&mut loop_throws,throw,Some(&outer));}
                     loop_may_crash|=outcome.crash;
                     continues=outcome.normal;
+                    next_control|=outcome.selection;
                 }
-                if continues{SummaryExit::merge(&mut back,SummaryExit{values,control:state_control});}
+                if continues{SummaryExit::merge(&mut back,SummaryExit{values,control:next_control});}
             }
             if let Some(exit)=branch.continues{
                 let mut values=head.keys().map(|name|(name.clone(),0)).collect();
                 exit.join_bindings(&mut values,true);
                 let mut continues=true;
+                let mut next_control=exit.control;
                 if let Some(step)=inc{
                     if *statements>=MAX_SUMMARY_STMTS{self.limits.insert("statement_capacity");return Err("statement_capacity");}
                     *statements+=1;
@@ -1203,8 +1244,9 @@ impl<'a> SummaryAnalysis<'a>{
                     if let Some(throw)=outcome.throws.clone(){SummaryThrow::merge(&mut loop_throws,throw,Some(&outer));}
                     loop_may_crash|=outcome.crash;
                     continues=outcome.normal;
+                    next_control|=outcome.selection;
                 }
-                if continues{SummaryExit::merge(&mut back,SummaryExit{values,control:exit.control});}
+                if continues{SummaryExit::merge(&mut back,SummaryExit{values,control:next_control});}
             }
             let mut next=head.clone();
             let mut next_control=loop_control;
@@ -1214,7 +1256,8 @@ impl<'a> SummaryAnalysis<'a>{
             }
             if next==head&&next_control==loop_control{
                 converged=true;
-                if loop_may_return||loop_throws.is_some()||loop_may_crash{control|=predicate|loop_control;}
+                let exit_selection=exits.as_ref().map_or(0,|exit|exit.control);
+                if loop_may_return||loop_throws.is_some()||loop_may_crash{control|=predicate|loop_control|exit_selection;}
                 break;
             }
             head=next;loop_control=next_control;
@@ -1244,7 +1287,7 @@ impl<'a> SummaryAnalysis<'a>{
             if inputs_normal{
                 if let Some(throw)=outcome.throws.clone(){SummaryThrow::merge(&mut input_throws,throw,None);}
                 input_crash|=outcome.crash;
-                input_mask|=outcome.value;
+                input_mask|=outcome.value|outcome.selection;
                 inputs_normal=outcome.normal;
             }
         }
@@ -1306,7 +1349,8 @@ impl<'a> SummaryAnalysis<'a>{
             }
             if next==head&&next_control==loop_control{
                 converged=true;
-                if loop_may_return||loop_throws.is_some()||loop_may_crash{control|=predicate|loop_control;}
+                let exit_selection=exits.as_ref().map_or(0,|exit|exit.control);
+                if loop_may_return||loop_throws.is_some()||loop_may_crash{control|=predicate|loop_control|exit_selection;}
                 break;
             }
             head=next;loop_control=next_control;
@@ -1396,13 +1440,14 @@ impl<'a> SummaryAnalysis<'a>{
                     if !outcome.normal{
                         return Ok(SummaryBlock{returns,falls_through:false,may_return,control,breaks,continues,throws,may_crash});
                     }
+                    control|=outcome.selection;
                 }
                 Statement::Return(Some(e))=>{
                     let outcome=self.expression(p,e,env,control,depth,0,calls)?;
                     if let Some(throw)=outcome.throws.clone(){SummaryThrow::merge(&mut throws,throw,None);}
                     may_crash|=outcome.crash;
                     if outcome.normal{
-                        returns|=control|outcome.value;
+                        returns|=control|outcome.selection|outcome.value;
                         may_return=true;
                     }
                     return Ok(SummaryBlock{returns,falls_through:false,may_return,control,breaks,continues,throws,may_crash});
@@ -1412,7 +1457,7 @@ impl<'a> SummaryAnalysis<'a>{
                     if let Some(throw)=outcome.throws.clone(){SummaryThrow::merge(&mut throws,throw,None);}
                     may_crash|=outcome.crash;
                     if outcome.normal{
-                        SummaryThrow::merge(&mut throws,SummaryThrow{values:env.clone(),control,value:outcome.value},None);
+                        SummaryThrow::merge(&mut throws,SummaryThrow{values:env.clone(),control:control|outcome.selection,value:outcome.value},None);
                     }
                     return Ok(SummaryBlock{returns,falls_through:false,may_return,control,breaks,continues,throws,may_crash});
                 }
@@ -1443,7 +1488,7 @@ impl<'a> SummaryAnalysis<'a>{
                         let outcome=self.expression(p,&condition.elem,env,predicates,depth,0,calls)?;
                         if let Some(throw)=outcome.throws.clone(){SummaryThrow::merge(&mut throws,throw,Some(env));}
                         may_crash|=outcome.crash;
-                        predicates|=outcome.value;
+                        predicates|=outcome.value|outcome.selection;
                         if !outcome.normal{
                             chain_continues=false;
                             arm_exits=true;
@@ -1508,7 +1553,7 @@ impl<'a> SummaryAnalysis<'a>{
                                 may_crash|=loop_may_crash;
                                 return Ok(SummaryBlock{returns,falls_through:false,may_return,control,breaks,continues,throws,may_crash});
                             }
-                            predicate|=outcome.value;
+                            predicate|=outcome.value|outcome.selection;
                         }
                         if !post_test{
                             SummaryExit::merge(&mut exits,SummaryExit{values:head.clone(),control:0});
@@ -1545,7 +1590,7 @@ impl<'a> SummaryAnalysis<'a>{
                                 if let Some(throw)=outcome.throws.clone(){SummaryThrow::merge(&mut loop_throws,throw,Some(env));}
                                 loop_may_crash|=outcome.crash;
                                 if outcome.normal{
-                                    back.control|=outcome.value;
+                                    back.control|=outcome.value|outcome.selection;
                                     // A do-while normal exit must pass through
                                     // the body at least once, unlike while.
                                     SummaryExit::merge(&mut exits,SummaryExit{values:back.values.clone(),control:0});
@@ -1560,7 +1605,8 @@ impl<'a> SummaryAnalysis<'a>{
                         }
                         if next==head&&next_control==loop_control{
                             converged=true;
-                            if loop_may_return||loop_throws.is_some()||loop_may_crash{control|=predicate|loop_control;}
+                            let exit_selection=exits.as_ref().map_or(0,|exit|exit.control);
+                            if loop_may_return||loop_throws.is_some()||loop_may_crash{control|=predicate|loop_control|exit_selection;}
                             break;
                         }
                         head=next;loop_control=next_control;
@@ -1605,6 +1651,9 @@ impl<'a> SummaryAnalysis<'a>{
                         &s.block,env,depth,nesting,control,statements,calls)?;
                     returns|=branch.returns;may_return|=branch.may_return;control=branch.control;may_crash|=branch.may_crash;
                     if let Some(throw)=branch.throws{SummaryThrow::merge(&mut throws,throw,None);}
+                    if !branch.falls_through{
+                        return Ok(SummaryBlock{returns,falls_through:false,may_return,control,breaks,continues,throws,may_crash});
+                    }
                 }
                 Statement::ForKeyValue(s)=>{
                     let inputs:Vec<&Expression>=s.in_list.iter().collect();
@@ -1613,6 +1662,9 @@ impl<'a> SummaryAnalysis<'a>{
                         &s.block,env,depth,nesting,control,statements,calls)?;
                     returns|=branch.returns;may_return|=branch.may_return;control=branch.control;may_crash|=branch.may_crash;
                     if let Some(throw)=branch.throws{SummaryThrow::merge(&mut throws,throw,None);}
+                    if !branch.falls_through{
+                        return Ok(SummaryBlock{returns,falls_through:false,may_return,control,breaks,continues,throws,may_crash});
+                    }
                 }
                 Statement::ForRange(s)=>{
                     let mut inputs=vec![&s.start,&s.end];
@@ -1621,6 +1673,9 @@ impl<'a> SummaryAnalysis<'a>{
                         &s.block,env,depth,nesting,control,statements,calls)?;
                     returns|=branch.returns;may_return|=branch.may_return;control=branch.control;may_crash|=branch.may_crash;
                     if let Some(throw)=branch.throws{SummaryThrow::merge(&mut throws,throw,None);}
+                    if !branch.falls_through{
+                        return Ok(SummaryBlock{returns,falls_through:false,may_return,control,breaks,continues,throws,may_crash});
+                    }
                 }
                 Statement::Switch{input,cases,default}=>{
                     // DM syntax is an ordered if/else-if chain without
@@ -1632,12 +1687,13 @@ impl<'a> SummaryAnalysis<'a>{
                     if !input_outcome.normal{
                         return Ok(SummaryBlock{returns,falls_through:false,may_return,control,breaks,continues,throws,may_crash});
                     }
-                    let input_mask=input_outcome.value;
+                    let input_mask=input_outcome.value|input_outcome.selection;
                     let mut joined=BTreeMap::<String,u32>::new();
                     let mut fallthrough=false;let mut arm_exits=false;
                     let mut predicates=control|input_mask;
                     let mut continuing_control=control;
-                    for (case_list,block) in cases.iter(){
+                    let mut case_aborted=false;
+                    'cases: for (case_list,block) in cases.iter(){
                         let mut case_mask=0u32;
                         for case in &case_list.elem{
                             match case{
@@ -1645,19 +1701,19 @@ impl<'a> SummaryAnalysis<'a>{
                                     let outcome=self.expression(p,e,env,predicates,depth,0,calls)?;
                                     if let Some(throw)=outcome.throws.clone(){SummaryThrow::merge(&mut throws,throw,Some(env));}
                                     may_crash|=outcome.crash;
-                                    if !outcome.normal{return Err("nonnormal_case_expression");}
-                                    case_mask|=outcome.value;
+                                    if !outcome.normal{case_aborted=true;break 'cases;}
+                                    case_mask|=outcome.value|outcome.selection;
                                 },
                                 Case::Range(a,b)=>{
                                     let first=self.expression(p,a,env,predicates,depth,0,calls)?;
                                     if let Some(throw)=first.throws.clone(){SummaryThrow::merge(&mut throws,throw,Some(env));}
                                     may_crash|=first.crash;
-                                    if !first.normal{return Err("nonnormal_case_expression");}
+                                    if !first.normal{case_aborted=true;break 'cases;}
                                     let second=self.expression(p,b,env,predicates,depth,0,calls)?;
                                     if let Some(throw)=second.throws.clone(){SummaryThrow::merge(&mut throws,throw,Some(env));}
                                     may_crash|=second.crash;
-                                    if !second.normal{return Err("nonnormal_case_expression");}
-                                    case_mask|=first.value|second.value;
+                                    if !second.normal{case_aborted=true;break 'cases;}
+                                    case_mask|=first.value|second.value|first.selection|second.selection;
                                 }
                             }
                         }
@@ -1675,19 +1731,21 @@ impl<'a> SummaryAnalysis<'a>{
                             for name in env.keys(){*joined.entry(name.clone()).or_default()|=local[name];}
                         }
                     }
-                    let mut local=env.clone();
-                    let branch=if let Some(block)=default{
-                        self.block_summary(p,block,&mut local,depth,nesting+1,predicates,in_loop,statements,calls)?
-                    }else{SummaryBlock{returns:0,falls_through:true,may_return:false,control:predicates,breaks:None,continues:None,throws:None,may_crash:false}};
-                    returns|=branch.returns;may_return|=branch.may_return;may_crash|=branch.may_crash;
-                    arm_exits|=branch.may_return||branch.may_crash||branch.throws.is_some()||
-                        branch.breaks.is_some()||branch.continues.is_some()||!branch.falls_through;
-                    if let Some(throw)=branch.throws{SummaryThrow::merge(&mut throws,throw,Some(env));}
-                    if let Some(exit)=branch.breaks{SummaryExit::merge(&mut breaks,exit);}
-                    if let Some(exit)=branch.continues{SummaryExit::merge(&mut continues,exit);}
-                    if branch.falls_through{
-                        fallthrough=true;continuing_control|=branch.control;
-                        for name in env.keys(){*joined.entry(name.clone()).or_default()|=local[name];}
+                    if !case_aborted{
+                        let mut local=env.clone();
+                        let branch=if let Some(block)=default{
+                            self.block_summary(p,block,&mut local,depth,nesting+1,predicates,in_loop,statements,calls)?
+                        }else{SummaryBlock{returns:0,falls_through:true,may_return:false,control:predicates,breaks:None,continues:None,throws:None,may_crash:false}};
+                        returns|=branch.returns;may_return|=branch.may_return;may_crash|=branch.may_crash;
+                        arm_exits|=branch.may_return||branch.may_crash||branch.throws.is_some()||
+                            branch.breaks.is_some()||branch.continues.is_some()||!branch.falls_through;
+                        if let Some(throw)=branch.throws{SummaryThrow::merge(&mut throws,throw,Some(env));}
+                        if let Some(exit)=branch.breaks{SummaryExit::merge(&mut breaks,exit);}
+                        if let Some(exit)=branch.continues{SummaryExit::merge(&mut continues,exit);}
+                        if branch.falls_through{
+                            fallthrough=true;continuing_control|=branch.control;
+                            for name in env.keys(){*joined.entry(name.clone()).or_default()|=local[name];}
+                        }
                     }
                     if !fallthrough{return Ok(SummaryBlock{returns,falls_through:false,may_return,control,breaks,continues,throws,may_crash});}
                     *env=joined;
@@ -1804,28 +1862,33 @@ impl<'a> SummaryAnalysis<'a>{
                 let normal=a.normal&&b.normal;
                 let mut throws=a.throws.clone();
                 let mut crash=a.crash;
+                let mut selection=a.selection;
                 if a.normal{
                     if let Some(throw)=b.throws.clone(){SummaryThrow::merge(&mut throws,throw,None);}
                     crash|=b.crash;
+                    selection|=b.selection;
                 }
-                Ok(ExprOutcome{value:if normal{a.value|b.value}else{0},normal,throws,crash})
+                Ok(ExprOutcome{value:if normal{a.value|b.value}else{0},normal,throws,crash,selection})
             }
             Expression::TernaryOp{cond,if_,else_}=>{
                 let condition=self.expression(p,cond,env,control,depth,nesting+1,calls)?;
-                let left=self.expression(p,if_,env,control,depth,nesting+1,calls)?;
-                let right=self.expression(p,else_,env,control,depth,nesting+1,calls)?;
+                let branch_control=control|condition.value;
+                let left=self.expression(p,if_,env,branch_control,depth,nesting+1,calls)?;
+                let right=self.expression(p,else_,env,branch_control,depth,nesting+1,calls)?;
                 let mut throws=condition.throws.clone();
                 let mut crash=condition.crash;
+                let mut selection=condition.selection;
                 if condition.normal{
                     if let Some(throw)=left.throws.clone(){SummaryThrow::merge(&mut throws,throw,None);}
                     if let Some(throw)=right.throws.clone(){SummaryThrow::merge(&mut throws,throw,None);}
                     crash|=left.crash|right.crash;
+                    selection|=left.selection|right.selection;
                 }
                 let normal=condition.normal&&(left.normal||right.normal);
-                let value=if condition.normal{
-                    (if left.normal{left.value}else{0})|(if right.normal{right.value}else{0})
+                let value=if normal{
+                    condition.value|(if left.normal{left.value}else{0})|(if right.normal{right.value}else{0})
                 }else{0};
-                Ok(ExprOutcome{value,normal,throws,crash})
+                Ok(ExprOutcome{value,normal,throws,crash,selection})
             }
             Expression::Base{term,follow}=>{
                 if !follow.iter().all(|f|matches!(&f.elem,Follow::Unary(UnaryOp::Neg|UnaryOp::Not|UnaryOp::BitNot))){
@@ -1861,11 +1924,13 @@ impl<'a> SummaryAnalysis<'a>{
                         let mut args_normal=true;
                         let mut throws:Option<SummaryThrow>=None;
                         let mut crash=false;
+                        let mut selection=0u32;
                         for outcome in &outcomes{
                             masks.push(outcome.value);
                             if args_normal{
                                 if let Some(throw)=outcome.throws.clone(){SummaryThrow::merge(&mut throws,throw,None);}
                                 crash|=outcome.crash;
+                                selection|=outcome.selection;
                                 args_normal=outcome.normal;
                             }
                         }
@@ -1878,12 +1943,15 @@ impl<'a> SummaryAnalysis<'a>{
                         };
                         if args_normal{
                             if summary.throw{
-                                SummaryThrow::merge(&mut throws,SummaryThrow{values:env.clone(),control,value:map_mask(summary.throw_mask)},None);
+                                let throw_control=control|map_mask(summary.throw_control_mask);
+                                SummaryThrow::merge(&mut throws,SummaryThrow{values:env.clone(),control:throw_control,value:map_mask(summary.throw_mask)},None);
+                                selection|=map_mask(summary.throw_control_mask);
                             }
+                            if summary.crash{selection|=map_mask(summary.return_mask);}
                             crash|=summary.crash;
-                            Ok(ExprOutcome{value:map_mask(summary.return_mask),normal:summary.normal,throws,crash})
+                            Ok(ExprOutcome{value:map_mask(summary.return_mask),normal:summary.normal,throws,crash,selection})
                         }else{
-                            Ok(ExprOutcome{value:0,normal:false,throws,crash})
+                            Ok(ExprOutcome{value:0,normal:false,throws,crash,selection})
                         }
                     }
                     _=>Err("opaque_term"),
@@ -1895,7 +1963,7 @@ impl<'a> SummaryAnalysis<'a>{
 }
 fn procedure_summary(ctx:&dm::Context,tree:&ObjectTree,p:ProcRef,offset:usize,limit:usize)->Result<Value,String>{
     let key=Key::of(p);
-    let mut analysis=SummaryAnalysis{tree,memo:BTreeMap::new(),active:BTreeSet::new(),work:0,hits:0,loop_iterations:0,recursive:false,replay:false,recursion_rounds:0,limits:BTreeSet::new()};
+    let mut analysis=SummaryAnalysis{tree,memo:BTreeMap::new(),active:BTreeSet::new(),work:0,hits:0,loop_iterations:0,recursive:false,replay:false,recursion_rounds:0,limits:BTreeSet::new(),missing:BTreeSet::new()};
     let _=analysis.visit(p,0);
     analysis.converge();
     let components=analysis.recursive_components();
