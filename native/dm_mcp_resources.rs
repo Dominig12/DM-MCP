@@ -388,7 +388,7 @@ fn main()->io::Result<()>{
         let line=line?;
         let answer=match serde_json::from_str::<Value>(&line){
             Ok(q)=>match std::panic::catch_unwind(std::panic::AssertUnwindSafe(||cache.query(&q))){
-                Ok(Ok(v))=>v,Ok(Err(e))=>json!({"error":bounded(&e,2000)}),
+                Ok(Ok(v))=>json!({"result":v}),Ok(Err(e))=>json!({"error":bounded(&e,2000)}),
                 Err(_)=>{cache=Cache::default();json!({"error":"Malformed resource or upstream parser assertion"})}
             },
             Err(e)=>json!({"error":e.to_string()}),

@@ -107,8 +107,8 @@ internal static class MapTypeMoveTrial
             psi.WorkingDirectory=temporary.FullName;
             using var graph=new GraphSession(psi);
             await graph.Initialize(ct);
-            var baseline=await graph.Query(new {method="map_move_shape",file=before,sha256=hash,source,destination,overrideValues,combined},ct);
-            var actual=await graph.Query(new {method="map_move_shape",file=after,sha256=changedHash,overrideValues,combined},ct);
+            var baseline=GraphSession.ResultOrError(await graph.Query(new {method="map_move_shape",file=before,sha256=hash,source,destination,overrideValues,combined},ct));
+            var actual=GraphSession.ResultOrError(await graph.Query(new {method="map_move_shape",file=after,sha256=changedHash,overrideValues,combined},ct));
             if(baseline.TryGetProperty("error",out var beforeError))return Review(beforeError.GetString()??"baseline_map_parse_failed");
             if(actual.TryGetProperty("error",out var afterError))return Review(afterError.GetString()??"modified_map_parse_failed");
             if(workspace.CurrentRevision!=revision||workerHash!=await WorkerHash(executable,ct)||

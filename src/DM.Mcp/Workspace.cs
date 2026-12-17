@@ -276,23 +276,42 @@ public sealed class Workspace : IDisposable
     private async Task<JsonElement> ResourceCore(object query, CancellationToken token)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-        timeout.CancelAfter(TimeSpan.FromSeconds(TestResourceTimeoutSeconds>0?TestResourceTimeoutSeconds:120));
-        await gate.WaitAsync(timeout.Token);
+        var effectiveTimeoutSeconds=TestResourceTimeoutSeconds>0?TestResourceTimeoutSeconds:120;
+        timeout.CancelAfter(TimeSpan.FromSeconds(effectiveTimeoutSeconds));
+        try { await gate.WaitAsync(timeout.Token); }
+        catch(OperationCanceledException) when(!token.IsCancellationRequested&&timeout.IsCancellationRequested)
+        {
+            return JsonSerializer.SerializeToElement(new {
+                error="Timed out after "+effectiveTimeoutSeconds+"s waiting for workspace gate; no resource worker query was started.",
+                revision=CurrentRevision,timedOut=true,gateWaitTimedOut=true,workerTimedOut=false,
+                recovery="The workspace gate remained busy; the active worker was not discarded and no resource query was started. Retry after the active request completes."});
+        }
         try
         {
             int workerRetries=0;
             while(true)
             {
-                if (resources is null || !resources.IsAlive)
+                try
                 {
-                    DropResources();
-                    var started = Stopwatch.GetTimestamp();
-                    resources = new GraphSession(StartInfo(Tool("dm-mcp-resources", "DM_MCP_RESOURCES"), []));
-                    await resources.Initialize(timeout.Token);
-                    resourceStarts++;
-                    lastResourceInitMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                    if (resources is null || !resources.IsAlive)
+                    {
+                        DropResources();
+                        var started = Stopwatch.GetTimestamp();
+                        resources = new GraphSession(StartInfo(Tool("dm-mcp-resources", "DM_MCP_RESOURCES"), []));
+                        resourceStarts++;
+                        await resources.Initialize(timeout.Token);
+                        lastResourceInitMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                    }
+                    var answer=await resources.Query(query, timeout.Token);
+                    if(answer.ValueKind!=JsonValueKind.Object)
+                        throw new InvalidDataException("Native resource worker response is not a JSON object.");
+                    if(answer.TryGetProperty("error",out _))return answer;
+                    if(!answer.TryGetProperty("result",out var result))
+                        throw new InvalidDataException("Native resource worker response omitted result.");
+                    if(result.ValueKind!=JsonValueKind.Object)
+                        throw new InvalidDataException("Native resource worker response result is not an object.");
+                    return result;
                 }
-                try { return await resources.Query(query, timeout.Token); }
                 catch(Exception e) when(IsTransientWorkerQueryFailure(e)&&!timeout.Token.IsCancellationRequested)
                 {
                     DropResources();
@@ -307,7 +326,7 @@ public sealed class Workspace : IDisposable
         {
             DropResources();
             return JsonSerializer.SerializeToElement(new {error="Native resource worker query timed out; worker discarded.",
-                revision=CurrentRevision,timedOut=true,workerTimedOut=true,
+                revision=CurrentRevision,timedOut=true,gateWaitTimedOut=false,workerTimedOut=true,
                 recovery="The timed-out worker was discarded. A later request starts a fresh worker."});
         }
         catch { DropResources(); throw; }
@@ -328,7 +347,14 @@ public sealed class Workspace : IDisposable
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         var effectiveTimeoutSeconds=Math.Clamp(timeoutSeconds,1,1800);
         timeout.CancelAfter(TimeSpan.FromSeconds(effectiveTimeoutSeconds));
-        await gate.WaitAsync(timeout.Token);
+        try { await gate.WaitAsync(timeout.Token); }
+        catch(OperationCanceledException) when(!token.IsCancellationRequested&&timeout.IsCancellationRequested)
+        {
+            return JsonSerializer.Serialize(new {
+                error="Timed out after "+effectiveTimeoutSeconds+"s waiting for workspace gate; no semantic worker query was started.",
+                revision=CurrentRevision,timedOut=true,gateWaitTimedOut=true,workerTimedOut=false,
+                recovery="The workspace gate remained busy; the cached worker and graph were not discarded and no semantic query was started. Retry after the active request completes."});
+        }
         try
         {
             int workerRetries=0;
@@ -349,10 +375,17 @@ public sealed class Workspace : IDisposable
                     if(Options.SemanticResidency=="single"&&worker is not null){DropWorker();residencyEvictions++;}
                     var started = Stopwatch.GetTimestamp();
                     graph = new GraphSession(StartInfo(Tool("dm-mcp-tree", "DM_MCP_TREE"), [Dme()]));
-                    await graph.Initialize(timeout.Token);
+                    graphStarts++;
+                    try { await graph.Initialize(timeout.Token); }
+                    catch(Exception e) when(IsTransientWorkerQueryFailure(e)&&!timeout.Token.IsCancellationRequested)
+                    {
+                        DropGraph();
+                        if(workerRetries++>0)return WorkerFailure(current,"Native semantic worker failed after automatic restart: "+e.Message);
+                        attempt=Math.Max(0,attempt-1);
+                        continue;
+                    }
                     graphRevision = current;
                     graphStartedUtc = DateTime.UtcNow;
-                    graphStarts++;
                     lastGraphInitMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
                 }
                 if (expectedRevision.HasValue && expectedRevision.Value != current)
@@ -404,7 +437,7 @@ public sealed class Workspace : IDisposable
             DropGraph();
             var current=Interlocked.Read(ref revision);
             return JsonSerializer.Serialize(new {error="Native semantic worker query timed out after "+effectiveTimeoutSeconds+"s; worker discarded.",
-                revision=current,timedOut=true,workerTimedOut=true,
+                revision=current,timedOut=true,gateWaitTimedOut=false,workerTimedOut=true,
                 recovery="The timed-out worker was discarded. A later request starts a fresh worker."});
         }
         catch { DropGraph(); throw; }

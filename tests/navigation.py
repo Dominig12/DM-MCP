@@ -181,6 +181,13 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
             p.kill();p.wait(timeout=5)
             raise AssertionError("fault-injected host did not terminate")
         assert code!=0,"fault-injected host exited successfully"
+    def wait_for_signal(path,timeout=5):
+        deadline=time.monotonic()+timeout
+        while time.monotonic()<deadline:
+            if Path(path).exists():return
+            if p.poll() is not None:raise AssertionError("MCP host exited while waiting for test signal")
+            time.sleep(.02)
+        raise AssertionError("timed out waiting for test signal: "+str(path))
     try:
         request("initialize",dict(protocolVersion="2025-03-26",capabilities={},clientInfo=dict(name="navigation",version="1")))
         p.stdin.write(json.dumps(dict(jsonrpc="2.0",method="notifications/initialized"))+"\n");p.stdin.flush()
@@ -2393,6 +2400,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert timed_graph_status["graphStarts"]==1 and not timed_graph_status["graphDirty"],timed_graph_status
         timed_graph=call("dm_get_diagnostics",mode="parse",timeoutSeconds=1)
         assert timed_graph.get("timedOut") is True and timed_graph.get("workerTimedOut") is True,timed_graph
+        assert timed_graph.get("gateWaitTimedOut") is False,timed_graph
         assert "Native semantic worker query timed out after 1s" in timed_graph["error"],timed_graph
         timed_graph_after=call("dm_index_status")
         assert timed_graph_after["graphStarts"]==1 and timed_graph_after["graphDirty"],timed_graph_after
@@ -2539,7 +2547,6 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         held_request_id=seq
         p.stdin.write(json.dumps(dict(jsonrpc="2.0",id=held_request_id,method="tools/call",
             params=dict(name="dm_get_diagnostics",arguments=dict(mode="parse",timeoutSeconds=300))))+"\n");p.stdin.flush()
-        time.sleep(.3)
         rejected_concurrency=None
         concurrency_deadline=time.monotonic()+5
         while time.monotonic()<concurrency_deadline:
@@ -2556,14 +2563,30 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
                 if error_text.get("code")=="tool_concurrency_limit":
                     rejected_concurrency=error_text
                     break
-            time.sleep(.05)
         assert rejected_concurrency is not None,"second concurrent call was not rejected at configured limit"
         assert rejected_concurrency["maxConcurrentCalls"]==1 and rejected_concurrency["queued"] is False,rejected_concurrency
         p.stdin.write(json.dumps(dict(jsonrpc="2.0",method="notifications/cancelled",
             params=dict(requestId=held_request_id,reason="release tool admission slot")))+"\n");p.stdin.flush()
-        time.sleep(.3)
-        released_status=call("dm_index_status")
-        assert released_status["revision"]>=0,released_status
+        # Wait for the admission slot to be released by polling with real tool
+        # calls rather than a fixed delay: rejected probes mean the cancelled
+        # holder has not finished releasing its slot yet.
+        released_status=None
+        release_deadline=time.monotonic()+5
+        while time.monotonic()<release_deadline:
+            seq+=1
+            release_probe_id=seq
+            p.stdin.write(json.dumps(dict(jsonrpc="2.0",id=release_probe_id,method="tools/call",
+                params=dict(name="dm_index_status",arguments={})))+"\n");p.stdin.flush()
+            while True:
+                release_resource=q.get(timeout=10)
+                assert release_resource is not None,"MCP exited during admission release probe"
+                if release_resource.get("id")==release_probe_id:break
+            if not release_resource["result"].get("isError"):
+                released_status=json.loads(release_resource["result"]["content"][0]["text"])
+                break
+            release_error=json.loads(release_resource["result"]["content"][0]["text"])
+            assert release_error.get("code")=="tool_concurrency_limit",release_error
+        assert released_status is not None and released_status["revision"]>=0,released_status
         # A configured input frame ceiling accepts normal tool traffic but a
         # single oversized stdin line triggers transport shutdown instead of
         # allowing unbounded SDK line buffering.
@@ -2595,7 +2618,126 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
             corrupt_perf=call("dm_get_performance")
             assert corrupt_perf["processes"]["semanticWorker"] is not None and \
                 corrupt_perf["processes"]["semanticWorker"]["workingSetBytes"]>0,(corruption_mode,corrupt_perf)
-        print("Native navigation, reviewed rename, signature and type move application, multi-file recovery, fail-closed origin, real crash recovery, worker timeout/cancellation shutdown and single residency passed",flush=True)
+        # The same end-to-end response corruption through a real resource
+        # worker must transparently replace it, including a result-less frame
+        # that the host could otherwise mistake for a successful response.
+        for corruption_mode in ("malformed","oversized","truncated","missing_result"):
+            restart_host({"DM_MCP_TEST_CORRUPT_NATIVE_WORKER_RESPONSES":corruption_mode})
+            recovered_map_corrupt=call("dm_get_map_info",file="type_move_transaction.dmm",limit=1)
+            assert "error" not in recovered_map_corrupt and recovered_map_corrupt["tileCount"]==1,(\
+                corruption_mode,recovered_map_corrupt)
+            corrupt_resource_status=call("dm_index_status")
+            assert corrupt_resource_status["resourceStarts"]==2 and corrupt_resource_status["resourceAlive"],(\
+                corruption_mode,corrupt_resource_status)
+            corrupt_resource_perf=call("dm_get_performance")
+            assert corrupt_resource_perf["processes"]["resourceWorker"] is not None and \
+                corrupt_resource_perf["processes"]["resourceWorker"]["workingSetBytes"]>0,(\
+                    corruption_mode,corrupt_resource_perf)
+        # Two consecutive corrupted responses exhaust the single bounded retry
+        # for both worker kinds and the next request still recovers.
+        restart_host({"DM_MCP_TEST_CORRUPT_NATIVE_WORKER_RESPONSES":"malformed:2"})
+        semantic_corrupt_exhausted=call("dm_search_symbols",query="long_origin")
+        assert "error" in semantic_corrupt_exhausted and semantic_corrupt_exhausted.get("workerRecoveryAttempted") is True,semantic_corrupt_exhausted
+        assert "Native semantic worker failed after automatic restart" in semantic_corrupt_exhausted["error"],semantic_corrupt_exhausted
+        semantic_corrupt_exhausted_status=call("dm_index_status")
+        assert semantic_corrupt_exhausted_status["graphStarts"]==2 and semantic_corrupt_exhausted_status["graphDirty"],semantic_corrupt_exhausted_status
+        after_semantic_corrupt_exhaustion=call("dm_search_symbols",query="long_origin")
+        assert "error" not in after_semantic_corrupt_exhaustion and after_semantic_corrupt_exhaustion["backend"]=="native",after_semantic_corrupt_exhaustion
+        after_semantic_corrupt_exhaustion_status=call("dm_index_status")
+        assert after_semantic_corrupt_exhaustion_status["graphStarts"]==3 and not after_semantic_corrupt_exhaustion_status["graphDirty"],after_semantic_corrupt_exhaustion_status
+        restart_host({"DM_MCP_TEST_CORRUPT_NATIVE_WORKER_RESPONSES":"missing_result:2"})
+        resource_corrupt_exhausted=call("dm_get_map_info",file="type_move_transaction.dmm",limit=1)
+        assert "error" in resource_corrupt_exhausted and resource_corrupt_exhausted.get("workerRecoveryAttempted") is True,resource_corrupt_exhausted
+        assert "Native resource worker failed after automatic restart" in resource_corrupt_exhausted["error"],resource_corrupt_exhausted
+        resource_corrupt_exhausted_status=call("dm_index_status")
+        assert resource_corrupt_exhausted_status["resourceStarts"]==2 and not resource_corrupt_exhausted_status["resourceAlive"],resource_corrupt_exhausted_status
+        after_resource_corrupt_exhaustion=call("dm_get_map_info",file="type_move_transaction.dmm",limit=1)
+        assert "error" not in after_resource_corrupt_exhaustion and after_resource_corrupt_exhaustion["tileCount"]==1,after_resource_corrupt_exhaustion
+        after_resource_corrupt_exhaustion_status=call("dm_index_status")
+        assert after_resource_corrupt_exhaustion_status["resourceStarts"]==3 and after_resource_corrupt_exhaustion_status["resourceAlive"],after_resource_corrupt_exhaustion_status
+        # Corruption during worker initialization (before the first Query) uses
+        # the same bounded recovery: one transparent retry and a structured
+        # error plus fresh-worker recovery after exhaustion.
+        restart_host({"DM_MCP_TEST_CORRUPT_NATIVE_WORKER_INITIALIZATIONS":"malformed"})
+        semantic_init_recovered=call("dm_search_symbols",query="long_origin")
+        assert "error" not in semantic_init_recovered and semantic_init_recovered["backend"]=="native",semantic_init_recovered
+        semantic_init_recovered_status=call("dm_index_status")
+        assert semantic_init_recovered_status["graphStarts"]==2 and not semantic_init_recovered_status["graphDirty"],semantic_init_recovered_status
+        restart_host({"DM_MCP_TEST_CORRUPT_NATIVE_WORKER_INITIALIZATIONS":"truncated:2"})
+        semantic_init_exhausted=call("dm_search_symbols",query="long_origin")
+        assert "error" in semantic_init_exhausted and semantic_init_exhausted.get("workerRecoveryAttempted") is True,semantic_init_exhausted
+        assert "Native semantic worker failed after automatic restart" in semantic_init_exhausted["error"],semantic_init_exhausted
+        semantic_init_exhausted_status=call("dm_index_status")
+        assert semantic_init_exhausted_status["graphStarts"]==2 and semantic_init_exhausted_status["graphDirty"],semantic_init_exhausted_status
+        after_semantic_init_exhaustion=call("dm_search_symbols",query="long_origin")
+        assert "error" not in after_semantic_init_exhaustion and after_semantic_init_exhaustion["backend"]=="native",after_semantic_init_exhaustion
+        assert call("dm_index_status")["graphStarts"]==3
+        restart_host({"DM_MCP_TEST_CORRUPT_NATIVE_WORKER_INITIALIZATIONS":"truncated"})
+        resource_init_recovered=call("dm_get_map_info",file="type_move_transaction.dmm",limit=1)
+        assert "error" not in resource_init_recovered and resource_init_recovered["tileCount"]==1,resource_init_recovered
+        resource_init_recovered_status=call("dm_index_status")
+        assert resource_init_recovered_status["resourceStarts"]==2 and resource_init_recovered_status["resourceAlive"],resource_init_recovered_status
+        restart_host({"DM_MCP_TEST_CORRUPT_NATIVE_WORKER_INITIALIZATIONS":"missing_result:2"})
+        resource_init_exhausted=call("dm_get_map_info",file="type_move_transaction.dmm",limit=1)
+        assert "error" in resource_init_exhausted and resource_init_exhausted.get("workerRecoveryAttempted") is True,resource_init_exhausted
+        assert "Native resource worker failed after automatic restart" in resource_init_exhausted["error"],resource_init_exhausted
+        resource_init_exhausted_status=call("dm_index_status")
+        assert resource_init_exhausted_status["resourceStarts"]==2 and not resource_init_exhausted_status["resourceAlive"],resource_init_exhausted_status
+        after_resource_init_exhaustion=call("dm_get_map_info",file="type_move_transaction.dmm",limit=1)
+        assert "error" not in after_resource_init_exhaustion and after_resource_init_exhaustion["tileCount"]==1,after_resource_init_exhaustion
+        assert call("dm_index_status")["resourceStarts"]==3
+        # A request that times out waiting for the workspace gate is distinct
+        # from a hung active query: it starts no worker query and does not
+        # discard the live worker. The operator-only hang marker makes the
+        # gate-holder readiness deterministic instead of using a fixed sleep.
+        semantic_gate_marker=root/"semantic_gate_wait.signal"
+        restart_host({"DM_MCP_TEST_HANG_NATIVE_WORKER_QUERIES":"2","DM_MCP_TEST_HANG_SIGNAL_FILE":str(semantic_gate_marker)})
+        gate_warm=call("dm_search_symbols",query="long_origin")
+        assert "error" not in gate_warm and gate_warm["backend"]=="native",gate_warm
+        gate_warm_pid=call("dm_get_performance")["processes"]["semanticWorker"]["pid"]
+        gate_warm_starts=call("dm_index_status")["graphStarts"]
+        seq+=1
+        gate_held_id=seq
+        p.stdin.write(json.dumps(dict(jsonrpc="2.0",id=gate_held_id,method="tools/call",
+            params=dict(name="dm_get_diagnostics",arguments=dict(mode="parse",timeoutSeconds=300))))+"\n");p.stdin.flush()
+        wait_for_signal(semantic_gate_marker)
+        semantic_gate_timeout=call("dm_get_diagnostics",mode="parse",timeoutSeconds=1)
+        assert semantic_gate_timeout.get("timedOut") is True and semantic_gate_timeout.get("gateWaitTimedOut") is True,semantic_gate_timeout
+        assert semantic_gate_timeout.get("workerTimedOut") is False,semantic_gate_timeout
+        assert "waiting for workspace gate" in semantic_gate_timeout["error"],semantic_gate_timeout
+        assert process_alive(gate_warm_pid),("semantic worker discarded by gate wait timeout",gate_warm_pid)
+        p.stdin.write(json.dumps(dict(jsonrpc="2.0",method="notifications/cancelled",
+            params=dict(requestId=gate_held_id,reason="release workspace gate after timeout test")))+"\n");p.stdin.flush()
+        semantic_gate_status=call("dm_index_status")
+        assert semantic_gate_status["graphStarts"]==gate_warm_starts and semantic_gate_status["graphDirty"],semantic_gate_status
+        after_semantic_gate=call("dm_search_symbols",query="long_origin")
+        assert "error" not in after_semantic_gate and after_semantic_gate["backend"]=="native",after_semantic_gate
+        assert call("dm_index_status")["graphStarts"]==gate_warm_starts+1
+        resource_gate_marker=root/"resource_gate_wait.signal"
+        restart_host({"DM_MCP_TEST_HANG_NATIVE_WORKER_QUERIES":"2","DM_MCP_TEST_HANG_SIGNAL_FILE":str(resource_gate_marker),
+            "DM_MCP_TEST_RESOURCE_TIMEOUT_SECONDS":"1"})
+        resource_gate_warm=call("dm_search_symbols",query="long_origin")
+        assert "error" not in resource_gate_warm and resource_gate_warm["backend"]=="native",resource_gate_warm
+        resource_gate_warm_pid=call("dm_get_performance")["processes"]["semanticWorker"]["pid"]
+        seq+=1
+        resource_gate_held_id=seq
+        p.stdin.write(json.dumps(dict(jsonrpc="2.0",id=resource_gate_held_id,method="tools/call",
+            params=dict(name="dm_get_diagnostics",arguments=dict(mode="parse",timeoutSeconds=300))))+"\n");p.stdin.flush()
+        wait_for_signal(resource_gate_marker)
+        resource_gate_timeout=call("dm_get_map_info",file="type_move_transaction.dmm",limit=1)
+        assert resource_gate_timeout.get("timedOut") is True and resource_gate_timeout.get("gateWaitTimedOut") is True,resource_gate_timeout
+        assert resource_gate_timeout.get("workerTimedOut") is False,resource_gate_timeout
+        assert "waiting for workspace gate" in resource_gate_timeout["error"],resource_gate_timeout
+        assert process_alive(resource_gate_warm_pid),("semantic worker discarded by resource gate wait timeout",resource_gate_warm_pid)
+        p.stdin.write(json.dumps(dict(jsonrpc="2.0",method="notifications/cancelled",
+            params=dict(requestId=resource_gate_held_id,reason="release workspace gate after resource timeout test")))+"\n");p.stdin.flush()
+        resource_gate_status=call("dm_index_status")
+        assert resource_gate_status["resourceStarts"]==0 and not resource_gate_status["resourceAlive"],resource_gate_status
+        resource_after_gate=call("dm_get_map_info",file="type_move_transaction.dmm",limit=1)
+        assert "error" not in resource_after_gate and resource_after_gate["tileCount"]==1,resource_after_gate
+        after_resource_gate_status=call("dm_index_status")
+        assert after_resource_gate_status["resourceStarts"]==1 and after_resource_gate_status["resourceAlive"],after_resource_gate_status
+        print("Native navigation, reviewed rename, signature and type move application, multi-file recovery, fail-closed origin, real crash recovery, worker timeout/cancellation/shutdown, corrupted response/init recovery and single residency passed",flush=True)
     finally:
         if p.poll() is None:
             p.stdin.close()

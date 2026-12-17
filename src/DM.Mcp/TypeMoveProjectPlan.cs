@@ -46,14 +46,14 @@ internal static class TypeMoveProjectPlan
                 throw new InvalidOperationException("Map trial identity differs.");
             var bytes=await File.ReadAllBytesAsync(file,ct);
             if(Hash(bytes)!=original.sha256)throw new InvalidOperationException("Copied map hash mismatch.");
-            var baseline=await worker.Query(new {method="map_move_shape",file,sha256=original.sha256,source,destination,combined=true},ct);
+            var baseline=GraphSession.ResultOrError(await worker.Query(new {method="map_move_shape",file,sha256=original.sha256,source,destination,combined=true},ct));
             if(baseline.TryGetProperty("error",out var beforeError))throw new InvalidOperationException(beforeError.GetString());
             var changed=MapTypeMoveTrial.Apply(bytes,group.Select(e=>new MapTypeMoveTrial.Edit(
                 e.startByte,e.endByteExclusive,e.expectedText,e.newText,e.sha256)),source,destination);
             var hash=Hash(changed);
             if(hash!=trial.GetProperty("afterSha256").GetString())throw new InvalidOperationException("Copied map output hash mismatch.");
             await File.WriteAllBytesAsync(file,changed,ct);
-            var actual=await worker.Query(new {method="map_move_shape",file,sha256=hash,combined=true},ct);
+            var actual=GraphSession.ResultOrError(await worker.Query(new {method="map_move_shape",file,sha256=hash,combined=true},ct));
             if(actual.TryGetProperty("error",out var afterError))throw new InvalidOperationException(afterError.GetString());
             foreach(var key in new[]{"width","height","levels","tileCount","keyLength","dictionaryEntries","prefabs","overrideValues",
                 "dictionarySha256","overridesSha256","gridSha256"})

@@ -18,21 +18,41 @@ internal sealed class GraphSession : IDisposable
     private static readonly int TestHangQuery=
         int.TryParse(Environment.GetEnvironmentVariable("DM_MCP_TEST_HANG_NATIVE_WORKER_QUERIES"),out var ordinal)&&
         ordinal is >=1 and <=16?ordinal:0;
-    // Operator-only end-to-end response corruption for one response in this
-    // host. Modes cover malformed/truncated/oversized JSON and a valid frame
-    // missing the protocol result object.
-    private static readonly string? TestCorruptMode=
-        Environment.GetEnvironmentVariable("DM_MCP_TEST_CORRUPT_NATIVE_WORKER_RESPONSES")?.Trim().ToLowerInvariant() switch
-        {
-            null or ""=>null,
-            "malformed"=>"malformed",
-            "oversized"=>"oversized",
-            "truncated"=>"truncated",
-            "missing_result"=>"missing_result",
-            var other=>throw new ArgumentException("Unsupported DM_MCP_TEST_CORRUPT_NATIVE_WORKER_RESPONSES mode: "+other)
-        };
-    private static int testCorruptRemaining=TestCorruptMode is null?0:1;
+    private static readonly string? TestHangSignalFile=
+        Environment.GetEnvironmentVariable("DM_MCP_TEST_HANG_SIGNAL_FILE") is { Length: >0 } signal ? signal : null;
+    // Operator-only end-to-end response/initialization corruption. A spec is
+    // mode[:count] where modes cover malformed/truncated/oversized JSON and a
+    // valid frame missing the protocol envelope. No MCP request can set
+    // environment variables.
+    private static readonly (string? Mode,int Count) TestCorruptResponses=
+        ParseFaultSpec("DM_MCP_TEST_CORRUPT_NATIVE_WORKER_RESPONSES");
+    private static readonly (string? Mode,int Count) TestCorruptInitializations=
+        ParseFaultSpec("DM_MCP_TEST_CORRUPT_NATIVE_WORKER_INITIALIZATIONS");
+    private static int testCorruptResponsesRemaining=TestCorruptResponses.Mode is null?0:TestCorruptResponses.Count;
+    private static int testCorruptInitializationsRemaining=
+        TestCorruptInitializations.Mode is null?0:TestCorruptInitializations.Count;
     private static int testQueryAttempts;
+    private static (string? Mode,int Count) ParseFaultSpec(string variable)
+    {
+        var raw=Environment.GetEnvironmentVariable(variable)?.Trim();
+        if(string.IsNullOrEmpty(raw))return (null,0);
+        var parts=raw.Split(':',2,StringSplitOptions.TrimEntries);
+        var mode=parts[0].ToLowerInvariant();
+        if(mode is not ("malformed" or "oversized" or "truncated" or "missing_result"))
+            throw new ArgumentException("Unsupported "+variable+" mode: "+mode);
+        var count=1;
+        if(parts.Length==2&&(!int.TryParse(parts[1],out count)||count is <1 or >8))
+            throw new ArgumentException(variable+" count must be an integer from 1 to 8.");
+        return (mode,count);
+    }
+    internal static JsonElement ResultOrError(JsonElement answer)
+    {
+        if(answer.ValueKind!=JsonValueKind.Object)
+            throw new InvalidDataException("Native worker response is not a JSON object.");
+        if(answer.TryGetProperty("error",out _))return answer;
+        if(answer.TryGetProperty("result",out var result))return result;
+        throw new InvalidDataException("Native worker response omitted result.");
+    }
     internal object Traffic()=>frames.Traffic();
     public bool IsAlive => !process.HasExited;
     internal JsonElement Initialization { get; private set; }
@@ -51,10 +71,23 @@ internal sealed class GraphSession : IDisposable
     private Task<JsonElement> Read(CancellationToken token)=>frames.Read(token);
     public async Task Initialize(CancellationToken token)
     {
-        var ready = await Read(token);
-        Initialization = ready;
-        if (!ready.GetProperty("ready").GetBoolean())
-            throw new InvalidOperationException("Semantic tree parse failed: " + ready.GetRawText());
+        var corrupt=TestCorruptInitializations.Mode is not null&&
+            Interlocked.Decrement(ref testCorruptInitializationsRemaining)>=0;
+        if(corrupt)responseFaults.Arm(TestCorruptInitializations.Mode!);
+        try
+        {
+            var ready = await Read(token);
+            Initialization = ready;
+            if(ready.ValueKind!=JsonValueKind.Object||!ready.TryGetProperty("ready",out var flag)||
+                flag.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                throw new InvalidDataException("Native worker initialization response omitted a boolean ready flag: "+ready.GetRawText());
+            if (!flag.GetBoolean())
+                throw new InvalidOperationException("Semantic tree parse failed: " + ready.GetRawText());
+        }
+        finally
+        {
+            if(corrupt)responseFaults.Disarm();
+        }
     }
     public async Task<JsonElement> Query(object args, CancellationToken token)
     {
@@ -62,10 +95,17 @@ internal sealed class GraphSession : IDisposable
         {
             var attempt=Interlocked.Increment(ref testQueryAttempts);
             if(TestKillQueries>0&&attempt<=TestKillQueries)Workspace.Kill(process);
-            if(TestHangQuery>0&&attempt==TestHangQuery)await Task.Delay(Timeout.Infinite,token);
+            if(TestHangQuery>0&&attempt==TestHangQuery)
+            {
+                if(TestHangSignalFile is not null)
+                    try { File.WriteAllText(TestHangSignalFile,"hung"); }
+                    catch(IOException){}
+                    catch(UnauthorizedAccessException){}
+                await Task.Delay(Timeout.Infinite,token);
+            }
         }
-        var corrupt=TestCorruptMode is not null&&Interlocked.Decrement(ref testCorruptRemaining)>=0;
-        if(corrupt)responseFaults.Arm(TestCorruptMode!);
+        var corrupt=TestCorruptResponses.Mode is not null&&Interlocked.Decrement(ref testCorruptResponsesRemaining)>=0;
+        if(corrupt)responseFaults.Arm(TestCorruptResponses.Mode!);
         try
         {
             await frames.Write(args,token);
