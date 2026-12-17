@@ -56,7 +56,8 @@ try:
     tools = request(2, "tools/list", {})["tools"]
     names = {t["name"] for t in tools}
     assert {"dm_get_ssa","dm_get_reaching_definitions","dm_get_interprocedural_flow"}.isdisjoint(names),names
-    assert len(names)==115,names
+    assert {"dm_get_data_flow","dm_get_dominators","dm_get_virtual_callers"}.isdisjoint(names),names
+    assert len(names)==112,names
     assert {"dm_search_symbols", "dm_get_type", "dm_find_references", "dm_check_errors", "dm_compile"} <= names, names
     info = call(3, "dm_workspace_info", {})
     assert "probe.dme" in info["environments"], info
@@ -256,7 +257,7 @@ try:
     assert dispatch_owners["/datum/dm_mcp_dispatch_base/child"]["receiverTypeCount"] == 2, dispatch
     assert dispatch["receiverTypesExamined"] == 4, dispatch
     child_path = "/datum/dm_mcp_dispatch_base/child"
-    virtual = call(251, "dm_get_virtual_callers", dict(path=child_path, name="dispatch_ping"))
+    virtual = call(251, "dm_get_callers", dict(path=child_path, name="dispatch_ping", includeVirtual=True, limit=1))
     assert virtual["virtualCalls"]["total"] == 1, virtual
     site = virtual["virtualCalls"]["items"][0]
     assert site["resolution"] == "virtual_candidate" and site["source"]["name"] == "dm_mcp_dispatch_call", site

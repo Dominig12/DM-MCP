@@ -359,7 +359,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
                           ("dm_get_call_graph",{"path":"/datum/probe","name":"invoke_probe"}),
                           ("dm_get_change_impact",{"path":"/datum/probe","name":"probe_run"}),
                           ("dm_get_dispatch_targets",{"path":"/datum/probe","name":"probe_run"}),
-                          ("dm_get_virtual_callers",{"path":"/datum/probe/child_a","name":"probe_run"})):
+                          ("dm_get_callers",{"path":"/datum/probe/child_a","name":"probe_run","includeVirtual":True})):
             response=call(tool,**args)
             assert response["revision"]==tree["revision"],(tool,response)
             stale_response=call(tool,**args,expectedRevision=response["revision"]+1)
@@ -593,14 +593,6 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert reused["items"]==chain_refs["items"][:4],reused
         assert reused["semanticReferenceIndex"]["candidates"]<=reused["semanticReferenceIndex"]["maxCandidates"],reused
         assert reused["semanticReferenceIndex"]["stringBytes"]<=reused["semanticReferenceIndex"]["maxStringBytes"],reused
-        flow=call("dm_get_data_flow",path="/datum/probe",name="scope_probe")
-        assert flow["hasBody"] and flow["events"]["total"]==3 and not flow["complete"],flow
-        init,assignment,ret=flow["events"]["items"]
-        assert init["kind"]=="initializer" and init["destination"]=="local_value" and init["inputs"]==["amount"],init
-        assert assignment["kind"]=="assignment" and assignment["operator"]=="+=" and assignment["inputs"]==["amount","local_value"],assignment
-        assert ret["kind"]=="return" and ret["inputs"]==["local_value"],ret
-        flow_next=call("dm_get_data_flow",path="/datum/probe",name="scope_probe",offset=1,limit=1,expectedRevision=flow["revision"])
-        assert flow_next["events"]["items"]==[assignment],flow_next
         cfg=call("dm_get_control_flow",path="/",name="cfg_probe",limit=100)
         assert cfg["hasBody"] and cfg["allStatementKindsModeled"] and not cfg["complete"],cfg
         assert cfg["semanticIrVersion"]==1 and cfg["executionDomains"][0]["kind"]=="synchronous_root",cfg
@@ -941,10 +933,27 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         # Independent set-intersection oracle checks the immediate dominator
         # tree and frontier on both a branch/loop join and an unreachable tail.
         for proc_name,graph in (("cfg_probe",cfg),("rd_probe",rd_cfg),("cfg_opaque",opaque),("cfg_switch",switch_cfg),("cfg_for_loops",for_cfg),("cfg_try_catch",try_cfg),("cfg_try_crash",crash_cfg),("rd_try",rd_try_cfg),("rd_try_shadow",try_shadow_cfg),*label_graphs.items()):
-            dom=call("dm_get_dominators",path="/",name=proc_name,limit=100,expectedRevision=graph["revision"])
-            actual={n["id"]:n for n in dom["nodes"]["items"]}
-            original={n["id"]:n for n in graph["nodes"]["items"]}
+            dom=call("dm_get_control_flow",includeDominance=True,path="/",name=proc_name,limit=100,expectedRevision=graph["revision"])
+            # The combined node rows are larger: drain both bounded views
+            # before comparing the full graph, not just their first pages.
+            def all_cfg_nodes(result,include_dominance):
+                rows=list(result["nodes"]["items"])
+                next_offset=result["nodes"]["nextOffset"]
+                while next_offset is not None:
+                    page_result=call("dm_get_control_flow",path="/",name=proc_name,limit=100,offset=next_offset,
+                        expectedRevision=result["revision"],includeDominance=include_dominance)
+                    assert page_result["revision"]==result["revision"],page_result
+                    assert page_result["nodes"]["total"]==result["nodes"]["total"],page_result
+                    assert page_result["nodes"]["items"],page_result
+                    rows.extend(page_result["nodes"]["items"])
+                    next_offset=page_result["nodes"]["nextOffset"]
+                assert len(rows)==result["nodes"]["total"] and len({row["id"] for row in rows})==len(rows),result
+                return rows
+            actual={row["id"]:row for row in all_cfg_nodes(dom,True)}
+            original={row["id"]:row for row in all_cfg_nodes(graph,False)}
             assert set(actual)==set(original),dom
+            assert dom["dominanceIncluded"] and not graph["dominanceIncluded"],(dom,graph)
+            assert all(all(row[k]==v for k,v in original[i].items()) for i,row in actual.items()),dom
             assert dom["procedure"]["symbolId"]==graph["procedure"]["symbolId"],dom
             assert dom["semanticIrVersion"]==1 and dom["solver"]=="petgraph-simple-fast-v1",dom
             assert dom["maxNodes"]==4096 and dom["maxEdges"]==16384 and dom["frontierWork"]<=dom["maxFrontierWork"]==4_000_000,dom
@@ -971,7 +980,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
             assert {row["reversePostorder"] for row in actual.values() if row["reachableInGraph"]}==set(range(len(reachable))),dom
             assert actual[entry]["reversePostorder"]==0 and all(row["reversePostorder"] is None for row in actual.values() if not row["reachableInGraph"]),dom
             assert dom["unsupportedConstructs"]==graph["unsupportedConstructs"],dom
-            dom_page=call("dm_get_dominators",path="/",name=proc_name,offset=1,limit=1,expectedRevision=dom["revision"])
+            dom_page=call("dm_get_control_flow",includeDominance=True,path="/",name=proc_name,offset=1,limit=1,expectedRevision=dom["revision"])
             assert dom_page["nodes"]["items"]==dom["nodes"]["items"][1:2],dom_page
         boundaries=call("dm_get_callees",includeArguments=True,path="/",name="boundary_caller",limit=100)
         assert boundaries["hasBody"] and not boundaries["complete"] and boundaries["calls"]["total"]==2,boundaries
@@ -1519,11 +1528,6 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         async_row=next(v for v in spawn_callee_rows if v["name"]=="spawn_async_inventory_target")
         assert delay_row["async"] is False,delay_row
         assert async_row["async"] is True,async_row
-        spawn_flow=call("dm_get_data_flow",path="/",name="spawn_inventory_probe",limit=100)
-        spawn_events=spawn_flow["events"]["items"]
-        assert any(e["async"] and e["kind"]=="assignment" and e["opaque"] for e in spawn_events),spawn_events
-        assert any(not e["async"] and e["kind"]=="assignment" and not e["opaque"] for e in spawn_events),spawn_events
-        assert any(e["async"] and e["kind"]=="return" for e in spawn_events),spawn_events
         spawn_cfg=call("dm_get_control_flow",path="/",name="spawn_inventory_probe",limit=100)
         assert spawn_cfg["schedulingModeled"] is False and not spawn_cfg["allStatementKindsModeled"],spawn_cfg
         assert "spawn" in spawn_cfg["unsupportedConstructs"],spawn_cfg

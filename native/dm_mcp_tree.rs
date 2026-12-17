@@ -562,7 +562,7 @@ fn query<'a>(ctx: &'a dm::Context, tree: &'a ObjectTree, q: &Value, errors: usiz
     }
     if fatal {return Err("Fatal parse: inspect dm_get_diagnostics before semantic queries".into());}
     if method=="callgraph" {return diagnostics.call_graph(ctx,tree,q);}
-    if matches!(method,"callers"|"virtual_callers"|"impact"){
+    if matches!(method,"callers"|"impact"){
         let mut result=diagnostics.reverse_query(ctx,tree,q)?;
         if method=="callers"&&q["direct"].as_bool().unwrap_or(false){
             // Explicit optional syntax inventory, not semantic graph edges.
@@ -927,7 +927,7 @@ fn query<'a>(ctx: &'a dm::Context, tree: &'a ObjectTree, q: &Value, errors: usiz
             call_analysis::type_move_expressions(ctx,tree,&ty.path,destination,offset,limit)
         },
         "var_context" | "var_list" => constant_values::query(ctx,tree,q,offset,limit)?,
-        "callees" | "dispatch_targets" | "data_flow" | "control_flow" | "dominators" | "signature_change" => call_analysis::query(ctx,tree,q,offset,limit,reverse)?,
+        "callees" | "dispatch_targets" | "control_flow" | "signature_change" => call_analysis::query(ctx,tree,q,offset,limit,reverse)?,
         "context" => {
             let ancestors=chain(ty)?;
             let ancestry:Vec<_>=ancestors.iter().map(|t|json!({

@@ -211,7 +211,6 @@ impl<'a> CheckerReverse<'a>{
                 result["calls"]=self.page(ctx,facts,target,false,offset,limit)?;
                 if q["includeVirtual"].as_bool().unwrap_or(false){result["virtualCalls"]=self.page(ctx,facts,target,true,offset,limit)?;}
             },
-            Some("virtual_callers")=>result["virtualCalls"]=self.page(ctx,facts,target,true,offset,limit)?,
             Some("impact")=>result["impact"]=self.impact(ctx,facts,target,q)?,
             _=>return Err("Unknown DreamChecker reverse query".into())
         }

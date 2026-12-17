@@ -35,7 +35,7 @@ Graph, CFG and dominator node IDs are procedure-local numeric IDs, not SymbolIds
 ## Explicit gaps and unknown coverage
 
 - Diagnostics remain source location/message evidence; a parser or DreamChecker message is not assumed to identify a SymbolId.
-- `dm_get_data_flow` input labels are syntactic dependency names, not resolved variable identities. Call sites are bounded AST evidence and dynamic/unresolved calls keep `target: null` rather than inventing a SymbolId.
+- Argument input labels in `dm_get_callees(includeArguments: true)` are syntactic dependency names, not resolved variable identities. Call sites are bounded AST evidence and dynamic/unresolved calls keep `target: null` rather than inventing a SymbolId.
 - CFG/dominance node IDs are local to one procedure revision. Unsupported control flow, dynamic dispatch, implicit exceptions and truncation remain explicit unknown/partial states.
 - Reference searches are bounded and partial; absence of a witness is not proof that no references exist. Local/parameter identities use parser scope locations, and dynamic aliases, macro-generated tokens and runtime dispatch can be unknown.
 - Historical macro definitions can share a name but have distinct location-based IDs. Inactive branches, nested expansions and generated tokens are not covered.

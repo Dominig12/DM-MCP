@@ -420,17 +420,33 @@ impl Builder{
     }
 }
 
-pub(super) fn query(ctx:&dm::Context,p:ProcRef,offset:usize,limit:usize)->Result<Value,String>{
+pub(super) fn query(ctx:&dm::Context,p:ProcRef,offset:usize,limit:usize,include_dominance:bool)->Result<Value,String>{
     let mut b=Builder::new();
     let has_body=p.get().code.is_some();
     if let Some(code)=&p.get().code{
         b.build_body(code)?;
     }
     let ir=b.ir(p);
-    let reachable=b.reachable()?;
+    let dominance=if include_dominance{
+        if !has_body{return Err("Procedure has no parsed body".into());}
+        Some(Dominance::build(ir.nodes)?)
+    }else{None};
+    let reachable=match &dominance{
+        Some(d)=>d.rpo.iter().copied().collect(),
+        None=>b.reachable()?,
+    };
+    let mut children=vec![Vec::<usize>::new();ir.nodes.len()];
+    let mut rank=vec![None;ir.nodes.len()];
+    if let Some(d)=&dominance{
+        for (id,parent) in d.idom.iter().enumerate(){
+            if let Some(parent)=parent{if *parent!=id{children[*parent].push(id);}}
+        }
+        for (i,&id) in d.rpo.iter().enumerate(){rank[id]=Some(i);}
+    }
     let edge_count:usize=ir.nodes.iter().map(|n|n.edges.len()).sum();
     let labels=b.label_inventory();
-    let rows=ir.nodes.iter().enumerate().map(|(id,n)|json!({
+    let rows=ir.nodes.iter().enumerate().map(|(id,n)|{
+        let mut row=json!({
         "id":id,"kind":n.kind,"location":n.location.map(|l|loc(ctx,l)),
         "declaredName":n.declared_name,"labelName":n.label_name,
         "labelSite":n.label_site.map(|s|json!({"blockId":s.block,"statementOrdinal":s.ordinal})),
@@ -439,15 +455,35 @@ pub(super) fn query(ctx:&dm::Context,p:ProcRef,offset:usize,limit:usize)->Result
         "reachableInGraph":reachable.contains(&id),
         "asyncBoundary":n.kind=="spawn",
         "successors":n.edges.iter().map(|e|json!({"target":e.target,"kind":e.kind})).collect::<Vec<_>>()
-    })).collect();
-    Ok(json!({
+        });
+        if let Some(d)=&dominance{
+            row["reversePostorder"]=json!(rank[id]);
+            row["immediateDominator"]=json!(if id==ENTRY{None}else{d.idom[id]});
+            row["dominatorChildren"]=json!(children[id]);
+            row["predecessors"]=json!(d.predecessors[id]);
+            row["dominanceFrontier"]=json!(d.frontier[id]);
+        }
+        row
+    }).collect();
+    let mut result=json!({
         "procedure":ir.procedure.value(),"semanticIrVersion":1,"executionDomains":ir.domains_value(),
         "hasBody":has_body,"entry":ir.entry,"exit":ir.exit,"unknown":ir.unknown,"lexicalBlockCount":ir.lexical_blocks.len(),"edgeCount":edge_count,
         "nodes":page(rows,offset,limit),"unsupportedConstructs":b.unsupported,
         "allStatementKindsModeled":has_body&&b.unsupported.is_empty(),"complete":false,
         "maxNodes":MAX_NODES,"maxEdges":MAX_EDGES,"maxDepth":MAX_DEPTH,"schedulingModeled":false,
         "coverage":"Statement-level structural edges only. Conditions are not evaluated. DM-syntax switch statements model one selector input and ordered non-fallthrough case/default branches; C-like case/fallthrough syntax, expression-level short circuiting, implicit runtime exceptions from expressions and calls, runtime scheduling and opaque subtrees are not modeled. Structured for loops model init/test/increment, one-time iterator input, a per-iteration next/exhausted header, per-variable binding nodes, and break/continue targets; initializer/increment and iterator locations refer to their header. Label nodes expand lexical bodies; labelName records label and jump names. Labeled break exits the nearest enclosing same-name block. Labeled continue targets the next-iteration point only when that label contains exactly one direct loop (including its increment/test or iterator-next header). Nonenclosing labels and other labeled continue shapes remain unsupported with unmodeled edges. Goto resolves a forward or backward target edge only for one unique same-name modeled label in the same lexical block, with no direct declaration between jump and label, matching exception regions, and no opaque spawn present in the procedure. Other goto shapes retain an explicit unmodeled edge and unsupported goto. GotoEvidence inventories up to eight same-name modeled label nodes, lexical block relationships, same exception region and direct same-block declaration counts; resolved targets have status resolved_same_block, while other evidence has status review_only and a structured reason. Opaque spawn bodies are excluded. Spawn nodes mark an asynchronous boundary; delay expression effects, spawned body, interleaving and exception propagation are not modeled, so a spawn remains an unsupported construct with an unmodeled unknown edge. Try/catch models try and catch entry nodes, catch parameter binding nodes, and explicit throw edges to the nearest enclosing catch; catch clauses are entered only by explicit throws in the modeled CFG, throw edges in a catch block propagate to the next enclosing catch or EXIT, and CRASH always exits without being catchable. Catch parameter type paths are declarations, not exception filters; multiple catch parameters are unsupported. Unreached nodes are not proof of dead code. Node IDs are deterministic within a procedure revision."
-    }))
+    });
+    result["dominanceIncluded"]=json!(include_dominance);
+    if let Some(d)=&dominance{
+        result["solver"]=json!("petgraph-simple-fast-v1");
+        result["reachableNodes"]=json!(d.rpo.len());
+        result["unreachableNodes"]=json!(ir.nodes.len()-d.rpo.len());
+        result["frontierWork"]=json!(d.frontier_work);
+        result["maxFrontierWork"]=json!(MAX_FRONTIER_WORK);
+        result["maxFrontierEntries"]=json!(MAX_FRONTIER_ENTRIES);
+        result["dominanceCoverage"]=json!("Immediate dominators and frontiers of the modeled statement graph, with reachable predecessors only. Entry and unreachable nodes have null immediateDominator. Not runtime dominance.");
+    }
+    Ok(result)
 }
 
 // Catch parameters are paths ending in the variable name. The language
@@ -533,35 +569,4 @@ impl Dominance{
         }
         Ok(Self{idom,frontier,predecessors,rpo,frontier_work:work})
     }
-}
-pub(super) fn dominators(ctx:&dm::Context,p:ProcRef,offset:usize,limit:usize)->Result<Value,String>{
-    let code=p.get().code.as_ref().ok_or("Procedure has no parsed body")?;
-    let mut b=Builder::new();
-    b.build_body(code)?;
-    let ir=b.ir(p);
-    let d=Dominance::build(ir.nodes)?;
-    let mut children=vec![Vec::<usize>::new();ir.nodes.len()];
-    for (id,parent) in d.idom.iter().enumerate(){
-        if let Some(parent)=parent{if *parent!=id{children[*parent].push(id);}}
-    }
-    let mut rank=vec![None;ir.nodes.len()];
-    for (i,&id) in d.rpo.iter().enumerate(){rank[id]=Some(i);}
-    let rows=ir.nodes.iter().enumerate().map(|(id,n)|json!({
-        "id":id,"kind":n.kind,"location":n.location.map(|l|loc(ctx,l)),
-        "reachableInGraph":d.idom[id].is_some(),"reversePostorder":rank[id],
-        "immediateDominator":if id==ENTRY{None}else{d.idom[id]},
-        "dominatorChildren":children[id],"predecessors":d.predecessors[id],
-        "dominanceFrontier":d.frontier[id]
-    })).collect();
-    Ok(json!({
-        "procedure":{"owner":if p.ty().is_root(){"/".to_owned()}else{p.ty().path.clone()},"name":p.name(),"definitionIndex":p.index(),
-            "symbolId":super::position_index::proc_id(&p.ty().path,p.name(),p.index())},
-        "semanticIrVersion":1,
-        "entry":ENTRY,"reachableNodes":d.rpo.len(),"unreachableNodes":ir.nodes.len()-d.rpo.len(),
-        "nodes":page(rows,offset,limit),"solver":"petgraph-simple-fast-v1",
-        "frontierWork":d.frontier_work,"maxFrontierWork":MAX_FRONTIER_WORK,
-        "maxNodes":MAX_NODES,"maxEdges":MAX_EDGES,"maxFrontierEntries":MAX_FRONTIER_ENTRIES,
-        "allStatementKindsModeled":b.unsupported.is_empty(),"unsupportedConstructs":b.unsupported,"complete":false,
-        "coverage":"Immediate dominators and dominance frontiers of the modeled statement CFG. Only reachable predecessors are included. Entry and unreachable nodes have null immediateDominator. Opaque control flow, implicit exceptions, scheduling, expression-level branches and runtime feasibility are not modeled; not a runtime dominance guarantee."
-    }))
 }

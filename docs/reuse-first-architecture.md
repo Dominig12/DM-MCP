@@ -1,6 +1,6 @@
 # ADR: DM-MCP reuse-first semantic architecture
 
-Decision: 2026-12-17. Status: accepted direction; DreamChecker cut CI-verified on `5107d12`, Petgraph cut CI-verified on `6874ee4` (Core #186 and BlueMoon #173). Third cut CI-verified on `496020f` (Core #187 and BlueMoon #174). Fourth cut `b72008d` CI-verified (Core #188 and BlueMoon #175). Fifth cut passed Ubuntu; Windows/BlueMoon pending at preparation. Sixth cut implemented pending CI. Supersedes the custom compiler-framework expansion in the earlier master prompt and static-analysis-solver.md.
+Decision: 2026-12-17. Status: accepted direction; DreamChecker cut CI-verified on `5107d12`, Petgraph cut CI-verified on `6874ee4` (Core #186 and BlueMoon #173). Third cut CI-verified on `496020f` (Core #187 and BlueMoon #174). Fourth cut `b72008d` CI-verified (Core #188 and BlueMoon #175). Fifth cut CI-verified on `5c9bc8d` (Core #189 and BlueMoon #176). Sixth cut `acd0466` CI-verified (Core #190 and BlueMoon #177). Seventh cut implemented pending CI. Supersedes the custom compiler-framework expansion in the earlier master prompt and static-analysis-solver.md.
 
 ## Product goal
 
@@ -61,12 +61,16 @@ Use Microsoft.Extensions.Caching.Memory 10.0.0, aligned with the host's .NET 10 
 
 Retire dm_get_interprocedural_flow. Its useful syntactic argument metadata moves to dm_get_callees(includeArguments: true). Delete the remaining direct scalar return dependency solver, including computation during signature/parameter review. Preserve all argument mapping, named-label, effect, literal and omission evidence used by refactoring. No fallback legacy tool. 115 tools across eight groups. Regression coverage keeps named/opaque/implicit/positional argument cases and all write safety tests; add library cache bounds and repeat equivalence.
 
+## Seventh cut: one graph projection and fewer compiler-only contracts
+
+Retire standalone dm_get_data_flow, including its visitor overlay, event collector and assignment/return projection. Keep the bounded expression-input helper used by argument and signature review, and all variable read/write, binding, type-move and source reference evidence. No equivalent public data-flow replacement is claimed. Consolidate dm_get_dominators into dm_get_control_flow(includeDominance: true); one structural graph build and one node page, enriched with immediate dominator, predecessors, children and frontier using existing Petgraph. Keep independent dominance oracle and node-page equivalence tests. Consolidate dm_get_virtual_callers into dm_get_callers(includeVirtual: true); the virtual candidate page and impact semantics are unchanged. 112 public tools in eight groups. No new dependencies, no legacy aliases. Update active documentation; historical cut descriptions remain history.
+
 ## Next batches
 
-1. DreamChecker cut at 5107d12 passed Core #185 on Windows/Linux and BlueMoon #172 including real BYOND. Petgraph `6874ee4` passed Core #186 on Windows/Linux and BlueMoon #173. Third cut `496020f` passed Core #187 on Windows/Linux and BlueMoon #174. Fourth cut `b72008d` passed Core #188 on Windows/Linux and BlueMoon #175. Fifth cut passed Ubuntu at preparation. Verify remaining fifth and sixth cut CI on their exact SHAs. Fix build/test defects, not by weakening safety assertions. Measure cold/warm checker time, RSS, calls and JSON bytes.
+1. DreamChecker cut at 5107d12 passed Core #185 on Windows/Linux and BlueMoon #172 including real BYOND. Petgraph `6874ee4` passed Core #186 on Windows/Linux and BlueMoon #173. Third cut `496020f` passed Core #187 on Windows/Linux and BlueMoon #174. Fourth cut `b72008d` passed Core #188 on Windows/Linux and BlueMoon #175. Fifth and sixth cuts passed all CI; verify seventh cut on its exact SHA. Fix build/test defects, not by weakening safety assertions. Measure cold/warm checker time, RSS, calls and JSON bytes.
 2. Run identical agent tasks with/without DM-MCP and measure outcome, input/output tokens (when available), calls, context bytes, latency and correct changes. Prioritize a compact inspect/impact context operation and edit-time latency over compiler completeness.
 3. Compare DreamChecker call/type evidence with the existing resolver. Replace redundant *read-only* implementations outright where coverage is useful and conservative; retain only required unresolved/source-origin evidence. Expose upstream type/assumption information if needed rather than duplicating DM-specific rules.
 4. Petgraph now owns the generic CFG traversal and dominance functions; extend its use only where it deletes real duplication. Evaluate SPARTA/Datafrog only for measured unsolved workloads. Evaluate Salsa on measured derived queries; keep full-parse fallback and do not claim incremental Object Tree parsing.
 5. Freeze public contracts for RC, audit write/process/file surfaces, run real client and clean installation/update on Windows/Linux, and record BlueMoon edit-time benchmark. Do not require full language/compiler parity or publish 1.0 without approval.
 
-The latest fully verified baseline is `b72008d` (Core #188 and BlueMoon #175). No local build or CI success is claimed for the sixth cut.
+The latest fully verified baseline is `acd0466` (Core #190 and BlueMoon #177). No local build or CI success is claimed for the seventh cut.

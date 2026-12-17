@@ -1,5 +1,10 @@
 # Development progress
 
+## Reuse-first cut 7 — one graph projection and fewer compiler-only contracts (2026-12-17)
+
+Fifth cut 5c9bc8d passed Core #189/BlueMoon #176. Sixth cut acd0466 passed [Core #190](https://github.com/Dominig12/DM-MCP/actions/runs/50141748369) and [BlueMoon #177](https://github.com/Dominig12/DM-MCP/actions/runs/50141748492). Retire dm_get_data_flow and its dedicated visitor/event projection; retain expression input evidence for signature and argument review, plus all read/write and source binding checks. Merge dm_get_dominators into dm_get_control_flow(includeDominance: true), using one modeled graph and enriched node page with Petgraph dominance. Keep the independent oracle and check every structural node field against the default view. Merge dm_get_virtual_callers into dm_get_callers(includeVirtual: true), preserving virtual candidate evidence. 112 tools, no new dependencies. Removed standalone data-flow functionality is not replaced. Local toolchain unavailable; new SHA CI pending.
+
+
 ## Reuse-first cut 6 — standard response cache and consolidated argument inventory (2026-12-17)
 
 Fifth cut 5c9bc8d passed Ubuntu Core #189 at preparation; Windows/BlueMoon pending. Replace both host response dictionary caches with a shared typed adapter over Microsoft.Extensions.Caching.Memory 10.0.0. Keep separate worker lifetimes, revision checks and drop invalidation. Library size limit/compaction replace custom eviction, minimum charge enforces max entries; telemetry reports charged characters, not actual memory. Retire dm_get_interprocedural_flow, move useful argument evidence to dm_get_callees(includeArguments: true), delete direct scalar return dependency evaluation. Signature/parameter review argument/effect/label/literal evidence and all write gates retained. 115 tools. Tests keep relevant argument cases, assert retired tools absent and cache pressure/repeat equivalence. Local toolchain unavailable; new SHA CI pending.
