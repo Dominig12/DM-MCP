@@ -1,5 +1,10 @@
 # Development progress
 
+## Reuse-first cut 4 — reverse semantic graph (2026-12-17)
+
+Third cut `496020f` passed [Core #187](https://github.com/Dominig12/DM-MCP/actions/runs/50135402751) Windows/Linux and [BlueMoon #174](https://github.com/Dominig12/DM-MCP/actions/runs/50135402538). Implemented the fourth cut: public callers, virtual callers and change impact share a lazy bounded reverse projection over existing DreamChecker facts, using source/ordinal handles. Deleted old AST impact BFS and public AST caller/virtual routing. Retain the source-aware index for native references, signature/parameter review and explicit syntaxCalls; no write authorization changes. Added inverse-summary, deterministic pagination, candidate dispatch, cycle, revision and BlueMoon index regressions. Unresolved counts not available in semantic impact. No new dependency. Local toolchain unavailable; new SHA CI pending.
+
+
 ## Reuse-first cut 3 — outgoing semantic graph (2026-12-17)
 
 Petgraph baseline `6874ee4`: [Core #186](https://github.com/Dominig12/DM-MCP/actions/runs/50133811958) on Windows/Linux and [BlueMoon #173](https://github.com/Dominig12/DM-MCP/actions/runs/50133811972) passed. Implemented the third cut: `dm_get_call_graph` projects retained DreamChecker edges instead of visiting AST bodies recursively. The old graph implementation is removed. Summary and graph share edge rendering and procedure selection. Bounded depth/nodes/edges/bytes, explicit unknown/dynamic coverage, builtin evidence, cycle handling and revision tests. Syntactic callee inventory, reverse index, references and refactoring proofs remain untouched. Tests assert shared actual checker pass and matching root edges, cycle/depth/node limits, and source identity. Local toolchain unavailable; new SHA CI pending.

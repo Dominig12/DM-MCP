@@ -964,7 +964,7 @@ impl ReverseIndex {
         Ok(())
     }
     fn stats(&self)->Value {
-        json!({"ready":self.ready,"builds":self.builds,"hits":self.hits,"scannedProcedures":self.scanned,
+        json!({"source":"syntax","ready":self.ready,"builds":self.builds,"hits":self.hits,"scannedProcedures":self.scanned,
             "callSites":self.site_count,"resolvedTargets":self.resolved.len(),"unresolvedNames":self.unresolved.len(),
             "maxSites":MAX_INDEX_SITES,"maxProcedures":MAX_INDEX_PROCS,
             "exactSites":self.exact_sites,"staticCandidateSites":self.static_candidate_sites,"unresolvedSites":self.unresolved_sites,
@@ -1382,45 +1382,6 @@ impl ReverseIndex {
             "nextOffset":if end<total&&end>start{Some(end)}else{None},
             "oversizedItem":end==start&&start<total,"items":items,"examinedSites":examined,"scanTruncated":capped})
     }
-    fn impact(&self,ctx:&dm::Context,tree:&ObjectTree,key:&Key,depth:usize,max_nodes:usize,include_static:bool,include_virtual:bool)->Value {
-        let include_virtual=include_virtual&&include_static;
-        let mut queue=VecDeque::from([(key.clone(),0usize,"exact")]);
-        let mut seen=BTreeSet::from([key.clone()]);
-        let mut affected=Vec::new();
-        let mut truncated=false;
-        let mut examined=0usize;
-        let mut depth_boundary=false;
-        'walk: while let Some((target,d,path_resolution))=queue.pop_front(){
-            let groups=if include_virtual{self.virtual_groups(tree,&target)}else{Vec::new()};
-            let direct=self.resolved(&target).iter().map(|s|(s,None));
-            let virtual_sites=groups.iter().flat_map(|(k,sites)|sites.iter().map(move |s|(s,Some(*k))));
-            for (site,static_key) in direct.chain(virtual_sites){
-                if examined>=100_000{truncated=true;break 'walk;}
-                examined+=1;
-                if !include_static&&site.resolution!="exact"{continue;}
-                if static_key.is_some()&&!self.can_dispatch(tree,site,&target){continue;}
-                let source=&self.sources[site.source];
-                if seen.contains(source){continue;}
-                if d>=depth{depth_boundary=true;continue;}
-                if affected.len()>=max_nodes{truncated=true;break 'walk;}
-                seen.insert(source.clone());
-                let resolution=if static_key.is_some()||path_resolution=="virtual_candidate"{"virtual_candidate"}
-                    else if site.resolution=="exact"&&path_resolution=="exact"{"exact"}else{"static_candidate"};
-                let via=if let Some(k)=static_key{self.virtual_value(ctx,site,k,&target)}
-                    else{self.incoming_value(ctx,site,&target.name,Some(&target))};
-                affected.push(json!({"procedure":source.value(),"distance":d+1,"witnessResolution":resolution,"via":via}));
-                queue.push_back((source.clone(),d+1,resolution));
-            }
-        }
-        let direct=self.resolved(key);
-        json!({"affected":affected,"directExactSites":direct.iter().filter(|s|s.resolution=="exact").count(),
-            "directStaticCandidateSites":direct.iter().filter(|s|s.resolution=="static_candidate").count(),
-            "unresolvedSameNameSites":self.unresolved(&key.name).len(),
-            "depth":depth,"maxAffected":max_nodes,"includesStaticCandidates":include_static,"includesVirtualCandidates":include_virtual,
-            "examinedEdges":examined,"truncated":truncated,"depthBoundary":depth_boundary,
-            "interpretation":"Potential source-level dependents; one shortest witness per definition. Unresolved name matches are counted, never traversed. Virtual candidates are possible dispatch edges, not observed runtime calls."})
-    }
-
 }
 
 fn dispatch_targets(ctx:&dm::Context,tree:&ObjectTree,ty:TypeRef<'_>,name:&str,offset:usize,limit:usize)->Value{
@@ -1475,7 +1436,7 @@ pub(super) fn query(ctx:&dm::Context,tree:&ObjectTree,q:&Value,offset:usize,limi
         "interprocedural_flow"=>interprocedural(ctx,tree,proc,offset,limit),
         "signature_change"=>reverse.signature_change(ctx,tree,proc,q,offset,limit)?,
         "callees"=>json!({"procedure":key.value(),"coverage":coverage,"calls":page(sites(tree,proc).iter().map(|s|s.value(ctx,&key)).collect(),offset,limit)}),
-        "callers"=>{
+        "syntax_callers"=>{
             reverse.ensure(tree)?;
             let include_unresolved=q["direct"].as_bool().unwrap_or(false);
             let mut result=json!({"procedure":key.value(),"coverage":coverage,"scannedProcedures":reverse.scanned,
@@ -1483,18 +1444,6 @@ pub(super) fn query(ctx:&dm::Context,tree:&ObjectTree,q:&Value,offset:usize,limi
                 "calls":reverse.callers(ctx,&key,include_unresolved,offset,limit)});
             if q["includeVirtual"].as_bool().unwrap_or(false){result["virtualCalls"]=reverse.virtual_callers(ctx,tree,&key,offset,limit);}
             result
-        }
-        "virtual_callers"=>{
-            reverse.ensure(tree)?;
-            json!({"procedure":key.value(),"index":reverse.stats(),"virtualCalls":reverse.virtual_callers(ctx,tree,&key,offset,limit),
-                "coverage":"Additional possible callers via declared receiver types and actual inheritance. Excludes direct static targets, explicit parent calls, constructors and unresolved dynamic calls."})
-        }
-        "impact"=>{
-            reverse.ensure(tree)?;
-            let depth=q["depth"].as_u64().unwrap_or(2).clamp(1,5) as usize;
-            let include_static=q["direct"].as_bool().unwrap_or(false);
-            json!({"procedure":key.value(),"coverage":coverage,"index":reverse.stats(),
-                "impact":reverse.impact(ctx,tree,&key,depth,limit.min(50),include_static,q["includeVirtual"].as_bool().unwrap_or(false))})
         }
         _=>return Err("Unknown call query".into())
     };

@@ -4,6 +4,7 @@
 //! run another AST traversal or claim complete runtime call/effect coverage.
 use super::*;
 
+#[derive(Clone, Copy)]
 pub struct CallFact<'o> {
     pub target: ProcRef<'o>,
     pub location: Location,
@@ -38,14 +39,22 @@ impl<'o> Facts<'o> {
     }
 
     pub fn calls(&self, proc: ProcRef<'o>) -> impl Iterator<Item = CallFact<'o>> + '_ {
-        self.calls.get(&proc).into_iter().flatten().map(|edge| CallFact {
+        self.calls.get(&proc).into_iter().flatten().map(Self::call_fact)
+    }
+
+    pub fn call_at(&self, proc: ProcRef<'o>, ordinal: usize) -> Option<CallFact<'o>> {
+        self.calls.get(&proc)?.get(ordinal).map(Self::call_fact)
+    }
+
+    fn call_fact(edge: &CallEdge<'o>) -> CallFact<'o> {
+        CallFact {
             target: edge.proc,
             location: edge.location,
             new_context: edge.new_context,
             receiver: edge.src,
             is_exact: edge.is_exact,
             inherit_receiver: edge.inherit_receiver,
-        })
+        }
     }
 
     // These are DreamChecker annotation/type-expression entries, NOT

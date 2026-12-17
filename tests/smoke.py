@@ -150,27 +150,33 @@ try:
     parent_calls = call(201, "dm_get_callees", dict(path="/datum/dm_mcp_reparented", name="probe_action"))["calls"]["items"]
     assert any(v["kind"] == "parent" and v["target"]["owner"] == "/datum/dm_mcp_reparented" and v["target"]["definitionIndex"] == 0 for v in parent_calls), parent_calls
     callers = call(202, "dm_get_callers", dict(path="/datum/dm_mcp_call_probe", name="helper"))
-    assert callers["calls"]["total"] == 3, callers
+    assert callers["source"]=="dreamchecker" and callers["checkerRuns"]==1 and not callers["complete"],callers
+    assert any(v["source"]["name"]=="entry" and v["target"]["name"]=="helper" for v in callers["calls"]["items"]),callers
     assert callers["revision"] > 0 and callers["procedure"]["symbolId"], callers
     candidates = call(203, "dm_get_callers", dict(path="/datum/dm_mcp_call_probe", name="helper", includeUnresolved=True))
-    assert candidates["calls"]["total"] == 4, candidates
+    assert candidates["calls"]==callers["calls"] and candidates["syntaxCalls"]["total"]==4,candidates
+    assert len([v for v in candidates["syntaxCalls"]["items"] if v["target"] is not None])==3,candidates
+    assert any(v["target"] is None for v in candidates["syntaxCalls"]["items"]),candidates
     assert callers["index"]["builds"] == candidates["index"]["builds"] == 1, candidates
     assert candidates["index"]["hits"] == callers["index"]["hits"] + 1, candidates
     assert callers["index"]["callSites"] > 0, callers
     idx = callers["index"]
-    assert idx["callSites"] == idx["exactSites"] + idx["staticCandidateSites"] + idx["unresolvedSites"], idx
-    assert idx["typedMemberSites"] > 0 and idx["receiverTypes"] > 0, idx
-    assert any(v["kind"] == "member" and v["receiverType"] == "/datum/dm_mcp_call_probe" for v in callers["calls"]["items"]), callers
+    assert idx["callSites"] == idx["exactSites"] + idx["staticCandidateSites"],idx
+    syntax_idx=candidates["syntaxIndex"]
+    assert syntax_idx["source"]=="syntax" and syntax_idx["callSites"]==syntax_idx["exactSites"]+syntax_idx["staticCandidateSites"]+syntax_idx["unresolvedSites"],syntax_idx
+    assert syntax_idx["typedMemberSites"]>0 and syntax_idx["receiverTypes"]>0,syntax_idx
+    assert any(v["kind"]=="member" and v["receiverType"]=="/datum/dm_mcp_call_probe" for v in candidates["syntaxCalls"]["items"]),candidates
     caller_page = call(205, "dm_get_callers", dict(path="/datum/dm_mcp_call_probe", name="helper", offset=1, limit=1, expectedRevision=callers["revision"]))
     assert caller_page["calls"]["items"] == callers["calls"]["items"][1:2], caller_page
     impact = call(206, "dm_get_change_impact", dict(path="/datum/dm_mcp_call_probe", name="helper", depth=3))
     affected = {v["procedure"]["name"]: v for v in impact["impact"]["affected"]}
     assert affected["entry"]["distance"] == 1 and affected["top_entry"]["distance"] == 2, impact
     assert affected["top_entry"]["witnessResolution"] == "static_candidate", impact
-    assert impact["impact"]["unresolvedSameNameSites"] == 1, impact
+    assert impact["source"]=="dreamchecker" and impact["checkerRuns"]==1 and impact["impact"]["unknownTargetsPossible"],impact
+    assert "unresolvedSameNameSites" not in impact["impact"],impact
     assert impact["index"]["builds"] == 1, impact
     exact = call(207, "dm_get_change_impact", dict(path="/datum/dm_mcp_call_probe", name="helper", includeStaticCandidates=False))
-    assert not exact["impact"]["affected"], exact
+    assert all(v["witnessResolution"]=="exact" for v in exact["impact"]["affected"]),exact
     global_impact = call(208, "dm_get_change_impact", dict(path="/", name="dm_mcp_global_helper", includeStaticCandidates=False))
     assert any(v["procedure"]["name"] == "dm_mcp_global_caller" and v["witnessResolution"] == "exact" for v in global_impact["impact"]["affected"]), global_impact
     bounded = call(209, "dm_get_change_impact", dict(path="/datum/dm_mcp_call_probe", name="helper", depth=3, maxAffected=1))
@@ -190,9 +196,10 @@ try:
     assert len(resolved) == 7, pings
     assert all(v["target"]["owner"] == "/datum/dm_mcp_receiver" and v["receiverType"] == "/datum/dm_mcp_receiver" for v in resolved), resolved
     assert len([v for v in pings if v["target"] is None]) == 3, pings
-    typed_incoming = call(213, "dm_get_callers", dict(path="/datum/dm_mcp_receiver", name="ping", limit=100))
-    assert typed_incoming["calls"]["total"] == 7, typed_incoming
-    assert all(v["receiverType"] == "/datum/dm_mcp_receiver" for v in typed_incoming["calls"]["items"]), typed_incoming
+    typed_incoming = call(213, "dm_get_callers", dict(path="/datum/dm_mcp_receiver", name="ping", limit=100,includeUnresolved=True))
+    typed_syntax=[v for v in typed_incoming["syntaxCalls"]["items"] if v["target"] is not None]
+    assert len(typed_syntax)==7 and all(v["receiverType"]=="/datum/dm_mcp_receiver" for v in typed_syntax),typed_incoming
+    assert any(v["source"]["name"]=="typed_calls" for v in typed_incoming["calls"]["items"]),typed_incoming
     pp = call(220, "dm_preprocessor_info", {})
     assert pp["definitions"] > 0 and pp["macroUseSites"] > 0 and pp["includeSites"] == 3, pp
     macros = call(221, "dm_find_macros", dict(query="DM_MCP_TEST"))
@@ -254,7 +261,7 @@ try:
     direct = call(252, "dm_get_callers", dict(path=child_path, name="dispatch_ping", includeVirtual=True))
     assert direct["calls"]["total"] == 0 and direct["virtualCalls"]["items"] == [site], direct
     base_direct = call(253, "dm_get_callers", dict(path="/datum/dm_mcp_dispatch_base", name="dispatch_ping"))
-    assert any(v["kind"] == "parent" and v["resolution"] == "exact" for v in base_direct["calls"]["items"]), base_direct
+    assert any(v["source"]["owner"]==child_path and v["dispatch"]=="exact_static" for v in base_direct["calls"]["items"]),base_direct
     virtual_impact = call(254, "dm_get_change_impact", dict(path=child_path, name="dispatch_ping", includeVirtual=True))
     deps = {v["procedure"]["name"]: v for v in virtual_impact["impact"]["affected"]}
     assert deps["dm_mcp_dispatch_call"]["witnessResolution"] == "virtual_candidate", virtual_impact
@@ -576,6 +583,18 @@ try:
     assert len(shallow["nodes"])==2 and len(shallow["edges"])==1 and shallow["depthBoundary"],shallow
     assert cycle["checkerRuns"]==shallow["checkerRuns"]==1,(cycle,shallow)
     assert call(710,"dm_get_call_graph",dict(path="/",name="dm_mcp_graph_cycle_a",depth=5))==cycle,cycle
+    # Inversion of the same upstream edges, with no second checker pass.
+    incoming_facts=call(711,"dm_get_callers",dict(path="/",name="dm_mcp_fact_target",limit=100,expectedRevision=facts["revision"]))
+    assert incoming_facts["source"]=="dreamchecker" and incoming_facts["checkerRuns"]==1,incoming_facts
+    assert "syntaxCalls" not in incoming_facts and incoming_facts["calls"]["total"]==2,incoming_facts
+    assert [{k:v for k,v in e.items() if k not in ("source","name","resolution")} for e in incoming_facts["calls"]["items"]]==targets,incoming_facts
+    incoming_page=call(712,"dm_get_callers",dict(path="/",name="dm_mcp_fact_target",offset=1,limit=1,expectedRevision=facts["revision"]))
+    assert incoming_page["calls"]["items"]==incoming_facts["calls"]["items"][1:2],incoming_page
+    assert incoming_page["index"]["builds"]==1 and incoming_page["index"]["hits"]>=1,incoming_page
+    cycle_impact=call(713,"dm_get_change_impact",dict(path="/",name="dm_mcp_graph_cycle_a",depth=5))
+    assert len(cycle_impact["impact"]["affected"])==1 and cycle_impact["impact"]["affected"][0]["procedure"]["name"]=="dm_mcp_graph_cycle_b",cycle_impact
+    assert cycle_impact["checkerRuns"]==1 and cycle_impact["index"]["builds"]==1 and not cycle_impact["impact"]["truncated"],cycle_impact
+    assert "error" in call(714,"dm_get_callers",dict(path="/",name="dm_mcp_fact_target",expectedRevision=facts["revision"]+1))
     first=call(701,"dm_get_procedure_summary",dict(path="/",name="dm_mcp_fact_caller",limit=1,expectedRevision=facts["revision"]))
     second=call(702,"dm_get_procedure_summary",dict(path="/",name="dm_mcp_fact_caller",offset=first["calls"]["nextOffset"],limit=1,expectedRevision=facts["revision"]))
     assert first["calls"]["items"]==facts["calls"]["items"][:1] and second["calls"]["items"]==facts["calls"]["items"][1:2],(first,second)

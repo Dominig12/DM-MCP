@@ -144,7 +144,7 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> DispatchTargets(string path, string name, int offset = 0, int limit = 30, long? expectedRevision = null, CancellationToken cancellationToken = default)
         => workspace.Graph("dispatch_targets", path, name, false, offset, limit, cancellationToken, expectedRevision: expectedRevision);
 
-    [McpServerTool(Name = "dm_get_virtual_callers"), Description("Additional potential incoming calls to an effective override, through a statically typed ancestor receiver. Separate from direct callers. Includes staticTarget and virtual_candidate resolution. Bounded scan.")]
+    [McpServerTool(Name = "dm_get_virtual_callers"), Description("Additional hierarchy candidates derived from observed DreamChecker call edges through compatible ancestor receivers. Separate from selected-target callers. Includes staticTarget and virtual_candidate resolution. Bounded, incomplete, not runtime proof.")]
     public Task<string> VirtualCallers(string path, string name, int? definitionIndex = null, int offset = 0, int limit = 30, long? expectedRevision = null, CancellationToken cancellationToken = default)
         => workspace.Graph("virtual_callers", path, name, false, offset, limit, cancellationToken, definitionIndex, expectedRevision: expectedRevision);
 
@@ -248,7 +248,7 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> Callees(string path, string name, int? definitionIndex = null, int offset = 0, int limit = 30, long? expectedRevision = null, CancellationToken cancellationToken = default)
         => workspace.Graph("callees", path, name, false, offset, limit, cancellationToken, definitionIndex, expectedRevision: expectedRevision);
 
-    [McpServerTool(Name = "dm_get_callers"), Description("Find AST call sites targeting a specific effective procedure/definition, including statically typed receivers. Optional unresolved same-name candidates are not confirmed callers. Uses a lazy per-revision reverse call index; paginated. Optional includeVirtual adds a separate virtualCalls page.")]
+    [McpServerTool(Name = "dm_get_callers"), Description("Find incoming selected-target DreamChecker edges from the shared checker pass. Lazy reverse projection; incomplete. includeUnresolved adds a separate syntaxCalls page (resolved and unresolved syntactic matches), not extra semantic edges. Optional includeVirtual adds hierarchy candidates.")]
     public Task<string> Callers(string path, string name, int? definitionIndex = null, bool includeUnresolved = false, int offset = 0, int limit = 30, bool includeVirtual = false, long? expectedRevision = null, CancellationToken cancellationToken = default)
         => workspace.Graph("callers", path, name, includeUnresolved, offset, limit, cancellationToken, definitionIndex, expectedRevision: expectedRevision, includeVirtual: includeVirtual);
 
@@ -256,7 +256,7 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> CallGraph(string path, string name, int? definitionIndex = null, int depth = 2, int maxNodes = 30, long? expectedRevision = null, CancellationToken cancellationToken = default)
         => workspace.Graph("callgraph", path, name, false, 0, maxNodes, cancellationToken, definitionIndex, depth, expectedRevision: expectedRevision);
 
-    [McpServerTool(Name = "dm_get_change_impact"), Description("Reverse breadth-first traversal of potential callers of a procedure definition, including transitive dependents. Exact, static-candidate and optional virtual-candidate witnesses are distinguished; unresolved name matches are counted but not followed. Depth 1-5, maxAffected 1-50.")]
+    [McpServerTool(Name = "dm_get_change_impact"), Description("Reverse breadth-first traversal of retained DreamChecker call evidence. Exact, static-candidate and optional hierarchy virtual-candidate witnesses are distinguished. Unresolved calls may be absent; not a complete impact proof. Depth 1-5, maxAffected 1-50.")]
     public Task<string> ChangeImpact(string path, string name, int? definitionIndex = null, int depth = 2, int maxAffected = 30, bool includeStaticCandidates = true, bool includeVirtual = false, long? expectedRevision = null, CancellationToken cancellationToken = default)
         => workspace.Graph("impact", path, name, includeStaticCandidates, 0, maxAffected, cancellationToken, definitionIndex, depth, expectedRevision: expectedRevision, includeVirtual: includeVirtual);
 

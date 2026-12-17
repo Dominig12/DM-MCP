@@ -132,6 +132,7 @@ dependencies = [
     Copy-Item (Join-Path $PSScriptRoot '../native/semantic_ir.rs') (Join-Path $examples 'semantic_ir.rs')
     Copy-Item (Join-Path $PSScriptRoot '../native/preprocessor_index.rs') (Join-Path $examples 'preprocessor_index.rs')
     Copy-Item (Join-Path $PSScriptRoot '../native/diagnostics.rs') (Join-Path $examples 'diagnostics.rs')
+    Copy-Item (Join-Path $PSScriptRoot '../native/checker_reverse.rs') (Join-Path $examples 'checker_reverse.rs')
     Copy-Item (Join-Path $PSScriptRoot '../native/constant_values.rs') (Join-Path $examples 'constant_values.rs')
     $resourceExamples = Join-Path $checkout 'crates/dmm-tools-cli/examples'
     New-Item -ItemType Directory -Force $resourceExamples | Out-Null

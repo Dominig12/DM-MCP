@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use super::loc;
+use super::{loc,checker_reverse::CheckerReverse};
 use dreammaker as dm;
 use dm::objtree::{ObjectTree,ProcRef};
 use dreamchecker::dm_mcp_export::{CallFact,Facts};
@@ -13,6 +13,7 @@ pub(super) struct Diagnostics<'a> {
     checker_elapsed: Option<u64>,
     checker_runs: u32,
     facts: Option<Facts<'a>>,
+    reverse: CheckerReverse<'a>,
 }
 fn normalized(path:&Path)->String {
     let path=if path.is_absolute(){path.to_path_buf()}else{std::env::current_dir().unwrap_or_default().join(path)};
@@ -34,7 +35,7 @@ fn render(ctx:&dm::Context,e:&dm::DMError,stage:&str)->Value{
 }
 impl<'a> Diagnostics<'a>{
     pub(super) fn new(ctx:&'a dm::Context,fatal:bool)->Self{
-        Self{parser_count:ctx.errors().len(),fatal,checker_elapsed:None,checker_runs:0,facts:None}
+        Self{parser_count:ctx.errors().len(),fatal,checker_elapsed:None,checker_runs:0,facts:None,reverse:CheckerReverse::default()}
     }
     pub(super) fn query(&mut self,ctx:&'a dm::Context,tree:&'a ObjectTree,q:&Value,offset:usize,limit:usize)->Result<Value,String>{
         let mode=q["name"].as_str().unwrap_or("parse");
@@ -116,6 +117,17 @@ impl<'a> Diagnostics<'a>{
             "coverage":"DreamChecker observed static call edges, annotated return-type entries and recorded sleep/impurity violations. Partial evidence only; no complete call inventory, parameter dependency masks, exception flow, purity, scheduling, termination or runtime dispatch proof. Empty evidence is not absence. Use existing call/reference/CFG/source tools for further inspection."
         }))
     }
+    pub(super) fn reverse_query(&mut self,ctx:&'a dm::Context,tree:&'a ObjectTree,q:&Value)->Result<Value,String>{
+        let proc=select_procedure(tree,q)?;
+        self.ensure_checker(ctx,tree);
+        let facts=self.facts.as_ref().ok_or("DreamChecker facts unavailable")?;
+        self.reverse.ensure(tree,facts)?;
+        let mut result=self.reverse.query(ctx,facts,proc,q)?;
+        result["checkerRuns"]=json!(self.checker_runs);
+        result["checkerElapsedMs"]=json!(self.checker_elapsed);
+        Ok(result)
+    }
+
     // Public outgoing graph reuses the already analyzed upstream edges.
     // The local syntactic visitor is deliberately not consulted here.
     pub(super) fn call_graph(&mut self,ctx:&'a dm::Context,tree:&'a ObjectTree,q:&Value)->Result<Value,String>{
@@ -177,14 +189,14 @@ fn select_procedure<'a>(tree:&'a ObjectTree,q:&Value)->Result<ProcRef<'a>,String
     }else{ty.get_proc(name)}.ok_or("Unknown procedure or definition index")?;
     Ok(proc)
 }
-fn call_value(ctx:&dm::Context,edge:CallFact<'_>)->Value{
+pub(super) fn call_value(ctx:&dm::Context,edge:CallFact<'_>)->Value{
     json!({"target":procedure_identity(edge.target),"location":loc(ctx,edge.location),
         "receiverType":if edge.receiver.is_root(){"/"}else{edge.receiver.path.as_str()},
         "dispatch":if edge.is_exact{"exact_static"}else{"virtual_candidate"},
         "newContext":edge.new_context,"inheritsReceiver":edge.inherit_receiver,
         "builtin":edge.target.is_builtin()})
 }
-fn procedure_identity(proc:ProcRef<'_>)->Value{
+pub(super) fn procedure_identity(proc:ProcRef<'_>)->Value{
     let owner=&proc.ty().get().path;
     json!({"owner":if owner.is_empty(){"/"}else{owner.as_str()},"name":proc.name(),"definitionIndex":proc.index(),
         "symbolId":if proc.is_builtin(){None}else{Some(super::position_index::proc_id(owner,proc.name(),proc.index()))}})

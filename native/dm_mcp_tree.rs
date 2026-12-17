@@ -5,6 +5,7 @@ mod control_flow;
 mod semantic_ir;
 mod preprocessor_index;
 mod diagnostics;
+mod checker_reverse;
 mod constant_values;
 mod resource_index;
 mod type_constant_paths;
@@ -561,6 +562,21 @@ fn query<'a>(ctx: &'a dm::Context, tree: &'a ObjectTree, q: &Value, errors: usiz
     }
     if fatal {return Err("Fatal parse: inspect dm_get_diagnostics before semantic queries".into());}
     if method=="callgraph" {return diagnostics.call_graph(ctx,tree,q);}
+    if matches!(method,"callers"|"virtual_callers"|"impact"){
+        let mut result=diagnostics.reverse_query(ctx,tree,q)?;
+        if method=="callers"&&q["direct"].as_bool().unwrap_or(false){
+            // Explicit optional syntax inventory, not semantic graph edges.
+            let mut syntax=q.clone();
+            syntax["method"]=json!("syntax_callers");
+            syntax["includeVirtual"]=json!(false);
+            let offset=q["offset"].as_u64().unwrap_or(0).min(u32::MAX as u64) as usize;
+            let limit=q["limit"].as_u64().unwrap_or(30).clamp(1,100) as usize;
+            let evidence=call_analysis::query(ctx,tree,&syntax,offset,limit,reverse)?;
+            result["syntaxCalls"]=evidence["calls"].clone();
+            result["syntaxIndex"]=evidence["index"].clone();
+        }
+        return Ok(result);
+    }
     if method=="procedure_summary" {
         let offset=q["offset"].as_u64().unwrap_or(0).min(u32::MAX as u64) as usize;
         let limit=q["limit"].as_u64().unwrap_or(30).clamp(1,100) as usize;
@@ -625,7 +641,7 @@ fn query<'a>(ctx: &'a dm::Context, tree: &'a ObjectTree, q: &Value, errors: usiz
                 if method=="native_references"&&matches!(kind,"var"|"local"|"parameter"|"type"){
                     answer=positions.variable_type_references(ctx,tree,history.ok_or("No preprocessor history")?,q,&target,offset,limit)?;
                 }else if method=="native_references"&&kind=="proc"{
-                    let data=call_analysis::query(ctx,tree,&json!({"method":"callers","path":path,"name":name,
+                    let data=call_analysis::query(ctx,tree,&json!({"method":"syntax_callers","path":path,"name":name,
                         "definitionIndex":target["definitionIndex"],"includeVirtual":true,"direct":false}),offset,limit,reverse)?;
                     answer=data["calls"].clone();
                     answer["status"]=json!("call_sites");
@@ -911,7 +927,7 @@ fn query<'a>(ctx: &'a dm::Context, tree: &'a ObjectTree, q: &Value, errors: usiz
             call_analysis::type_move_expressions(ctx,tree,&ty.path,destination,offset,limit)
         },
         "var_context" | "var_list" => constant_values::query(ctx,tree,q,offset,limit)?,
-        "callees" | "callers" | "impact" | "dispatch_targets" | "virtual_callers" | "data_flow" | "control_flow" | "reaching_definitions" | "dominators" | "ssa" | "interprocedural_flow" | "signature_change" => call_analysis::query(ctx,tree,q,offset,limit,reverse)?,
+        "callees" | "dispatch_targets" | "data_flow" | "control_flow" | "reaching_definitions" | "dominators" | "ssa" | "interprocedural_flow" | "signature_change" => call_analysis::query(ctx,tree,q,offset,limit,reverse)?,
         "context" => {
             let ancestors=chain(ty)?;
             let ancestry:Vec<_>=ancestors.iter().map(|t|json!({

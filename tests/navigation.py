@@ -370,7 +370,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert probe_call["source"]["symbolId"]==invoke_tree["symbolId"],callees
         assert probe_call["target"]["symbolId"]==probe_proc_tree["symbolId"],callees
         callers=call("dm_get_callers",path="/datum/probe",name="probe_run",limit=100)
-        assert callers["procedure"]["symbolId"]==probe_proc_tree["symbolId"],callers
+        assert callers["procedure"]["symbolId"]==probe_proc_tree["symbolId"] and callers["source"]=="dreamchecker",callers
         caller_row=next(v for v in callers["calls"]["items"] if v["source"]["name"]=="invoke_probe")
         assert caller_row["source"]["symbolId"]==invoke_tree["symbolId"],callers
         call_graph=call("dm_get_call_graph",path="/datum/probe",name="invoke_probe",limit=100)
@@ -380,6 +380,7 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert any(e["target"]["symbolId"]==probe_proc_tree["symbolId"] and e["source"]["symbolId"]==invoke_tree["symbolId"] for e in call_graph["edges"]),call_graph
         impact=call("dm_get_change_impact",path="/datum/probe",name="probe_run",limit=100)
         assert impact["procedure"]["symbolId"]==probe_proc_tree["symbolId"],impact
+        assert impact["source"]=="dreamchecker" and impact["checkerRuns"]==call_graph["checkerRuns"]==1,impact
         assert all(v["procedure"]["symbolId"] for v in impact["impact"]["affected"]),impact
         dispatch=call("dm_get_dispatch_targets",path="/datum/probe",name="probe_run",limit=100)
         assert dispatch["staticTarget"]["symbolId"]==probe_proc_tree["symbolId"],dispatch

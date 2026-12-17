@@ -107,8 +107,9 @@ try:
         impact = call(13, "dm_get_change_impact", dict(path="/datum/controller/subsystem", name="fire", depth=2, maxAffected=10))
         assert impact["index"]["builds"] == 1 and impact["index"]["hits"] >= 1, impact["index"]
         stats = impact["index"]
-        assert stats["callSites"] == stats["exactSites"] + stats["staticCandidateSites"] + stats["unresolvedSites"], stats
-        assert stats["typedMemberSites"] > 0, stats
+        assert stats["source"]=="dreamchecker" and stats["callSites"]==stats["exactSites"]+stats["staticCandidateSites"],stats
+        assert stats["callSites"]>0 and incoming["checkerRuns"]==impact["checkerRuns"]==1,impact
+        print("BlueMoon DreamChecker reverse:",stats,"checkerElapsedMs:",impact["checkerElapsedMs"],flush=True)
         pp = call(14, "dm_preprocessor_info", {})
         assert pp["definitions"] > 1000 and pp["includeSites"] > 1000 and pp["macroUseSites"] > 1000, pp
         includes = call(15, "dm_get_includes", dict(file="tgstation.dme", direction="outgoing", limit=5))
