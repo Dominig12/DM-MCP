@@ -1,5 +1,19 @@
 # Development progress
 
+## Native worker crash recovery and IPC retry — 2026-12-17
+
+IMPLEMENTED (LOCALLY_VERIFIED; CI pending): harden native semantic and resource worker failure handling under P0-4. A read-only `Workspace.Graph` or resource query that loses its worker during IPC write/read (EOF, malformed or oversized frame, broken pipe or missing protocol result) now discards that worker and its cache and retries once with a freshly initialized worker. If the replacement fails as well, both paths return structured JSON with the current revision, `workerRecoveryAttempted: true`, and an explicit recovery note; a later request launches another fresh worker. Cancellation and timeout exceptions are not retried. An already-dead idle worker remains detected by liveness checks and replaced on the next request.
+
+Operator-only test fault injection in `GraphSession` (`DM_MCP_TEST_KILL_NATIVE_WORKER_QUERIES`, unavailable to MCP callers, default 0) terminates the worker before a bounded number of initial Query calls in a host process. Regression coverage:
+
+- `tests/smoke.py` kills a real idle resource-worker PID externally on the running host, confirms the next map query succeeds from a newly started worker with a different PID and incremented `resourceStarts`, and verifies no error/stale map result.
+- `tests/navigation.py` kills a real idle native semantic-worker PID externally after a native search, verifies the next search succeeds from a new PID with `graphStarts` incremented and `graphDirty=false`.
+- Fault-injected semantic worker death before the first query is retried transparently once: the search succeeds, `graphStarts` records both initialized workers and `graphDirty=false`.
+- Two consecutive semantic worker query deaths exhaust the bounded retry: the tool returns structured error JSON with `workerRecoveryAttempted=true` and no thrown MCP error; the following request succeeds from another fresh worker.
+- Resource worker query faults are tested with the same bounded sequence: one death retries transparently with incremented `resourceStarts`; two deaths return structured error JSON; the next map query succeeds from a third worker.
+
+Local validation (Windows 11, Python 3.12.9, .NET SDK 11.0.101 targeting net10.0): .NET Release build, `NativeJsonFrames.Tests`, `tests/benchmark_observations.py --runs 3`, and all six MCP integration suites (`smoke`, `runtime`, `debug`, `tool_groups`, `snapshots`, `navigation`) passed with the rebuilt single-file host. CI validation is pending integration. These tests cover bounded automatic restart and structured errors for worker death, not hanging workers, arbitrary partial-write recovery, OS memory limits or all startup/IPC corruption scenarios.
+
 ## Real process-death recovery fault injection — 2026-12-17
 
 CI_VERIFIED at `89f56da` (Core CI 50016462937, BlueMoon 50016463072; release v0.1.165): add an operator-only test fault hook in `RefactoringTransaction` (`DM_MCP_TEST_CRASH_AFTER_REFACTOR_WRITES`, unavailable through MCP) that terminates the current host after a configured bounded number of completed persistent-journal file replacements. It is honored only while a persistent journal lease is active, so normal write paths are unchanged. The navigation regression now exercises two real process-death scenarios against the rebuilt single-file host:

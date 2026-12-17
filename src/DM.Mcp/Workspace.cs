@@ -268,6 +268,8 @@ public sealed class Workspace : IDisposable
     }
     internal Task<JsonElement> Resource(object query, CancellationToken token)
         => metrics.Track("resource", () => ResourceCore(query, token));
+    private static bool IsTransientWorkerQueryFailure(Exception e)
+        =>e is IOException or JsonException or InvalidDataException or ObjectDisposedException or InvalidOperationException;
     private async Task<JsonElement> ResourceCore(object query, CancellationToken token)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -275,16 +277,28 @@ public sealed class Workspace : IDisposable
         await gate.WaitAsync(timeout.Token);
         try
         {
-            if (resources is null || !resources.IsAlive)
+            int workerRetries=0;
+            while(true)
             {
-                DropResources();
-                var started = Stopwatch.GetTimestamp();
-                resources = new GraphSession(StartInfo(Tool("dm-mcp-resources", "DM_MCP_RESOURCES"), []));
-                await resources.Initialize(timeout.Token);
-                resourceStarts++;
-                lastResourceInitMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                if (resources is null || !resources.IsAlive)
+                {
+                    DropResources();
+                    var started = Stopwatch.GetTimestamp();
+                    resources = new GraphSession(StartInfo(Tool("dm-mcp-resources", "DM_MCP_RESOURCES"), []));
+                    await resources.Initialize(timeout.Token);
+                    resourceStarts++;
+                    lastResourceInitMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                }
+                try { return await resources.Query(query, timeout.Token); }
+                catch(Exception e) when(IsTransientWorkerQueryFailure(e)&&!timeout.Token.IsCancellationRequested)
+                {
+                    DropResources();
+                    if(workerRetries++>0)
+                        return JsonSerializer.SerializeToElement(new {error="Native resource worker failed after automatic restart: "+e.Message,
+                            workerRecoveryAttempted=true,revision=CurrentRevision,
+                            recovery="The failed worker was discarded. A later request starts a fresh worker."});
+                }
             }
-            return await resources.Query(query, timeout.Token);
         }
         catch { DropResources(); throw; }
         finally { gate.Release(); }
@@ -306,6 +320,9 @@ public sealed class Workspace : IDisposable
         await gate.WaitAsync(timeout.Token);
         try
         {
+            int workerRetries=0;
+            string WorkerFailure(long current,string message)=>JsonSerializer.Serialize(new {error=message,revision=current,
+                workerRecoveryAttempted=true,recovery="The failed worker was discarded. A later request starts a fresh worker."});
             for (int attempt = 0; attempt < 2; attempt++)
             {
                 var current = Interlocked.Read(ref revision);
@@ -342,11 +359,26 @@ public sealed class Workspace : IDisposable
                     return cached;
                 }
                 if(cacheKey is not null)graphCacheMisses++;
-                var answer = await graph.Query(parameters, timeout.Token);
+                JsonElement answer;
+                try { answer = await graph.Query(parameters, timeout.Token); }
+                catch(Exception e) when(IsTransientWorkerQueryFailure(e)&&!timeout.Token.IsCancellationRequested)
+                {
+                    DropGraph();
+                    if(workerRetries++>0)return WorkerFailure(current,"Native semantic worker failed after automatic restart: "+e.Message);
+                    attempt=Math.Max(0,attempt-1);
+                    continue;
+                }
                 if (current != Interlocked.Read(ref revision)) continue;
                 if (answer.TryGetProperty("error", out var error))
                     return JsonSerializer.Serialize(new { error = error.GetString(), revision = current });
-                var raw=answer.GetProperty("result").GetRawText();
+                if(!answer.TryGetProperty("result",out var resultElement))
+                {
+                    DropGraph();
+                    if(workerRetries++>0)return WorkerFailure(current,"Native semantic worker failed after automatic restart: native response omitted result.");
+                    attempt=Math.Max(0,attempt-1);
+                    continue;
+                }
+                var raw=resultElement.GetRawText();
                 using var document=JsonDocument.Parse(raw);
                 if(document.RootElement.ValueKind!=JsonValueKind.Object)
                     return CacheGraphResult(cacheKey,raw);

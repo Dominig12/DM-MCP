@@ -1,5 +1,11 @@
-import json, os, queue, subprocess, sys, threading, tempfile, shutil, time
+import json, os, queue, signal, subprocess, sys, threading, tempfile, shutil, time
 from pathlib import Path
+
+def kill_pid(pid):
+    if os.name=="nt":
+        subprocess.run(["taskkill","/F","/PID",str(pid)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
+    else:
+        os.kill(pid,signal.SIGKILL)
 
 temp = tempfile.TemporaryDirectory()
 root = Path(temp.name) / "fixture"
@@ -350,6 +356,18 @@ try:
     assert call(299, "dm_validate_icon_state", dict(file="probe.dmi", state="ru"))["status"] == "not_found"
     assert call(300, "dm_validate_icon_state", dict(file="probe.dmi", state=""))["status"] == "not_found"
     call(314, "dm_get_map_info", dict(file="probe.dmm", limit=1))
+    # A real idle native resource worker crash must be detected on the next
+    # request and replaced without serving a stale result.
+    resource_starts_before_crash = call(9314, "dm_index_status", {})["resourceStarts"]
+    resource_pid = call(9310, "dm_get_performance", {})["processes"]["resourceWorker"]["pid"]
+    kill_pid(resource_pid)
+    time.sleep(.2)
+    restarted_map = call(9311, "dm_get_map_info", dict(file="probe.dmm", limit=1))
+    assert "error" not in restarted_map and restarted_map["tileCount"] == 4, restarted_map
+    after_resource_crash = call(9312, "dm_index_status", {})
+    assert after_resource_crash["resourceStarts"] == resource_starts_before_crash + 1, after_resource_crash
+    after_resource_perf = call(9313, "dm_get_performance", {})
+    assert after_resource_perf["processes"]["resourceWorker"]["pid"] != resource_pid, after_resource_perf
     perf = call(313, "dm_get_performance", {})
     assert perf["processes"]["semanticWorker"]["workingSetBytes"] > 0 and perf["processes"]["resourceWorker"]["workingSetBytes"] > 0, perf
     assert perf["startup"]["semanticWorkerStarts"] > 0 and perf["startup"]["resourceWorkerStarts"] > 0, perf

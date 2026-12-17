@@ -1,6 +1,11 @@
-import hashlib, json, os, queue, subprocess, sys, tempfile, threading
+import hashlib, json, os, queue, signal, subprocess, sys, tempfile, threading
 from pathlib import Path
 exe=str(Path(sys.argv[1]).resolve())
+def kill_pid(pid):
+    if os.name=="nt":
+        subprocess.run(["taskkill","/F","/PID",str(pid)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
+    else:
+        os.kill(pid,signal.SIGKILL)
 with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as journal_dir:
     root=Path(temp)
     (root/"probe.dme").write_text('#include "probe.dm"\n#include "other.dm"\n',encoding="utf-8")
@@ -2287,7 +2292,60 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         assert call("dm_refactor_recovery_status")["status"]=="original_present"
         assert call("dm_refactor_recovery_discard",rollbackId=rollback_id,acknowledgeDiscard=True)["status"]=="discarded"
         assert call("dm_refactor_recovery_status")["status"]=="empty"
-        print("Native navigation, reviewed rename, signature and type move application, multi-file recovery, fail-closed origin, real crash recovery and single residency passed",flush=True)
+        # A real idle native semantic worker crash must be detected on the
+        # next request, discard the old worker/cache and return a fresh result
+        # from a newly started worker.
+        initial_search=call("dm_search_symbols",query="long_origin")
+        assert initial_search["backend"]=="native" and any(v["name"]=="long_origin_probe" for v in initial_search["items"]),initial_search
+        old_graph_pid=call("dm_get_performance")["processes"]["semanticWorker"]["pid"]
+        old_graph_starts=call("dm_index_status")["graphStarts"]
+        kill_pid(old_graph_pid)
+        time.sleep(.2)
+        revived_search=call("dm_search_symbols",query="long_origin")
+        assert revived_search["backend"]=="native" and any(v["name"]=="long_origin_probe" for v in revived_search["items"]),revived_search
+        revived_status=call("dm_index_status")
+        assert revived_status["graphStarts"]==old_graph_starts+1 and not revived_status["graphDirty"],revived_status
+        revived_graph_pid=call("dm_get_performance")["processes"]["semanticWorker"]["pid"]
+        assert revived_graph_pid!=old_graph_pid,(old_graph_pid,revived_graph_pid)
+        # Fault-injected native worker death before the first query is
+        # retried once transparently with a fresh worker.
+        restart_host({"DM_MCP_TEST_KILL_NATIVE_WORKER_QUERIES":"1"})
+        transparent=call("dm_search_symbols",query="long_origin")
+        assert transparent.get("backend")=="native" and any(v["name"]=="long_origin_probe" for v in transparent["items"]),transparent
+        assert "error" not in transparent,transparent
+        transparent_status=call("dm_index_status")
+        assert transparent_status["graphStarts"]==2 and not transparent_status["graphDirty"],transparent_status
+        # If the worker fails again during the bounded retry, return a
+        # structured error with the current revision; the next request still
+        # recovers with a fresh worker.
+        restart_host({"DM_MCP_TEST_KILL_NATIVE_WORKER_QUERIES":"2"})
+        exhausted=call("dm_search_symbols",query="long_origin")
+        assert "error" in exhausted and exhausted.get("workerRecoveryAttempted") is True,exhausted
+        assert "Native semantic worker failed after automatic restart" in exhausted["error"],exhausted
+        exhausted_status=call("dm_index_status")
+        assert exhausted_status["graphStarts"]==2,exhausted_status
+        after_exhaustion=call("dm_search_symbols",query="long_origin")
+        assert "error" not in after_exhaustion and after_exhaustion["backend"]=="native",after_exhaustion
+        after_exhaustion_status=call("dm_index_status")
+        assert after_exhaustion_status["graphStarts"]==3 and not after_exhaustion_status["graphDirty"],after_exhaustion_status
+        # The shared native IPC layer also retries a resource worker once
+        # after a query failure and reports a structured error on exhaustion.
+        restart_host({"DM_MCP_TEST_KILL_NATIVE_WORKER_QUERIES":"1"})
+        map_recovered=call("dm_get_map_info",file="type_move_transaction.dmm",limit=1)
+        assert "error" not in map_recovered and map_recovered["tileCount"]==1,map_recovered
+        map_recovery_status=call("dm_index_status")
+        assert map_recovery_status["resourceStarts"]==2,map_recovery_status
+        restart_host({"DM_MCP_TEST_KILL_NATIVE_WORKER_QUERIES":"2"})
+        map_failed=call("dm_get_map_info",file="type_move_transaction.dmm",limit=1)
+        assert "error" in map_failed and map_failed.get("workerRecoveryAttempted") is True,map_failed
+        assert "Native resource worker failed after automatic restart" in map_failed["error"],map_failed
+        map_failed_status=call("dm_index_status")
+        assert map_failed_status["resourceStarts"]==2,map_failed_status
+        map_retried=call("dm_get_map_info",file="type_move_transaction.dmm",limit=1)
+        assert "error" not in map_retried and map_retried["tileCount"]==1,map_retried
+        map_retried_status=call("dm_index_status")
+        assert map_retried_status["resourceStarts"]==3,map_retried_status
+        print("Native navigation, reviewed rename, signature and type move application, multi-file recovery, fail-closed origin, real crash recovery, worker restart and single residency passed",flush=True)
     finally:
         if p.poll() is None:
             p.stdin.close()
