@@ -20,6 +20,7 @@ public sealed class RepositoryQueryStep
     public int RangeBefore {get;init;}=10;
     public int RangeAfter {get;init;}=30;
     public RepositoryRange[]? Ranges {get;init;}
+    public string? Format {get;init;}
     public int Before {get;init;}
     public int Count {get;init;}=80;
     public int MaxInputs {get;init;}=16;
@@ -62,6 +63,8 @@ internal static class RepositoryPipeline
                 throw new ArgumentException("Search requires 1..8 patterns and a supported mode.");
             if(s.Operation=="read"&&(s.Before is <0 or >399||s.Count is <1 or >400||s.From is null&&s.Ranges is not {Length:>0 and <=16}))
                 throw new ArgumentException("Read requires ranges or from; before 0..399, count 1..400.");
+            if(s.Format is not null&&(s.Operation!="read"||s.Format is not ("text" or "json")))
+                throw new ArgumentException($"Step '{s.Id}': format must be text or json and is only supported by read.");
             if(s.Operation!="read"&&s.Ranges is not null||s.Operation!="search"&&s.Patterns is not null||
                 s.Operation=="read"&&(s.Include is not null||s.Exclude is not null))
                 throw new ArgumentException("Arguments do not belong to this operation.");
@@ -98,6 +101,22 @@ internal static class RepositoryPipeline
             inputs.Add(new(file,start,count));
         }
         return inputs.Distinct().ToArray();
+    }
+    // Keep typed sections internally for downstream references, even when emitting text.
+    private static JsonElement TextResult(JsonElement data)
+    {
+        var text=new StringBuilder();
+        foreach(var section in data.GetProperty("sections").EnumerateArray())
+        {
+            text.AppendLine($"--- {section.GetProperty("file").GetString()}:{section.GetProperty("startLine").GetInt32()} ---");
+            foreach(var row in section.GetProperty("lines").EnumerateArray())
+                text.AppendLine($"{row.GetProperty("line").GetInt32()}: {row.GetProperty("text").GetString()}");
+            var next=section.GetProperty("nextLine");
+            text.AppendLine($"[nextLine: {(next.ValueKind==JsonValueKind.Null?"EOF":next.GetInt32().ToString())}]");
+        }
+        if(Flag(data,"truncated"))text.AppendLine("[output truncated; request the remaining ranges]");
+        return JsonSerializer.SerializeToElement(new{format="text",text=text.ToString(),truncated=Flag(data,"truncated"),
+            requestedRanges=data.GetProperty("requestedRanges"),returnedRanges=data.GetProperty("returnedRanges")},Json);
     }
     internal static async Task<string> Run(Workspace ws,RepositoryQueryStep[] steps,int timeoutSeconds,CancellationToken caller)
     {
@@ -138,7 +157,8 @@ internal static class RepositoryPipeline
                         result=RepositorySurvey.List(ws,step.Include,step.Exclude,step.GroupBy,step.Offset,step.Limit,token);
                         break;
                     case "search":
-                        result=await RepositorySurvey.Search(ws,step.Patterns!,step.Include,step.Exclude,Mode(step),step.GroupBy,step.Sort,step.IgnoreCase,
+                        var include=inputs is null&&step.Include is not {Length:>0}?new[]{"**/*.dm"}:step.Include;
+                        result=await RepositorySurvey.Search(ws,step.Patterns!,include,step.Exclude,Mode(step),step.GroupBy,step.Sort,step.IgnoreCase,
                             step.Context,step.Offset,step.Limit,token,step.RangeBefore,step.RangeAfter,inputs?.Select(i=>i.File).ToArray(),budget);
                         break;
                     default:
@@ -153,7 +173,8 @@ internal static class RepositoryPipeline
                 retained+=cost;
                 using var doc=JsonDocument.Parse(result);
                 var data=doc.RootElement.Clone();
-                bool ownComplete=step.Operation=="read"?!Flag(data,"truncated"):Flag(data,"complete");
+                bool ownComplete=step.Operation=="read"?!Flag(data,"truncated")&&
+                    !data.GetProperty("sections").EnumerateArray().Any(section=>Flag(section,"linesTruncated")):Flag(data,"complete");
                 bool pageLimited=step.Operation switch
                 {
                     "list"=>PageLimited(data.GetProperty("entries")),
@@ -164,12 +185,18 @@ internal static class RepositoryPipeline
                 completed.Add(step.Id,new(step,data,covered,pageLimited));
                 info["coverageComplete"]=covered;
                 info["pageLimited"]=pageLimited;
+                if(step.Operation=="search")info["countsAreLowerBounds"]=!covered;
+                if(!covered)info["warning"]="Incomplete coverage: upstream pages, input limits, scan or read limits may omit evidence. Zero matches do not establish absence.";
+                else if(pageLimited)info["warning"]="Only a result page is returned; downstream references will consume only this page.";
                 info["resultBytes"]=cost;
                 coverageComplete&=covered;
                 if(step.Emit??ReferenceEquals(step,steps[^1]))
                 {
-                    if(emitted+cost<=MaxEmittedBytes){info["result"]=data;emitted+=cost;}
-                    else{info["resultOmitted"]="output_budget";coverageComplete=false;}
+                    var payload=step.Operation=="read"&&step.Format=="text"?TextResult(data):data;
+                    int payloadCost=Encoding.UTF8.GetByteCount(payload.GetRawText());
+                    info["emittedResultBytes"]=payloadCost;
+                    if(emitted+payloadCost<=MaxEmittedBytes){info["result"]=payload;emitted+=payloadCost;}
+                    else{info.Remove("emittedResultBytes");info["resultOmitted"]="output_budget";coverageComplete=false;}
                 }
             }
             catch(OperationCanceledException) when(!caller.IsCancellationRequested&&deadline.IsCancellationRequested)
@@ -179,6 +206,7 @@ internal static class RepositoryPipeline
             }
             catch(Exception e) when(e is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or InvalidDataException)
             {
+                Console.Error.WriteLine($"dm_query_pipeline step '{step.Id}': {e}");
                 info["error"]=e.Message;
                 coverageComplete=false;status="error";
             }
@@ -186,7 +214,7 @@ internal static class RepositoryPipeline
             if(status!="ok")break;
         }
         caller.ThrowIfCancellationRequested();
-        return JsonSerializer.Serialize(new{status,coverageComplete,steps=output,completedSteps=completed.Count,requestedSteps=steps.Length,
+        return JsonSerializer.Serialize(new{status,coverageComplete,warning=coverageComplete?null:"Pipeline coverage is incomplete; absence cannot be inferred from empty/zero results.",steps=output,completedSteps=completed.Count,requestedSteps=steps.Length,
             bytesRead=budget.Used,readByteLimit=MaxReadBytes,retainedBytes=retained,emittedResultBytes=emitted,
             coverage="Live read-only pipeline. References consume only returned pages. Scoped search reads whole selected files, not selected ranges. No atomic filesystem snapshot."},Json);
     }

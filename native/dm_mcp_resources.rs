@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 mod type_constant_paths;
+mod constant_format;
 use type_constant_paths::collect_type_constants;
 use dmm_tools::dmm::{Map,Coord3,Key,Prefab};
 use dmm_tools::dmi::{Metadata,State};
@@ -8,6 +9,17 @@ use std::collections::{BTreeMap,BTreeSet};
 use std::path::{Path,PathBuf};
 use std::io::{self,BufRead,Write};
 use sha2::{Digest,Sha256};
+
+fn evaluate(expression:&str)->Result<Value,String>{
+    if expression.is_empty()||expression.len()>4096{return Err("Expected a nonempty context-free DM expression of at most 4096 UTF-8 bytes".into());}
+    // This is the upstream context-free constant folder, not a VM or compiler run.
+    // No project variables, macros, proc invocation or environment lookup.
+    match dreammaker::constants::evaluate_str(dreammaker::Location::UNKNOWN,expression.as_bytes()){
+        Ok(c)=>Ok(json!({"evaluated":true,"value":constant_format::value(&c),"scope":"context_free","runtimeExecuted":false})),
+        Err(e)=>Ok(json!({"evaluated":false,"message":e.description(),"code":e.errortype(),
+            "scope":"context_free","runtimeExecuted":false}))
+    }
+}
 
 const MAX_FILE_BYTES:u64=64*1024*1024;
 const MAX_TILES:usize=4_000_000;
@@ -328,6 +340,9 @@ struct Cache{
 }
 impl Cache{
     fn query(&mut self,q:&Value)->Result<Value,String>{
+        if q["method"].as_str()==Some("const_eval"){
+            return evaluate(q["expression"].as_str().unwrap_or(""));
+        }
         let file=q["file"].as_str().ok_or("Missing file")?;
         let path=Path::new(file);
         if std::fs::metadata(path).map_err(|e|e.to_string())?.len()>MAX_FILE_BYTES{return Err("Resource file exceeds 64 MiB".into());}

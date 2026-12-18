@@ -1,5 +1,9 @@
 # Development progress
 
+## v0.1.199 real-project feedback — reliability and lightweight exploration (2026-12-18)
+
+Core #200 (50156161472) and BlueMoon (50156161386) failed compiling the new native navigation filter at 60b6e94 (Ref<Path> vs &Path). Fix the borrow. Add explicit MCP errors and stderr logging for repository search/pipeline validation, regex parser index/offset, incomplete coverage warnings, default DM-only unscoped pipeline search, emitted read text format retaining internal typed sections, literal subtree pruning, and resource-worker context-free constant folding with one shared bounded formatter. Added smoke regressions for these contracts and no semantic/LSP startup on cold constant evaluation. Operator observations are recorded in docs/repository-intelligence.md; no new performance measurements or reproduction of intermittent startup invocation failure. No local .NET/Rust toolchains available; CI verification pending.
+
 ## Repository intelligence — first implementation (2026-12-17)
 
 Agent feedback: broad repo exploration is the bottleneck, not more compiler analysis. Added bounded batch regex matching-line counts/context, glob inventory across extensions, multi-range UTF-8 plain-text source reads, and fixed read-only Git status/diff. Uses standard .NET Regex and FileSystemGlobbing 10.0.0; no semantic worker or arbitrary shell. Tests cover two patterns, file/directory counts, Unicode, multi-range, binary/traversal rejection, Git and worker independence. Explicit limitations: live reads/no snapshot, no .gitignore evaluation, UTF-8 only, fixed budgets; type-field projection and general typed composition still outstanding. Local toolchain unavailable; exact-SHA CI pending.

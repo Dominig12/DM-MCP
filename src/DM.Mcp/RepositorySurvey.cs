@@ -13,9 +13,11 @@ public sealed record RepositoryRange(
 
 // Shared per-pipeline budget. Charge bytes actually returned by the stream,
  // including files subsequently rejected as binary/invalid UTF-8.
-internal sealed class SurveyReadBudget(long limit)
+internal sealed class SurveyReadBudget
 {
-    internal long Remaining {get;private set;}=limit;
+    private readonly long limit;
+    internal SurveyReadBudget(long limit){this.limit=limit;Remaining=limit;}
+    internal long Remaining {get;private set;}
     internal long Used=>limit-Remaining;
     internal void Charge(int bytes)=>Remaining-=bytes;
 }
@@ -71,6 +73,11 @@ internal static class RepositorySurvey
     private static Inventory Walk(Workspace ws,string[]? include,string[]? exclude,CancellationToken token)
     {
         var matcher=Globs(include,exclude);
+        // Prune only explicit literal subtree excludes, never arbitrary wildcard rules.
+        // This avoids spending the walk budget on excluded generated data.
+        var excludedSubtrees=new HashSet<string>((exclude??[]).Select(p=>p.Replace('\\','/'))
+            .Where(p=>p.EndsWith("/**",StringComparison.Ordinal)&&p[..^3].IndexOfAny(new[]{'*','?','[',']'})<0)
+            .Select(p=>p[..^3]),OperatingSystem.IsWindows()?StringComparer.OrdinalIgnoreCase:StringComparer.Ordinal);
         var entries=new List<Entry>();
         var pending=new Stack<string>();
         RefactoringText.RejectLinkedPath(ws.Root);
@@ -93,7 +100,7 @@ internal static class RepositorySurvey
                         if((attributes&FileAttributes.ReparsePoint)!=0){skipped++;continue;}
                         if((attributes&FileAttributes.Directory)!=0)
                         {
-                            if(ExcludedDirectories.Contains(Path.GetFileName(full)))skipped++;
+                            if(ExcludedDirectories.Contains(Path.GetFileName(full))||excludedSubtrees.Contains(Relative(ws,full)))skipped++;
                             else pending.Push(full);
                             continue;
                         }
@@ -159,6 +166,7 @@ internal static class RepositorySurvey
             .Select(g=>new{path=g.Key,files=g.Count(),bytes=g.Sum(e=>e.Bytes)}).OrderBy(g=>g.path,StringComparer.Ordinal).ToArray();
         return Serialize(new{groupBy,filesMatched=inventory.Entries.Count,inventory.Examined,inventory.Skipped,inventory.Inaccessible,
             complete=!inventory.Truncated&&inventory.Inaccessible==0,truncated=inventory.Truncated,entries=Page(rows,offset,limit),
+            warning=inventory.Truncated||inventory.Inaccessible>0?"Incomplete inventory: file counts and byte totals are lower bounds. Narrow include/exclude globs (literal directory/** excludes skip subtrees); .gitignore is not evaluated.":null,
             coverage="Live workspace file inventory, not DME membership. Common metadata/dependency/build directories and links skipped; .gitignore is not evaluated. Directory groups contain matched files, not empty directories. No filesystem snapshot guarantee."});
     }
     private static async Task<TextFile> ReadText(string full,long maxBytes,CancellationToken token,SurveyReadBudget? budget=null)
@@ -295,7 +303,12 @@ internal static class RepositorySurvey
         _=Group("test",groupBy);
         if(mode!="count"&&sort=="count")sort="path";
         context=Math.Clamp(context,0,5);
-        var regex=patterns.Select(p=>new Regex(p,RegexOptions.CultureInvariant|(ignoreCase?RegexOptions.IgnoreCase:RegexOptions.None),TimeSpan.FromMilliseconds(50))).ToArray();
+        var regex=new Regex[patterns.Length];
+        for(int p=0;p<patterns.Length;p++)
+        {
+            try{regex[p]=new Regex(patterns[p],RegexOptions.CultureInvariant|(ignoreCase?RegexOptions.IgnoreCase:RegexOptions.None),TimeSpan.FromMilliseconds(50));}
+            catch(RegexParseException e){throw new ArgumentException($"patterns[{p}]: invalid regex at offset {e.Offset} ({e.Error}): {e.Message}",e);}
+        }
         if(files is not null&&(include is not null||exclude is not null))throw new ArgumentException("Explicit files cannot be combined with globs.");
         var inventory=files is null?Walk(ws,include,exclude,token):ExplicitFiles(ws,files,token);
         var counts=new Dictionary<(string,int),long>();
@@ -313,7 +326,7 @@ internal static class RepositorySurvey
             token.ThrowIfCancellationRequested();
             if(clock.Elapsed.TotalSeconds>25||bytes>=MaxScanBytes||budget?.Remaining==0){truncated=true;break;}
             if(entry.Bytes>MaxFileBytes){skippedText++;continue;}
-            if(entry.Bytes>MaxScanBytes-bytes){truncated=true;break;}
+            if(entry.Bytes>MaxScanBytes-bytes||budget is not null&&entry.Bytes>budget.Remaining){truncated=true;break;}
             TextFile source;
             // Charge attempted bytes even for invalid UTF-8 or binary files.
             bytes+=entry.Bytes;
@@ -373,9 +386,14 @@ internal static class RepositorySurvey
                 representedMatches,rangeBefore,rangeAfter,items=ranges},
             _=>new{total=matchTotal,offset=Math.Min((long)skip,matchTotal),nextOffset=end<matchTotal&&matches.Count>0?(long?)end:null,oversizedItem=matches.Count==0&&skip<matchTotal,items=matches}
         };
-        return Serialize(new{mode,groupBy,sort,patterns,patternTotals=totals,matchedFiles,filesRead,filesMatchedByGlob=inventory.Entries.Count,
+        bool incomplete=truncated||skippedText>0||inventory.Inaccessible>0;
+        return Serialize(new{mode,groupBy,sort,patterns,
+            scope=files is null?"globs":"explicit_files",effectiveInclude=files is null?(include is {Length:>0}?include:new[]{"**/*"}):null,
+            effectiveExclude=files is null?exclude:null,
+            warning=incomplete?"Incomplete search: counts are lower bounds, including zero matches. Narrow globs or exclude unsuitable files; do not conclude absence.":null,
+            patternTotals=totals,matchedFiles,filesRead,filesMatchedByGlob=inventory.Entries.Count,
             skippedText,scanBytes=bytes,regexTimeouts=timeouts,inventory.Examined,inventory.Skipped,inventory.Inaccessible,
-            truncated,complete=!truncated&&skippedText==0&&inventory.Inaccessible==0,countsAreLowerBounds=truncated||skippedText>0||inventory.Inaccessible>0,
+            truncated,complete=!incomplete,countsAreLowerBounds=incomplete,
             results,coverage="Counts matching lines per regex, not individual occurrences. Matches ordered by path, line and pattern index. Context before/after is adjacent source lines. Ranges mode expands selected matches from the same per-file read, merges adjacent/overlapping windows, and pages by represented match ordinal (not range count). UTF-8 only; common directories and links excluded, .gitignore not evaluated. Live reads, not a transactional snapshot."});
     }
     internal static async Task<string> Git(Workspace ws,string operation,bool staged,bool stat,string? file,CancellationToken token)

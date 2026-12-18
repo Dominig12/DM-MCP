@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Text.Json;
 using ModelContextProtocol.Server;
+using ModelContextProtocol.Protocol;
 
 public sealed record SubtypeFilter(string Field, string Op, JsonElement? Value = null);
 
@@ -144,9 +145,9 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> ListVariables(string path, string query = "", bool onlyConst = false, int offset = 0, int limit = 30, long? expectedRevision = null, CancellationToken cancellationToken = default)
         => workspace.Graph("var_list", path, query, onlyConst, offset, limit, cancellationToken, expectedRevision: expectedRevision);
 
-    [McpServerTool(Name = "dm_evaluate_constant"), Description("Evaluate a context-free DM constant expression using SpacemanDMM constant folding. No project macros, variable lookup, arbitrary proc execution or runtime state. Limited to 4096 UTF-8 bytes.")]
-    public Task<string> EvaluateConstant(string expression, CancellationToken cancellationToken = default)
-        => workspace.Graph("const_eval", "", expression, false, 0, 1, cancellationToken);
+    [McpServerTool(Name = "dm_evaluate_constant"), Description("Evaluate a context-free DM constant expression using SpacemanDMM constant folding in the lightweight resource worker, without starting the semantic tree. No project macros, variable lookup, arbitrary proc execution or runtime state. Limited to 4096 UTF-8 bytes.")]
+    public async Task<string> EvaluateConstant(string expression, CancellationToken cancellationToken = default)
+        => (await workspace.Resource(new {method="const_eval",expression},cancellationToken)).GetRawText();
 
     [McpServerTool(Name = "dm_get_type_context"), Description("Get actual semantic parent_type ancestry and paginated effective vars/procs. Own declarations and overrides first by default; declaredOnly selects own members including overrides, nameFilter is case-insensitive substring, includeBuiltins=false hides builtin effective locations, sort ownFirst or name. Uses retained native SpacemanDMM tree. Ancestry locations are retained tree anchors, not necessarily original declarations.")]
     public Task<string> Context(string path, int offset = 0, int limit = 30, long? expectedRevision = null, bool declaredOnly=false,string? nameFilter=null,bool includeBuiltins=false,string sort="ownFirst",CancellationToken cancellationToken = default)
@@ -446,15 +447,30 @@ public sealed class DmTools(Workspace workspace)
     public Task<string> Read(string? file=null,int startLine=1,int count=80,RepositoryRange[]? ranges=null,string format="text",CancellationToken cancellationToken=default)
         => RepositorySurvey.Read(workspace,file,startLine,count,ranges,format,cancellationToken);
 
+    // Explicit tool results preserve useful validation messages instead of SDK generic invocation errors.
+    private static async Task<CallToolResult> RepositoryResult(string name,Func<Task<string>> run,CancellationToken token)
+    {
+        try{return new CallToolResult{Content=[new TextContentBlock{Text=await run()}]};}
+        catch(OperationCanceledException) when(token.IsCancellationRequested){throw;}
+        catch(Exception e)
+        {
+            // Diagnostics must stay on stderr: stdout carries MCP frames.
+            Console.Error.WriteLine($"{name}: {e}");
+            var message=e is ArgumentException or IOException or UnauthorizedAccessException or InvalidOperationException or InvalidDataException
+                ?e.Message:$"Unexpected {e.GetType().Name}; see server stderr for details.";
+            return new CallToolResult{IsError=true,Content=[new TextContentBlock{Text=$"{name}: {message}"}]};
+        }
+    }
+
     [McpServerTool(Name = "dm_search_text"), Description("Batch regex survey across the repository: 1..8 .NET line regex patterns, include/exclude globs (e.g. **/*.dm), mode count, matches or ranges, groupBy file/directory/topDirectory, sort count/path, context 0..5 lines for matches. Ranges mode expands matches from the same per-file read, with rangeBefore/rangeAfter 0..100 (defaults 10/30), merges adjacent/overlapping windows, returns up to 16 ranges representing at most 100 matches; offset/limit refer to match ordinals. Pattern indices are zero-based. Count means matching lines. Bounded live UTF-8 scan; partial/lower-bound flags; no semantic worker.")]
-    public Task<string> SearchText(string[] patterns,string[]? include=null,string[]? exclude=null,string mode="count",string groupBy="file",string sort="count",bool ignoreCase=false,int context=0,int offset=0,int limit=100,int rangeBefore=10,int rangeAfter=30,CancellationToken cancellationToken=default)
-        => RepositorySurvey.Search(workspace,patterns,include,exclude,mode,groupBy,sort,ignoreCase,context,offset,limit,cancellationToken,rangeBefore,rangeAfter);
+    public Task<CallToolResult> SearchText(string[] patterns,string[]? include=null,string[]? exclude=null,string mode="count",string groupBy="file",string sort="count",bool ignoreCase=false,int context=0,int offset=0,int limit=100,int rangeBefore=10,int rangeAfter=30,CancellationToken cancellationToken=default)
+        => RepositoryResult("dm_search_text",()=>RepositorySurvey.Search(workspace,patterns,include,exclude,mode,groupBy,sort,ignoreCase,context,offset,limit,cancellationToken,rangeBefore,rangeAfter),cancellationToken);
 
-    [McpServerTool(Name = "dm_query_pipeline"), Description("Execute 1..4 typed read-only repository steps (list, search, read). One full workspace walk maximum. Use from to reference an earlier step's returned file/match/range page; maxInputs 1..16 bounds fanout, explicit files never become globs. Search defaults to matches in pipeline. Read takes ranges or from, before/count for match windows. Emit defaults to final step only. Shared 256 MiB read budget and bounded deadline/output; partial source pages and coverage are explicit. No arbitrary tool dispatch, writes, shell, semantic worker or snapshot guarantee.")]
-    public Task<string> QueryPipeline(RepositoryQueryStep[] steps,int timeoutSeconds=45,CancellationToken cancellationToken=default)
-        => RepositoryPipeline.Run(workspace,steps,timeoutSeconds,cancellationToken);
+    [McpServerTool(Name = "dm_query_pipeline"), Description("Execute 1..4 typed read-only repository steps (list, search, read). One full workspace walk maximum. Use from to reference an earlier step's returned file/match/range page; maxInputs 1..16 bounds fanout, explicit files never become globs. Search defaults to matches and standalone search defaults to **/*.dm (explicit **/* searches all extensions). Read takes ranges or from, before/count for match windows, format json (default) or text. Emit defaults to final step only. Shared 256 MiB read budget and bounded deadline/output; partial source pages and coverage are explicit. No arbitrary tool dispatch, writes, shell, semantic worker or snapshot guarantee.")]
+    public Task<CallToolResult> QueryPipeline(RepositoryQueryStep[] steps,int timeoutSeconds=45,CancellationToken cancellationToken=default)
+        => RepositoryResult("dm_query_pipeline",()=>RepositoryPipeline.Run(workspace,steps,timeoutSeconds,cancellationToken),cancellationToken);
 
-    [McpServerTool(Name = "dm_list_repository"), Description("Survey any workspace files by include/exclude globs, groupBy file/directory/topDirectory, with file counts and byte totals. Not restricted to DME or DM; no semantic worker. Common metadata/build/dependency folders and links skipped.")]
+    [McpServerTool(Name = "dm_list_repository"), Description("Survey any workspace files by include/exclude globs, groupBy file/directory/topDirectory, with file counts and byte totals. Not restricted to DME or DM; no semantic worker. Common metadata/build/dependency folders and links skipped; .gitignore is not evaluated. Explicit literal directory/** exclusions prune subtrees.")]
     public string ListRepository(string[]? include=null,string[]? exclude=null,string groupBy="file",int offset=0,int limit=100,CancellationToken cancellationToken=default)
         => RepositorySurvey.List(workspace,include,exclude,groupBy,offset,limit,cancellationToken);
 

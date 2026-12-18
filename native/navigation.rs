@@ -94,7 +94,7 @@ pub(super) fn search(ctx:&dm::Context,tree:&ObjectTree,pp:&PreprocessorIndex,q:&
         let Some(expected)=file else{return true;};
         if l.is_builtins()||l.file==dm::FileId::UNKNOWN{return false;}
         let actual=ctx.file_path(l.file);
-        let relative=root.as_ref().and_then(|r|actual.strip_prefix(r).ok()).unwrap_or(actual);
+        let relative=root.as_ref().and_then(|r|actual.strip_prefix(r).ok()).unwrap_or(&*actual);
         let actual=relative.to_string_lossy().replace('\\',"/");
         if cfg!(windows){actual.eq_ignore_ascii_case(expected)}else{actual==expected}
     };

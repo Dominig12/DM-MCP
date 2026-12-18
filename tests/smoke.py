@@ -95,6 +95,12 @@ try:
     assert row["line"]==2 and row["before"]==["Кириллица"],matched
     binary=call(1704,"dm_search_text",dict(patterns=["needle"],include=["survey/*.dat"]))
     assert binary["skippedText"]==1 and not binary["complete"] and binary["countsAreLowerBounds"],binary
+    assert "lower bounds" in binary["warning"] and "zero matches" in binary["warning"],binary
+    (root/"survey"/"generated").mkdir()
+    (root/"survey"/"generated"/"ignore.dm").write_text("needle\n",encoding="utf-8")
+    pruned=call(1790,"dm_list_repository",dict(include=["survey/**/*"],exclude=["survey/generated/**"]))
+    assert pruned["complete"] and pruned["filesMatched"]==5 and pruned["skipped"]>=1,pruned
+    shutil.rmtree(root/"survey"/"generated")
     page=call(1710,"dm_search_text",dict(patterns=["needle","other"],include=["survey/**/*.dm"],limit=1,offset=1))
     assert page["results"]["items"]==survey["results"]["items"][1:2] and page["patternTotals"]==survey["patternTotals"],page
     range_args=dict(patterns=["needle","other"],include=["survey/**/*.dm"],mode="ranges",rangeBefore=1,rangeAfter=1)
@@ -117,7 +123,7 @@ try:
     no_ranges=call(1775,"dm_search_text",dict(range_args,patterns=["nonexistent"]))
     assert no_ranges["results"]["total"]==0 and no_ranges["results"]["items"]==[] and not no_ranges["results"]["oversizedItem"],no_ranges
     invalid_window=request(1776,"tools/call",dict(name="dm_search_text",arguments=dict(range_args,rangeAfter=101)))
-    assert invalid_window.get("isError"),invalid_window
+    assert invalid_window.get("isError") and "rangeBefore and rangeAfter" in invalid_window["content"][0]["text"],invalid_window
     (root/"survey"/"many.txt").write_text(("hit\n\n")*20,encoding="utf-8")
     capped=call(1777,"dm_search_text",dict(patterns=["hit"],include=["survey/many.txt"],mode="ranges",rangeBefore=0,rangeAfter=0))
     assert capped["results"]["total"]==20 and capped["results"]["representedMatches"]==16 and capped["results"]["nextOffset"]==16,capped
@@ -143,7 +149,7 @@ try:
         dict(id="files",operation="list",include=["survey/**/*.dm"],limit=1,emit=True),
         dict(id="hits",operation="search",**{"from":"files"},patterns=["needle"],mode="count")]))
     assert scoped["status"]=="ok" and not scoped["coverageComplete"] and scoped["steps"][1]["sourceLimited"],scoped
-    assert scoped["steps"][1]["result"]["patternTotals"]==[2],scoped
+    assert scoped["steps"][1]["result"]["patternTotals"]==[2] and scoped["warning"] and scoped["steps"][1]["warning"] and scoped["steps"][1]["countsAreLowerBounds"],scoped
     empty=call(1782,"dm_query_pipeline",dict(steps=[
         dict(id="files",operation="list",include=["no-such-folder/**/*"]),
         dict(id="hits",operation="search",**{"from":"files"},patterns=["needle"]),
@@ -157,6 +163,20 @@ try:
         dict(id="read",operation="read",ranges=[dict(file="survey/b.dm",startLine=1,count=1)]),
         dict(id="search",operation="search",**{"from":"read"},patterns=["needle"],mode="count")]))
     assert chained["steps"][1]["result"]["patternTotals"]==[1],chained
+    default_scope=call(1791,"dm_query_pipeline",dict(steps=[dict(id="hits",operation="search",patterns=["Кириллица"])]))
+    default_result=default_scope["steps"][0]["result"]
+    assert default_result["effectiveInclude"]==["**/*.dm"] and all(row["file"].endswith(".dm") for row in default_result["results"]["items"]),default_scope
+    text_chain=call(1792,"dm_query_pipeline",dict(steps=[
+        dict(id="hits",operation="search",include=["survey/notes.md"],patterns=["needle"]),
+        dict(id="read",operation="read",**{"from":"hits"},before=1,count=2,format="text",emit=True),
+        dict(id="again",operation="search",**{"from":"read"},patterns=["Кириллица"],mode="count")]))
+    text_result=text_chain["steps"][1]["result"]
+    assert text_chain["coverageComplete"] and text_result["format"]=="text" and "1: Кириллица" in text_result["text"],text_chain
+    assert text_chain["steps"][2]["result"]["patternTotals"]==[1],text_chain
+    partial=call(1793,"dm_query_pipeline",dict(steps=[dict(id="hits",operation="search",include=["survey/*.dat"],patterns=["never"])]))
+    assert not partial["coverageComplete"] and partial["warning"] and partial["steps"][0]["result"]["patternTotals"]==[0],partial
+    all_scope=call(1794,"dm_query_pipeline",dict(steps=[dict(id="hits",operation="search",include=["**/*"],patterns=["Кириллица"])]))
+    assert all_scope["steps"][0]["result"]["effectiveInclude"]==["**/*"] and any(row["file"]=="survey/notes.md" for row in all_scope["steps"][0]["result"]["results"]["items"]),all_scope
     for invalid_steps in [
         [dict(id="x",operation="search",**{"from":"future"},patterns=["needle"])],
         [dict(id="x",operation="compile")],
@@ -168,8 +188,13 @@ try:
         assert rejected_pipeline.get("isError"),rejected_pipeline
     denied_path=call(1786,"dm_query_pipeline",dict(steps=[dict(id="read",operation="read",ranges=[dict(file="../dm-mcp.json")])]))
     assert denied_path["status"]=="error" and not denied_path["coverageComplete"],denied_path
-    bad_regex=request(1711,"tools/call",dict(name="dm_search_text",arguments=dict(patterns=["["])))
-    assert bad_regex.get("isError"),bad_regex
+    bad_regex=request(1711,"tools/call",dict(name="dm_search_text",arguments=dict(patterns=["needle","["])))
+    assert bad_regex.get("isError") and "patterns[1]" in bad_regex["content"][0]["text"] and "offset" in bad_regex["content"][0]["text"],bad_regex
+    bad_format=request(1795,"tools/call",dict(name="dm_query_pipeline",arguments=dict(steps=[
+        dict(id="read",operation="read",ranges=[dict(file="survey/b.dm")],format="xml")])))
+    assert bad_format.get("isError") and "format must be text or json" in bad_format["content"][0]["text"],bad_format
+    pipeline_regex=call(1796,"dm_query_pipeline",dict(steps=[dict(id="bad",operation="search",patterns=["["])]))
+    assert pipeline_regex["status"]=="error" and "patterns[0]" in pipeline_regex["steps"][0]["error"],pipeline_regex
     if os.name!="nt":
         (root/"survey"/"outside.md").symlink_to(config_file)
         linked=request(1712,"tools/call",dict(name="dm_read_source",arguments=dict(file="survey/outside.md")))
@@ -193,6 +218,14 @@ try:
     shutil.rmtree(root/"survey")
     after_survey=call(1709,"dm_get_performance",{})
     assert after_survey["processes"]["semanticWorker"] is None and after_survey["processes"]["languageServer"] is None,after_survey
+    cold_constant=call(1797,"dm_evaluate_constant",dict(expression="(1 << 5) | (1 << 8)"))
+    assert cold_constant["evaluated"] and cold_constant["value"]["data"]["value"]==288,cold_constant
+    cold_perf=call(1798,"dm_get_performance",{})
+    assert cold_perf["processes"]["semanticWorker"] is None and cold_perf["processes"]["languageServer"] is None,cold_perf
+    assert cold_perf["startup"]["semanticWorkerStarts"]==0 and cold_perf["startup"]["resourceWorkerStarts"]==1,cold_perf
+    assert cold_perf["processes"]["resourceWorker"]["pid"]>0,cold_perf
+    repeated=call(1799,"dm_evaluate_constant",dict(expression="1+2*3<<1"))
+    assert repeated["value"]["data"]["value"]==14 and call(1800,"dm_index_status",{})["resourceStarts"]==1,repeated
     result = call(5, "dm_search_symbols", dict(query="dm_mcp_probe"))
     assert result["total"] > 0, result
     tree = call(6, "dm_get_type", dict(path="/datum/dm_mcp_probe"))
@@ -489,6 +522,7 @@ try:
     stale_rename = call(264, "dm_prepare_rename", dict(file="probe.dm", line=rename_line, column=5, newName="dm_mcp_rename_collision", expectedRevision=rename["revision"]))
     assert "error" in stale_rename, stale_rename
     # Resource analysis uses real DMM/TGM parser and generated PNG/DMI metadata.
+    prior_resource_starts=call(1801,"dm_index_status",{})["resourceStarts"]
     map_info = call(270, "dm_get_map_info", dict(file="probe.dmm"))
     assert (map_info["width"], map_info["height"], map_info["levels"]) == (2, 2, 1), map_info
     assert map_info["tileCount"] == 4 and map_info["placedObjects"] == 12, map_info
@@ -515,7 +549,7 @@ try:
     cached = call(280, "dm_get_map_info", dict(file="probe_tgm.dmm"))
     assert cached["cache"]["hit"], cached
     before_resource = call(281, "dm_index_status", {})
-    assert before_resource["resourceStarts"] == 1, before_resource
+    assert before_resource["resourceStarts"] == prior_resource_starts+1, before_resource
     refs = call(282, "dm_find_resource_references", dict(query="probe.dmi", exact=True))
     assert any(v["kind"] == "proc_literal" and v["name"] == "dm_mcp_resource_probe" for v in refs["references"]["items"]), refs
     assert any(v["kind"] == "initial_value" and v["name"] == "resource_list" for v in refs["references"]["items"]), refs

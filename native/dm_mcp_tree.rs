@@ -6,6 +6,7 @@ mod semantic_ir;
 mod preprocessor_index;
 mod diagnostics;
 mod checker_reverse;
+mod constant_format;
 mod constant_values;
 mod resource_index;
 mod type_constant_paths;
@@ -556,9 +557,6 @@ fn query<'a>(ctx: &'a dm::Context, tree: &'a ObjectTree, q: &Value, errors: usiz
         let offset=q["offset"].as_u64().unwrap_or(0).min(u32::MAX as u64) as usize;
         let limit=q["limit"].as_u64().unwrap_or(30).clamp(1,100) as usize;
         return diagnostics.query(ctx,tree,q,offset,limit);
-    }
-    if method=="const_eval" {
-        return constant_values::evaluate(q["name"].as_str().unwrap_or(""));
     }
     if fatal {return Err("Fatal parse: inspect dm_get_diagnostics before semantic queries".into());}
     if method=="callgraph" {return diagnostics.call_graph(ctx,tree,q);}

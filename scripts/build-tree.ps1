@@ -134,9 +134,11 @@ dependencies = [
     Copy-Item (Join-Path $PSScriptRoot '../native/diagnostics.rs') (Join-Path $examples 'diagnostics.rs')
     Copy-Item (Join-Path $PSScriptRoot '../native/checker_reverse.rs') (Join-Path $examples 'checker_reverse.rs')
     Copy-Item (Join-Path $PSScriptRoot '../native/constant_values.rs') (Join-Path $examples 'constant_values.rs')
+    Copy-Item (Join-Path $PSScriptRoot '../native/constant_format.rs') (Join-Path $examples 'constant_format.rs')
     $resourceExamples = Join-Path $checkout 'crates/dmm-tools-cli/examples'
     New-Item -ItemType Directory -Force $resourceExamples | Out-Null
     Copy-Item (Join-Path $PSScriptRoot '../native/dm_mcp_resources.rs') (Join-Path $resourceExamples 'dm_mcp_resources.rs')
+    Copy-Item (Join-Path $PSScriptRoot '../native/constant_format.rs') (Join-Path $resourceExamples 'constant_format.rs')
     Copy-Item (Join-Path $PSScriptRoot '../native/type_constant_paths.rs') (Join-Path $resourceExamples 'type_constant_paths.rs')
     Copy-Item (Join-Path $PSScriptRoot '../native/type_constant_paths.rs') (Join-Path $examples 'type_constant_paths.rs')
     # Guard the pinned upstream DMM parser before dense-grid allocation.
