@@ -9,10 +9,18 @@ public sealed record SubtypeFilter(string Field, string Op, JsonElement? Value =
 public sealed class DmTools(Workspace workspace)
 {
     [McpServerTool(Name = "dm_workspace_info"), Description("Show the local DM workspace, DME candidates and configured executable names. No network access.")]
-    public string Info() => JsonSerializer.Serialize(new
+    public string Info()
+    {
+        var selection=DmeSelection.Inspect(workspace);
+        return JsonSerializer.Serialize(new
     {
         root = workspace.Root,
-        environments = Directory.GetFiles(workspace.Root, "*.dme").Select(Path.GetFileName),
+        environments = selection.Candidates,
+        selectedDme = selection.SelectedDme,
+        dmeSelection = selection.Source,
+        dmeError = selection.Error,
+        dmeCandidatesTruncated = selection.CandidatesTruncated,
+        dmeDiscoveryTruncated = selection.DiscoveryTruncated,
         langserver = workspace.Tool("dm-langserver", "DM_MCP_LANGSERVER"),
         dreamchecker = workspace.Tool("dreamchecker", "DM_MCP_DREAMCHECKER"),
         dreammaker = workspace.Tool(OperatingSystem.IsWindows() ? "dm" : "DreamMaker", "DM_MCP_DREAMMAKER"),
@@ -20,14 +28,23 @@ public sealed class DmTools(Workspace workspace)
         toolGroups = ToolGroups.Info(),
         buildBackend = ProjectBuild.HasSs13Pipeline(workspace) ? "ss13" : "dreammaker"
     });
+    }
 
     [McpServerTool(Name = "dm_get_project_config"), Description("Inspect effective startup settings and configuration source. Does not execute commands; build authorization remains environment-only.")]
-    public string ProjectConfig() => JsonSerializer.Serialize(new
+    public string ProjectConfig()
+    {
+        var selection=DmeSelection.Inspect(workspace);
+        return JsonSerializer.Serialize(new
     {
         root = workspace.Root,
         configFile = workspace.Options.ConfigFile,
-        selectedDme = workspace.Options.Dme,
-        dmeSelection = workspace.Options.Dme is null ? "automatic_root_discovery" : "explicit",
+        configuredDme = workspace.Options.Dme,
+        selectedDme = selection.SelectedDme,
+        dmeSelection = selection.Source,
+        dmeCandidates = selection.Candidates,
+        dmeError = selection.Error,
+        dmeCandidatesTruncated = selection.CandidatesTruncated,
+        dmeDiscoveryTruncated = selection.DiscoveryTruncated,
         maxIndexAgeSeconds = workspace.Options.MaxIndexAgeSeconds,
         editSettleMilliseconds = workspace.Options.EditSettleMilliseconds,
         defaultBuildProfile = workspace.Options.DefaultBuildProfile ?? "auto",
@@ -36,18 +53,19 @@ public sealed class DmTools(Workspace workspace)
         navigationBackend = workspace.Options.NavigationBackend,
         semanticResidency = workspace.Options.SemanticResidency,
             snapshotHashConcurrency = workspace.Options.SnapshotHashConcurrency,
-        lspEnvironment = "selected independently by SpacemanDMM.toml / root discovery; configure it to match DME"
+        lspEnvironment = "LSP uses SpacemanDMM.toml / root discovery; explicit DM_MCP_DME or dme overrides only host tools, so keep it consistent."
     });
+    }
 
     [McpServerTool(Name = "dm_get_performance"), Description("Snapshot host and worker CPU time, memory, initialization durations, invalidation counts and per-operation elapsed-time aggregates. No new workers started.")]
     public Task<string> Performance(CancellationToken cancellationToken = default)
         => workspace.Performance(cancellationToken);
 
-    [McpServerTool(Name = "dm_index_status"), Description("Get persistent semantic worker status, source revision, process ID and worker start count. Does not start a worker.")]
+    [McpServerTool(Name = "dm_index_status"), Description("Reconcile observed native input metadata and report worker status, source revision, process IDs, starts and freshness coverage. Includes edits made outside MCP; does not start a worker.")]
     public Task<string> IndexStatus(CancellationToken cancellationToken = default)
         => workspace.IndexStatus(false, cancellationToken);
 
-    [McpServerTool(Name = "dm_refresh_index"), Description("Invalidate and stop the semantic worker. The next semantic request rebuilds the index from disk.")]
+    [McpServerTool(Name = "dm_refresh_index"), Description("Force invalidation and stop retained semantic/resource workers, including when project selection is invalid. The next semantic request rebuilds from disk. Use after external edits that preserve file size and timestamps.")]
     public Task<string> Refresh(CancellationToken cancellationToken = default)
         => workspace.IndexStatus(true, cancellationToken);
 

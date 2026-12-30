@@ -60,6 +60,10 @@ jobs:
           if ($LASTEXITCODE) { throw 'Snapshot smoke test failed' }
           python tests/navigation.py (Join-Path $PWD 'dist/app/${{ matrix.exe }}')
           if ($LASTEXITCODE) { throw 'Native navigation smoke test failed' }
+          python tests/dme_selection.py (Join-Path $PWD 'dist/app/${{ matrix.exe }}')
+          if ($LASTEXITCODE) { throw 'DME selection regression failed' }
+          python tests/external_edits.py (Join-Path $PWD 'dist/app/${{ matrix.exe }}')
+          if ($LASTEXITCODE) { throw 'External edit freshness regression failed' }
       - name: Observation equivalence benchmark
         shell: pwsh
         run: |

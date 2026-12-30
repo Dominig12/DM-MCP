@@ -1138,7 +1138,13 @@ fn main() -> Result<(),Box<dyn std::error::Error>> {
     contain_to_parent();
     let arg=std::env::args().nth(1).ok_or("DME required")?;
     let mut ctx=dm::Context::default();
-    let dme=ctx.configure_from_dme(Path::new(&arg));
+    let argument=Path::new(&arg);
+    let absolute=if argument.is_absolute(){argument.to_path_buf()}else{std::env::current_dir()?.join(argument)};
+    let dme=ctx.configure_from_dme(&absolute);
+    let input_base=dme.parent().unwrap_or_else(||Path::new(".")).to_path_buf();
+    // Track the optional config even when absent so later creation invalidates
+    // the retained parse. The registry below includes observed external files.
+    let config_input=dme.parent().unwrap_or_else(||Path::new(".")).join("SpacemanDMM.toml");
     let (fatal,tree,preprocessor,history)=match dm::Preprocessor::new(&ctx,dme) {
         Ok(mut pp)=>{
             pp.enable_annotations();
@@ -1163,7 +1169,24 @@ fn main() -> Result<(),Box<dyn std::error::Error>> {
     let mut diagnostics=diagnostics::Diagnostics::new(&ctx,fatal);
     let stdout=io::stdout();
     let mut out=stdout.lock();
-    writeln!(out,"{}",json!({"ready":true,"fatalParse":fatal,"parseErrors":errors}))?;
+    let mut input_files=std::collections::BTreeSet::new();
+    let mut input_bytes=0usize;
+    let mut input_complete=true;
+    let mut add_input=|path:&Path|{
+        // The upstream include registry strips the selected DME directory.
+        let full=if path.is_absolute(){path.to_path_buf()}else{input_base.join(path)};
+        if full.is_dir(){return;} // The upstream registry also holds discovery directories.
+        let text=full.to_string_lossy().into_owned();
+        if input_files.contains(&text){return;}
+        if input_files.len()>=50_000||text.len()>32768||input_bytes+text.len()>2_000_000{
+            input_complete=false;return;
+        }
+        input_bytes+=text.len();input_files.insert(text);
+    };
+    ctx.files().for_each(&mut add_input);
+    add_input(&config_input);
+    writeln!(out,"{}",json!({"ready":true,"fatalParse":fatal,"parseErrors":errors,
+        "inputManifestVersion":1,"inputFiles":input_files,"inputFilesComplete":input_complete}))?;
     out.flush()?;
     let mut reverse = call_analysis::ReverseIndex::default();
     let mut resources = resource_index::ResourceIndex::default();

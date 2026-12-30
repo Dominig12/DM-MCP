@@ -1,5 +1,7 @@
 # DM-MCP — local agent handoff
 
+Current local batch (2026-12-30, based on 5671b0a): DME discovery honors root SpacemanDMM.toml, native inputs are reconciled before cached reuse including out-of-root/nested dependencies, and procedure search includes overrides/redefinitions. Windows build, framing, six suites, new DME/external-edit regressions, three-run observation equivalence and read-only current MOLOT native exploration passed; details/limits in DEVELOPMENT_PROGRESS.md. Source manifest version 1 requires current host and worker together. New remote/Linux CI remains pending; the historical baseline below predates this batch.
+
 Updated 2026-12-17. First reuse cut `5107d12` verified: [Core #185](https://github.com/Dominig12/DM-MCP/actions/runs/50131685625) Windows/Linux and [BlueMoon #172](https://github.com/Dominig12/DM-MCP/actions/runs/50131685651) all passed. Petgraph `6874ee4` verified: [Core #186](https://github.com/Dominig12/DM-MCP/actions/runs/50133811958) and [BlueMoon #173](https://github.com/Dominig12/DM-MCP/actions/runs/50133811972) passed. Third cut `496020f` verified: [Core #187](https://github.com/Dominig12/DM-MCP/actions/runs/50135402751) and [BlueMoon #174](https://github.com/Dominig12/DM-MCP/actions/runs/50135402538) passed. Fourth cut `b72008d` verified: [Core #188](https://github.com/Dominig12/DM-MCP/actions/runs/50137889836) and [BlueMoon #175](https://github.com/Dominig12/DM-MCP/actions/runs/50137889927) passed. Fifth cut `5c9bc8d` passed Core #189 and BlueMoon #176. Sixth cut `acd0466` verified: [Core #190](https://github.com/Dominig12/DM-MCP/actions/runs/50141748369) and [BlueMoon #177](https://github.com/Dominig12/DM-MCP/actions/runs/50141748492) passed; seventh cut graph/contract consolidation IMPLEMENTED, CI pending. Earlier baseline: `8209afd` / [v0.1.184](https://github.com/Dominig12/DM-MCP/releases/tag/v0.1.184), [Core #184](https://github.com/Dominig12/DM-MCP/actions/runs/50089483418) and [BlueMoon #171](https://github.com/Dominig12/DM-MCP/actions/runs/50089483452) passed.
 
 - 115 tools across 8 groups. Verify current HEAD/CI before acting; this is a dated baseline, not a claim about later commits.
@@ -32,7 +34,7 @@ Status legend: OPEN = not accepted, PARTIAL = existing implementation with gaps,
 
 **Explicit remaining P0-4 limits:** Linux kernel containment uses `PR_SET_PDEATHSIG=SIGKILL` only for native tree/resource workers; LSP/DAP adapters, managed DreamDaemon processes and controlled external commands on Linux still rely on their own stdin-EOF/exit handling rather than kernel-enforced forced-death cleanup. The host bounds individual worker/MCP frames, source/resource file sizes, pages, caches, analysis work and call concurrency, but exposes no cgroup, rlimit, global process-count or disk/memory quota for external tools; total pipelined non-tool MCP requests are bounded per line rather than by a global SDK queue quota, and uninterrupted kernel waits cannot be cancelled by the host.
 
-**Next batch:** repository intelligence first. Fix failed #200 Rust navigation build, then validate v0.1.199 field-feedback follow-up by exact integrated SHA. After this batch, repeat the cold/warm constant evaluation and search/pipeline tests on the same pinned station checkout; capture worker startup, RSS, scan bytes, result bytes and coverage. Investigate intermittent tool startup failures if still reproducible (include MCP client/server stderr, input shape and time since initialization); SDK pre-invocation binding failures may remain. Consider optional Git-aware inventory only after measuring literal subtree exclusions; .gitignore remains unsupported. See docs/repository-intelligence.md. Keep write safety independent.
+**Next batch:** run both remote workflows for the integrated external-edit batch when push is authorized, including the new regression scripts on Linux. Then measure cold/warm search and reconciliation costs on a pinned clean station checkout; compare task call counts, bytes, observed-input counts and coverage. Keep first-discovery/missing-external-input and LSP-only gaps explicit. Continue repository intelligence improvements from docs/repository-intelligence.md; keep refactoring write safety independent.
 
 ## Local validation (PowerShell 7, Windows x64)
 
@@ -58,6 +60,10 @@ foreach ($suite in @('smoke','runtime','debug','tool_groups','snapshots','naviga
     python "tests/$suite.py" $exe
     if ($LASTEXITCODE -ne 0) { throw "$suite failed" }
 }
+python tests/dme_selection.py $exe
+if ($LASTEXITCODE -ne 0) { throw 'DME selection regression failed' }
+python tests/external_edits.py $exe
+if ($LASTEXITCODE -ne 0) { throw 'External edit freshness regression failed' }
 python tests/benchmark_observations.py $exe --runs 3 --output dist/observation-benchmark.json
 if ($LASTEXITCODE -ne 0) { throw 'Observation equivalence failed' }
 ```

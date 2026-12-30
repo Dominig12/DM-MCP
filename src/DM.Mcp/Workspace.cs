@@ -31,6 +31,10 @@ public sealed class Workspace : IDisposable
     private readonly FileSystemWatcher watcher;
     private LspSession? worker;
     private GraphSession? graph;
+    private SourceInputState? graphInputs;
+    private string? graphDme;
+    private long sourceInputChecks;
+    private long sourceInputChanges;
     private GraphSession? resources;
     private int resourceStarts;
     private long graphRevision = -1;
@@ -77,17 +81,41 @@ public sealed class Workspace : IDisposable
         watcher.Error += (_, _) => { Interlocked.Increment(ref watcherErrors); OnEdit("watcher_error",null); };
         watcher.EnableRaisingEvents = true;
     }
-    private static bool Relevant(string path)
-        => Path.GetExtension(path).ToLowerInvariant() is ".dm" or ".dme" or ".dmm" or ".dmp" or ".dmf" or ".dms" or ".toml";
+    private bool Relevant(string path)
+        => Path.GetExtension(path).ToLowerInvariant() is ".dm" or ".dme" or ".dmm" or ".dmp" or ".dmf" or ".dms" or ".toml"
+            ||Volatile.Read(ref graphInputs)?.Contains(Path.GetFullPath(path))==true;
+    // Called under the workspace gate, before consulting a retained worker or
+    // returning its cache. The watcher is advisory, never the sole freshness check.
+    private void ReconcileGraphInputs(CancellationToken token)
+    {
+        if(graphInputs is null||graphRevision!=CurrentRevision)return;
+        var selected=Dme();
+        if(!string.Equals(selected,graphDme,OperatingSystem.IsWindows()?StringComparison.OrdinalIgnoreCase:StringComparison.Ordinal))
+        {
+            RecordInputChanges([selected]);return;
+        }
+        sourceInputChecks++;
+        RecordInputChanges(graphInputs.Changed(token));
+    }
+    private void RecordInputChanges(string[] paths)
+    {
+        if(paths.Length==0)return;
+        sourceInputChanges+=paths.Length;
+        if(paths.Length>100){OnEdit("input_reconciliation",null,watcherEvent:false);return;}
+        foreach(var path in paths)OnEdit("input_reconciliation",path,watcherEvent:false);
+    }
+    private object InputFreshness()=>new {mode="observed-input-metadata",observedInputs=graphInputs?.Count??0,
+        externalInputs=graphInputs?.ExternalCount??0,checks=sourceInputChecks,changedInputs=sourceInputChanges,
+        coverage="Native parsed inputs and optional sibling configuration are checked by path, existence, size, modification and creation time before reuse. Watcher events remain advisory. Same-metadata edits require dm_refresh_index. Newly discovered inputs are baselined after parsing; this is not a transactional byte snapshot. Missing unobserved external include candidates and optional LSP-only sessions are not reconciled."};
     private string? RelativeChange(string? full)
     {
         if(full is null)return null;
         return Path.GetRelativePath(Root,full).Replace('\\','/');
     }
-    private void OnEdit(string kind,string? full,string? old=null)
+    private void OnEdit(string kind,string? full,string? old=null,bool watcherEvent=true)
     {
         Interlocked.Exchange(ref lastEditTimestamp,Stopwatch.GetTimestamp());
-        Interlocked.Increment(ref watcherEvents);
+        if(watcherEvent)Interlocked.Increment(ref watcherEvents);
         lock(revisionLock)
         {
             var next=revision+1;
@@ -121,6 +149,7 @@ public sealed class Workspace : IDisposable
         await gate.WaitAsync(timeout.Token);
         try
         {
+            ReconcileGraphInputs(timeout.Token);
             if(graph is null||!graph.IsAlive||graphRevision<0)
                 return JsonSerializer.Serialize(new {error="No retained semantic snapshot. Run a graph query before editing to establish a baseline.",currentRevision=CurrentRevision});
             var baseline=graphRevision;
@@ -183,6 +212,7 @@ public sealed class Workspace : IDisposable
                     lastLanguageServerMs=lastLspInitMs,lastSemanticWorkerMs=lastGraphInitMs,lastResourceWorkerMs=lastResourceInitMs},
                 invalidation=new {watcherEvents=Interlocked.Read(ref watcherEvents),watcherErrors=Interlocked.Read(ref watcherErrors),
                     manualInvalidations=Interlocked.Read(ref manualInvalidations),editSettleMilliseconds=Options.EditSettleMilliseconds,maxIndexAgeSeconds=Options.MaxIndexAgeSeconds},
+                sourceInputFreshness=InputFreshness(),
                 cache=new {hits=cacheHits,entries=cache.Count,chargedChars=cache.ChargedChars,graphHits=graphCacheHits,graphMisses=graphCacheMisses,graphEntries=graphCache.Count,graphChargedChars=graphCache.ChargedChars,backend="MemoryCache"},
                 operations=metrics.Snapshot(),
                 coverage="Process snapshots are OS-reported cumulative CPU time and current/peak memory, not sampled CPU utilization. Operations include gate waiting and worker initialization; faulted counts exceptions, not tool-level diagnostic results."
@@ -196,6 +226,7 @@ public sealed class Workspace : IDisposable
         try
         {
             if (refresh) { Invalidate(); DropWorker(); DropGraph(); DropResources(); }
+            else ReconcileGraphInputs(token);
             return JsonSerializer.Serialize(new {
                 revision = Interlocked.Read(ref revision), indexedRevision, workerStarts = starts,
                 semanticRequests = requests, cacheHits, cacheEntries = cache.Count, cacheChargedChars=cache.ChargedChars, workerPid = worker?.Pid, dirty = worker is null || !worker.IsAlive || indexedRevision != Interlocked.Read(ref revision) || DateTime.UtcNow - lastStartUtc >= MaxIndexAge,
@@ -203,6 +234,7 @@ public sealed class Workspace : IDisposable
                 graphCacheHits, graphCacheMisses, graphCacheEntries=graphCache.Count, graphCacheChargedChars=graphCache.ChargedChars, cacheBackend="MemoryCache",
                 graphStarts, snapshotParseStarts, graphRevision, graphDirty = graph is null || !graph.IsAlive || graphRevision != Interlocked.Read(ref revision) || DateTime.UtcNow - graphStartedUtc >= MaxIndexAge,
                 resourceStarts, resourceAlive = resources is not null && resources.IsAlive,
+                sourceInputFreshness=InputFreshness(),
                 mode = "persistent-worker/full-reparse-on-invalidation"
             });
         }
@@ -229,6 +261,7 @@ public sealed class Workspace : IDisposable
     }
     private async Task<LspSession> GetWorker(CancellationToken token)
     {
+        ReconcileGraphInputs(token);
         var current = Interlocked.Read(ref revision);
         if (worker is not null && worker.IsAlive && indexedRevision == current && DateTime.UtcNow - lastStartUtc < MaxIndexAge)
             return worker;
@@ -334,6 +367,8 @@ public sealed class Workspace : IDisposable
         graph?.Dispose();
         graph = null;
         graphRevision = -1;
+        graphInputs=null;
+        graphDme=null;
         graphCache.Clear();
     }
     public Task<string> Graph(string method, string path, string? name, bool direct, int offset, int limit, CancellationToken token, int? definitionIndex = null, int depth = 2, string? severity = null, string? code = null, int timeoutSeconds = 300, long? expectedRevision = null, bool includeVirtual = false, string[]? fields = null, string? fieldScope = null, SubtypeFilter[]? filters = null, string? sortField = null, bool descending = false, string? subtypeMode = null, string? groupField = null, string? aggregateField = null,bool compact=false)
@@ -358,6 +393,7 @@ public sealed class Workspace : IDisposable
                 workerRecoveryAttempted=true,recovery="The failed worker was discarded. A later request starts a fresh worker."});
             for (int attempt = 0; attempt < 2; attempt++)
             {
+                ReconcileGraphInputs(timeout.Token);
                 var current = Interlocked.Read(ref revision);
                 if (expectedRevision.HasValue && expectedRevision.Value != current)
                     return JsonSerializer.Serialize(new { error = "Index changed; restart pagination.", revision = current });
@@ -367,12 +403,27 @@ public sealed class Workspace : IDisposable
                     current = Interlocked.Read(ref revision);
                     if (expectedRevision.HasValue && expectedRevision.Value != current)
                         return JsonSerializer.Serialize(new { error = "Index changed; restart pagination.", revision = current });
+                    var knownInputs=graphInputs?.Recapture(Root,timeout.Token);
                     DropGraph();
                     if(Options.SemanticResidency=="single"&&worker is not null){DropWorker();residencyEvictions++;}
                     var started = Stopwatch.GetTimestamp();
-                    graph = new GraphSession(StartInfo(Tool("dm-mcp-tree", "DM_MCP_TREE"), [Dme()]));
+                    var selectedDme=Dme();
+                    graph = new GraphSession(StartInfo(Tool("dm-mcp-tree", "DM_MCP_TREE"), [selectedDme]));
                     graphStarts++;
-                    try { await graph.Initialize(timeout.Token); }
+                    try
+                    {
+                        await graph.Initialize(timeout.Token);
+                        graphInputs=SourceInputState.Capture(graph.Initialization,Root,timeout.Token);
+                        if(knownInputs is not null)
+                        {
+                            var changedDuringParse=graphInputs.ChangedSince(knownInputs);
+                            if(changedDuringParse.Length>0)
+                            {
+                                RecordInputChanges(changedDuringParse);
+                                DropGraph();continue;
+                            }
+                        }
+                    }
                     catch(Exception e) when(IsTransientWorkerQueryFailure(e)&&!timeout.Token.IsCancellationRequested)
                     {
                         DropGraph();
@@ -381,6 +432,7 @@ public sealed class Workspace : IDisposable
                         continue;
                     }
                     graphRevision = current;
+                    graphDme=selectedDme;
                     graphStartedUtc = DateTime.UtcNow;
                     lastGraphInitMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
                 }
@@ -412,6 +464,7 @@ public sealed class Workspace : IDisposable
                     attempt=Math.Max(0,attempt-1);
                     continue;
                 }
+                ReconcileGraphInputs(timeout.Token);
                 if (current != Interlocked.Read(ref revision)) continue;
                 if (answer.TryGetProperty("error", out var error))
                     return JsonSerializer.Serialize(new { error = error.GetString(), revision = current });
@@ -456,13 +509,18 @@ public sealed class Workspace : IDisposable
         GraphSession? fresh=null;
         try
         {
+            ReconcileGraphInputs(timeout.Token);
             if(CurrentRevision!=expectedRevision)throw new InvalidOperationException("Workspace changed before snapshot parse.");
+            var knownInputs=graphInputs?.Recapture(Root,timeout.Token);
             DropGraph();
             if(Options.SemanticResidency=="single"&&worker is not null){DropWorker();residencyEvictions++;}
             var started=Stopwatch.GetTimestamp();
-            fresh=new GraphSession(StartInfo(executable,[Dme()]));
+            var selectedDme=Dme();
+            fresh=new GraphSession(StartInfo(executable,[selectedDme]));
             snapshotParseStarts++;
             await fresh.Initialize(timeout.Token);
+            var freshInputs=SourceInputState.Capture(fresh.Initialization,Root,timeout.Token);
+            if(knownInputs is not null)RecordInputChanges(freshInputs.ChangedSince(knownInputs));
             var initMs=Stopwatch.GetElapsedTime(started).TotalMilliseconds;
             var parsedUtc=DateTime.UtcNow;
             // Publish only after the caller has verified the fresh projection
@@ -470,9 +528,12 @@ public sealed class Workspace : IDisposable
             void Adopt()
             {
                 timeout.Token.ThrowIfCancellationRequested();
+                RecordInputChanges(freshInputs.Changed(timeout.Token));
                 if(CurrentRevision!=expectedRevision||fresh is null||!fresh.IsAlive)
                     throw new InvalidOperationException("Workspace or worker changed before adoption.");
                 graph=fresh;
+                graphInputs=freshInputs;
+                graphDme=selectedDme;
                 fresh=null;
                 graphRevision=expectedRevision;
                 graphStartedUtc=parsedUtc;
@@ -634,11 +695,9 @@ public sealed class Workspace : IDisposable
     }
     public string Dme()
     {
-        var explicitPath = Options.Dme;
-        if (!string.IsNullOrWhiteSpace(explicitPath))
-            return FileInRoot(explicitPath, ".dme");
-        var files = Directory.GetFiles(Root, "*.dme", SearchOption.TopDirectoryOnly);
-        return files.Length == 1 ? files[0] : throw new InvalidOperationException("Set DM_MCP_DME to select one .dme; for LSP with multiple environments configure SpacemanDMM.toml.");
+        var selection=DmeSelection.Inspect(this);
+        return selection.SelectedDme is not null?FileInRoot(selection.SelectedDme,".dme"):
+            throw new DmeSelectionException(selection);
     }
     public string FileInRoot(string path, string extension, bool requireExisting=true)
     {
@@ -864,6 +923,8 @@ public sealed class Workspace : IDisposable
                 if (expectedRevision.HasValue && expectedRevision.Value != Interlocked.Read(ref revision))
                     throw new InvalidOperationException("Index changed; restart pagination using the new revision.");
                 var lsp = await GetWorker(timeout.Token);
+                if (expectedRevision.HasValue && expectedRevision.Value != Interlocked.Read(ref revision))
+                    throw new InvalidOperationException("Index changed; restart pagination using the new revision.");
                 string? key = document is null && (method is "workspace/symbol" or "experimental/dreammaker/objectTree2")
                     ? method + "\n" + JsonSerializer.Serialize(parameters) : null;
                 if (key is not null && cache.TryGetValue(key, out var cached) && indexedRevision == Interlocked.Read(ref revision))

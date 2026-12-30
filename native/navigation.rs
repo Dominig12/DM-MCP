@@ -154,9 +154,14 @@ pub(super) fn search(ctx:&dm::Context,tree:&ObjectTree,pp:&PreprocessorIndex,q:&
                 if matches!(mode,"all"|"proc"){
                     let mut names:Vec<_>=ty.procs.keys().collect();names.sort_by(|a,b|a.as_str().cmp(b.as_str()));
                     for name in names{
-                        if let Some(decl)=ty.procs.get(name.as_str()).and_then(|v|v.declaration.as_ref()){
-                            if matches(name.as_str())&&file_matches(decl.location){page.add(||project(json!({"name":name.to_string(),"kind":proc_kind(ty,name.as_str()),
-                                "containerName":ty.path,"location":location(ctx,decl.location),"symbolType":"proc","definitionIndex":0,"symbolId":proc_id(&ty.path,name.as_str(),0)})));}
+                        if !matches(name.as_str()){continue;}
+                        if let Some(proc)=ty.procs.get(name.as_str()){
+                            // Overrides have no declaration of their own. Each owned
+                            // definition still has a distinct source location and ID.
+                            for (index,value) in proc.value.iter().enumerate(){
+                                if file_matches(value.location){page.add(||project(json!({"name":name.to_string(),"kind":proc_kind(ty,name.as_str()),
+                                    "containerName":ty.path,"location":location(ctx,value.location),"symbolType":"proc","definitionIndex":index,"symbolId":proc_id(&ty.path,name.as_str(),index)})));}
+                            }
                         }
                     }
                 }
@@ -169,6 +174,6 @@ pub(super) fn search(ctx:&dm::Context,tree:&ObjectTree,pp:&PreprocessorIndex,q:&
     result["directOnly"]=json!(direct);
     result["compact"]=json!(compact);
     result["fileFilter"]=json!(file);
-    result["coverage"]=json!("Type path prefix/directOnly use lexical slash segments, not semantic inheritance. File filter uses retained declaration/type anchor location; reopened type locations may differ.");
+    result["coverage"]=json!("Type path prefix/directOnly use lexical slash segments, not semantic inheritance. Procedures include each owned definition and override, without duplicating inherited-only members. File filter uses procedure-definition locations and retained variable-declaration/type anchors; reopened type locations may differ.");
     Ok(result)
 }

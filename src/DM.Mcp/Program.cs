@@ -31,6 +31,14 @@ builder.Services.AddMcpServer()
                 using var linked=CancellationTokenSource.CreateLinkedTokenSource(token,shutdown.Token);
                 return await next(context,linked.Token);
             }
+            catch(DmeSelectionException error)
+            {
+                Console.Error.WriteLine(error.Message);
+                return new CallToolResult {
+                    IsError=true,
+                    Content=[new TextContentBlock { Text=error.ToJson() }]
+                };
+            }
             finally{admissions.Release();}
         }))
     .WithStreamServerTransport(new CancellationObservingStream(Console.OpenStandardInput(),shutdown,inputLimit),Console.OpenStandardOutput());

@@ -6,7 +6,13 @@ reference_cache = "--reference-cache" in sys.argv[3:]
 native_navigation = "--native-navigation" in sys.argv[3:] or reference_cache
 semantic_only = "--semantic-only" in sys.argv[3:] or native_navigation
 compile_only = "--compile-only" in sys.argv[3:]
+auto_dme = "--auto-dme" in sys.argv[3:]
+expected_byond = next((arg.split("=", 1)[1] for arg in sys.argv[3:]
+                       if arg.startswith("--expected-byond=")), "516.1689")
 env = dict(os.environ, DM_MCP_ROOT=str(root), DM_MCP_DME="tgstation.dme", DM_MCP_ALLOW_BUILD="0" if semantic_only else "1")
+if auto_dme:
+    env.pop("DM_MCP_DME", None)
+    env.pop("DM_MCP_CONFIG", None)
 storage = tempfile.TemporaryDirectory(prefix="dm-mcp-bluemoon-cache-") if reference_cache else None
 if storage is not None:
     env["DM_MCP_REFERENCE_CACHE_DIR"] = storage.name
@@ -44,7 +50,7 @@ try:
     send(dict(method="notifications/initialized"))
     plan = call(2, "dm_build_info", {})
     assert plan["backend"] == "ss13" and plan["profile"] == "low-memory", plan
-    assert plan["dependencies"]["BYOND"] == "516.1689", plan
+    assert plan["dependencies"]["BYOND"] == expected_byond, plan
     print("Build plan:", plan, flush=True)
     if not semantic_only:
         build = call(3, "dm_compile", dict(profile="low-memory", timeoutSeconds=1800), timeout=1860)
@@ -62,6 +68,19 @@ try:
         assert context["ancestry"][0]["path"]=="/datum/controller/subsystem",context
         assert call(43,"dm_get_type",dict(path="/datum/controller/subsystem",limit=10))==tree
         source_file=tree["location"]["file"]
+        if auto_dme:
+            config=call(400,"dm_get_project_config",{})
+            assert config["selectedDme"]=="tgstation.dme",config
+            print("BlueMoon automatic DME selection:",config,flush=True)
+        relative_source=Path(source_file)
+        if relative_source.is_absolute():
+            relative_source=relative_source.relative_to(root)
+        relative_source=relative_source.as_posix()
+        needle="/datum/controller/subsystem"
+        expected_lines=sum(needle in line for line in (root/relative_source).read_text(encoding="utf-8-sig").splitlines())
+        survey=call(401,"dm_search_text",dict(patterns=[needle],include=[relative_source],mode="count",ignoreCase=False))
+        assert survey["complete"] and survey["patternTotals"]==[expected_lines],survey
+        print("BlueMoon source search parity:",relative_source,expected_lines,flush=True)
         doc=call(46,"dm_document_symbols",dict(file=source_file,limit=10))
         assert doc["backend"]=="native" and doc["total"]>0,doc
         print("BlueMoon native document annotations:",doc["annotationCount"],"symbols:",doc["total"],flush=True)

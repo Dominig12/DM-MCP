@@ -133,6 +133,12 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         fixture.write("#define ORIGIN_WRAP(a,b) ((a)+(b)+(b))\n/proc/origin_argument_probe()\n    return ORIGIN_WRAP(11, (22+3))\n#undef ORIGIN_WRAP\n#define ORIGIN_WRAP(left,right) ((left)+(left)+(right))\n/proc/origin_argument_redefined()\n    return ORIGIN_WRAP(44,55)\n#define ORIGIN_BRACKET(a,b,c) (1)\n/proc/origin_argument_bracket()\n    return ORIGIN_BRACKET([1, 2], 3)\n#define ORIGIN_STRINGIFY(x) #x\n#define ORIGIN_PASTE(x,y) x ## y\n")
     with (root/"other.dm").open("a",encoding="utf-8") as fixture:
         fixture.write("#define ORIGIN_GRAPH_LEAF 7\n#define ORIGIN_GRAPH_MIDDLE ORIGIN_GRAPH_LEAF\n#define ORIGIN_GRAPH_ROOT(x) (ORIGIN_GRAPH_MIDDLE+(x))\n#define ORIGIN_GRAPH_SHADOW(ORIGIN_GRAPH_LEAF) ORIGIN_GRAPH_LEAF\n#define ORIGIN_GRAPH_CYCLE_A ORIGIN_GRAPH_CYCLE_B\n#define ORIGIN_GRAPH_CYCLE_B ORIGIN_GRAPH_CYCLE_A\n/proc/origin_graph_use()\n    return ORIGIN_GRAPH_ROOT(1) + ORIGIN_GRAPH_LEAF\n")
+    # Search must retain each same-owner definition and inherited override,
+    # including definitions outside the original declaration's source file.
+    with (root/"probe.dm").open("a",encoding="utf-8") as fixture:
+        fixture.write("/datum/search_definition_base\n    proc/search_definition_action()\n        return 1\n")
+    with (root/"other.dm").open("a",encoding="utf-8") as fixture:
+        fixture.write("/datum/search_definition_base/search_definition_action()\n    return 2\n/datum/search_definition_child\n    parent_type = /datum/search_definition_base\n    search_definition_action()\n        return 3\n/datum/search_definition_inherited\n    parent_type = /datum/search_definition_base\n")
     # Deliberately test both physical newline encodings on each OS, not
     # only Python's platform default. Preserve all other fixture bytes.
     other_path=root/"other.dm"
@@ -235,6 +241,22 @@ with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory() as jou
         scoped_search=call("dm_search_symbols",query="var/probe_value",matchMode="exact",file="probe.dm",compact=True)
         assert scoped_search["total"]==1 and scoped_search["items"][0]["containerName"]=="/datum/probe",scoped_search
         assert scoped_search["items"][0]["file"].replace("\\","/").endswith("probe.dm"),scoped_search
+        definitions=call("dm_search_symbols",query="proc/search_definition_action",matchMode="exact",limit=100)
+        assert definitions["total"]==3,definitions
+        assert [(v["containerName"],v["definitionIndex"]) for v in definitions["items"]]==[("/datum/search_definition_base",0),("/datum/search_definition_base",1),("/datum/search_definition_child",0)],definitions
+        assert len({v["symbolId"] for v in definitions["items"]})==3,definitions
+        for owner in ("/datum/search_definition_base","/datum/search_definition_child"):
+            owned=call("dm_get_type",path=owner,limit=100)["procs"]
+            assert [(v["symbolId"],v["location"]) for v in definitions["items"] if v["containerName"]==owner]==[(v["symbolId"],v["location"]) for v in owned if v["name"]=="search_definition_action"],(definitions,owned)
+        for source,count in (("probe.dm",1),("other.dm",2),("inactive.dm",0)):
+            filtered=call("dm_search_symbols",query="proc/search_definition_action",matchMode="exact",file=source,limit=100)
+            assert filtered["total"]==count and filtered["items"]==[v for v in definitions["items"] if Path(v["location"]["file"]).name==source],filtered
+        compact_definitions=call("dm_search_symbols",query="proc/search_definition_action",matchMode="exact",compact=True,limit=100)
+        assert [(v["symbolId"],v["file"],v["line"],v["column"]) for v in compact_definitions["items"]]==[(v["symbolId"],v["location"]["file"],v["location"]["line"],v["location"]["column"]) for v in definitions["items"]],compact_definitions
+        for cursor in range(4):
+            definition_page=call("dm_search_symbols",query="proc/search_definition_action",matchMode="exact",offset=cursor,limit=1,expectedRevision=definitions["revision"])
+            assert definition_page["total"]==3 and definition_page["items"]==definitions["items"][cursor:cursor+1],definition_page
+            assert definition_page["nextOffset"]==(cursor+1 if cursor<2 else None),definition_page
         status=call("dm_index_status")
         assert status["graphStarts"]==1 and status["workerStarts"]==0 and status["graphCacheHits"]>=1,status
         perf=call("dm_get_performance")
