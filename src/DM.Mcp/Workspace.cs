@@ -1,13 +1,17 @@
 using System.Diagnostics;
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 
 public sealed class Workspace : IDisposable
 {
+    // Protocol text, never HTML. Keep Unicode and nested symbol IDs readable.
+    private static readonly JsonSerializerOptions GraphText=new(){Encoder=JavaScriptEncoder.UnsafeRelaxedJsonEscaping};
     internal WorkspaceOptions Options { get; } = WorkspaceOptions.Load();
     public string Root => Options.Root;
     internal long CurrentRevision => Interlocked.Read(ref revision);
     private readonly OperationMetrics metrics = new();
+    internal QueryMetrics Usage { get; } = new();
     internal SourceSnapshots Snapshots { get; }
     internal ReferenceShardStore ShardStore { get; }
     internal BuildArtifacts Builds { get; }
@@ -96,6 +100,12 @@ public sealed class Workspace : IDisposable
         }
         sourceInputChecks++;
         RecordInputChanges(graphInputs.Changed(token));
+    }
+    internal async Task CheckObservedInputs(CancellationToken token)
+    {
+        await gate.WaitAsync(token);
+        try { ReconcileGraphInputs(token); }
+        finally { gate.Release(); }
     }
     private void RecordInputChanges(string[] paths)
     {
@@ -481,7 +491,7 @@ public sealed class Workspace : IDisposable
                     return CacheGraphResult(cacheKey,raw);
                 var data=JsonSerializer.Deserialize<Dictionary<string,JsonElement>>(raw)!;
                 data["revision"]=JsonSerializer.SerializeToElement(current);
-                return CacheGraphResult(cacheKey,JsonSerializer.Serialize(data));
+                return CacheGraphResult(cacheKey,JsonSerializer.Serialize(data,GraphText));
             }
             throw new InvalidOperationException("Workspace changed during graph analysis; retry after edits settle.");
         }

@@ -25,6 +25,7 @@ public sealed class DmTools(Workspace workspace)
         dreamchecker = workspace.Tool("dreamchecker", "DM_MCP_DREAMCHECKER"),
         dreammaker = workspace.Tool(OperatingSystem.IsWindows() ? "dm" : "DreamMaker", "DM_MCP_DREAMMAKER"),
         buildEnabled = Environment.GetEnvironmentVariable("DM_MCP_ALLOW_BUILD") == "1",
+        toolMode = ToolGroups.Mode,
         toolGroups = ToolGroups.Info(),
         buildBackend = ProjectBuild.HasSs13Pipeline(workspace) ? "ss13" : "dreammaker"
     });
@@ -49,6 +50,7 @@ public sealed class DmTools(Workspace workspace)
         editSettleMilliseconds = workspace.Options.EditSettleMilliseconds,
         defaultBuildProfile = workspace.Options.DefaultBuildProfile ?? "auto",
         buildEnabled = Environment.GetEnvironmentVariable("DM_MCP_ALLOW_BUILD") == "1",
+        toolMode = ToolGroups.Mode,
         toolGroups = ToolGroups.Info(),
         navigationBackend = workspace.Options.NavigationBackend,
         semanticResidency = workspace.Options.SemanticResidency,
@@ -57,9 +59,9 @@ public sealed class DmTools(Workspace workspace)
     });
     }
 
-    [McpServerTool(Name = "dm_get_performance"), Description("Snapshot host and worker CPU time, memory, initialization durations, invalidation counts and per-operation elapsed-time aggregates. No new workers started.")]
-    public Task<string> Performance(CancellationToken cancellationToken = default)
-        => workspace.Performance(cancellationToken);
+    [McpServerTool(Name = "dm_get_performance"), Description("Host CPU, memory, workers and timings. view=usage ranks client calls, steps ranks raw dm_query operations by calls/bytes/errors/time. Session aggregates only, no source text.")]
+    public Task<string> Performance(string view="host",string sort="calls",int offset=0,int limit=10,CancellationToken cancellationToken = default)
+        => view=="host" ? workspace.Performance(cancellationToken) : Task.FromResult(workspace.Usage.Snapshot(view,sort,offset,limit));
 
     [McpServerTool(Name = "dm_index_status"), Description("Reconcile observed native input metadata and report worker status, source revision, process IDs, starts and freshness coverage. Includes edits made outside MCP; does not start a worker.")]
     public Task<string> IndexStatus(CancellationToken cancellationToken = default)

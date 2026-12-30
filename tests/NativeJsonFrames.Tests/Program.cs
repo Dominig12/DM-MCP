@@ -128,6 +128,7 @@ try
 }
 finally{Environment.SetEnvironmentVariable("DM_MCP_MAX_CONCURRENT_TOOL_CALLS",concurrentPrevious);}
 Console.WriteLine("Native JSON frame regression checks passed.");
+ExploreTablesTests.Run();
 
 sealed class ChunkedStream(byte[] data,int chunk):MemoryStream(data)
 {

@@ -15,6 +15,11 @@ internal static class ToolGroups
         ["profile"]=["dm_profile_coverage","dm_profile_read","dm_profile_compare"],
         ["semantic"]=["dm_search_symbols","dm_get_type","dm_get_var_context","dm_list_variables","dm_evaluate_constant","dm_get_type_context","dm_get_proc_context","dm_get_procedure_summary","dm_prepare_type_move","dm_prepare_type_move_text_plan","dm_prepare_type_move_patch","dm_apply_type_move_patch","dm_get_type_move_dependencies","dm_get_type_move_expressions","dm_get_type_move_constants","dm_get_type_move_map_references","dm_prepare_signature_change","dm_prepare_signature_patch","dm_apply_signature_patch","dm_get_control_flow","dm_get_dispatch_targets","dm_get_callees","dm_get_callers","dm_get_call_graph","dm_get_change_impact","dm_find_subtypes","dm_find_overrides","dm_document_symbols","dm_get_definition","dm_prepare_rename","dm_prepare_rename_patch","dm_validate_rename_patch","dm_apply_rename_patch","dm_apply_rename_transaction","dm_refactor_rollback","dm_refactor_recovery_status","dm_refactor_recovery_discard","dm_find_references","dm_find_symbol_references","dm_export_reference_shard","dm_hover","dm_find_implementations","dm_list_procedures"],
     };
+    private static readonly HashSet<string> Declared=Groups.Values.SelectMany(names=>names).ToHashSet(StringComparer.Ordinal);
+    internal static bool KnownOperation(string name)=>Declared.Contains(name);
+    internal static string? ExplorationName(System.Text.Json.JsonElement name)
+        =>name.ValueKind==System.Text.Json.JsonValueKind.String?Exploration.FirstOrDefault(op=>name.ValueEquals(op)):null;
+
     private static string[] Selection()
     {
         var raw=Environment.GetEnvironmentVariable("DM_MCP_TOOL_GROUPS");
@@ -23,11 +28,39 @@ internal static class ToolGroups
             throw new ArgumentException("DM_MCP_TOOL_GROUPS: use all or comma-separated "+string.Join(", ",Groups.Keys));
         return selected;
     }
+    // Only these operations may be reached through dm_query. Never infer access from a
+    // prefix, a group, a tool annotation or an operator's write permissions.
+    private static readonly HashSet<string> Exploration = new(StringComparer.Ordinal)
+    {
+        "dm_workspace_info", "dm_get_project_config", "dm_get_performance", "dm_index_status",
+        "dm_read_source", "dm_search_text", "dm_list_repository", "dm_query_pipeline",
+        "dm_list_project_files", "dm_get_file_dependencies", "dm_get_index_changes",
+        "dm_preprocessor_info", "dm_find_macros", "dm_get_macro", "dm_get_macro_dependencies",
+        "dm_find_macro_uses", "dm_get_includes", "dm_get_source_origin", "dm_get_source_origins",
+        "dm_get_map_info", "dm_find_map_objects", "dm_get_tile", "dm_get_icon_states",
+        "dm_find_resource_references", "dm_validate_map_types", "dm_validate_icon_state",
+        "dm_get_diagnostics", "dm_search_symbols", "dm_get_type", "dm_get_var_context",
+        "dm_list_variables", "dm_evaluate_constant", "dm_get_type_context", "dm_get_proc_context",
+        "dm_get_procedure_summary", "dm_get_control_flow", "dm_get_dispatch_targets",
+        "dm_get_callees", "dm_get_callers", "dm_get_call_graph", "dm_get_change_impact",
+        "dm_find_subtypes", "dm_find_overrides", "dm_document_symbols", "dm_get_definition",
+        "dm_find_references", "dm_find_symbol_references", "dm_hover", "dm_find_implementations", "dm_list_procedures"
+    };
+
+    internal static string Mode { get; } = Environment.GetEnvironmentVariable("DM_MCP_TOOL_MODE")?.Trim().ToLowerInvariant() switch
+    {
+        null or "full" => "full",
+        "explore" => "explore",
+        _ => throw new ArgumentException("DM_MCP_TOOL_MODE must be full or explore.")
+    };
+
     internal static object Info()
     {
         var selected=Selection();
         var all=selected.Contains("all",StringComparer.OrdinalIgnoreCase);
-        return Groups.Select(g=>new {group=g.Key,tools=g.Value.Length,enabled=all||g.Key=="core"||selected.Contains(g.Key,StringComparer.OrdinalIgnoreCase)}).ToArray();
+        return Groups.Select(g=>new {group=g.Key,tools=Mode=="explore"?g.Value.Count(Exploration.Contains):g.Value.Length,
+            enabled=(all||g.Key=="core"||selected.Contains(g.Key,StringComparer.OrdinalIgnoreCase)) &&
+                (Mode=="full"||g.Value.Any(Exploration.Contains))}).ToArray();
     }
     internal static void Register(IServiceCollection services)
     {
@@ -44,6 +77,24 @@ internal static class ToolGroups
         {
             if(group.Equals("all",StringComparison.OrdinalIgnoreCase))enabled.UnionWith(declared);
             else enabled.UnionWith(Groups[group]);
+        }
+        if(Mode=="explore")
+        {
+            if(!Exploration.IsSubsetOf(actual))throw new InvalidOperationException("Unknown exploration operation.");
+            enabled.IntersectWith(Exploration);
+            services.AddSingleton(provider=>
+            {
+                var workspace=provider.GetRequiredService<Workspace>();
+                var target=new DmTools(workspace);
+                var operations=methods.Where(m=>enabled.Contains(m.attribute!.Name!))
+                    .ToDictionary(m=>m.attribute!.Name!,m=>McpServerTool.Create(m.method,target,new(){Services=provider}),StringComparer.Ordinal);
+                return new ExploreTools(workspace,operations);
+            });
+            foreach(var method in typeof(ExploreTools).GetMethods(BindingFlags.Public|BindingFlags.Instance)
+                .Where(m=>m.IsDefined(typeof(McpServerToolAttribute))))
+                services.AddSingleton<McpServerTool>(provider=>McpServerTool.Create(method,
+                    provider.GetRequiredService<ExploreTools>(),new(){Services=provider}));
+            return;
         }
         foreach(var entry in methods.Where(m=>enabled.Contains(m.attribute!.Name!)))
         {

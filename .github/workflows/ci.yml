@@ -56,6 +56,10 @@ jobs:
           if ($LASTEXITCODE) { throw 'DAP smoke test failed' }
           python tests/tool_groups.py (Join-Path $PWD 'dist/app/${{ matrix.exe }}')
           if ($LASTEXITCODE) { throw 'Tool groups smoke test failed' }
+          python tests/explore.py (Join-Path $PWD 'dist/app/${{ matrix.exe }}')
+          if ($LASTEXITCODE) { throw 'Exploration mode regression failed' }
+          python tests/usage.py (Join-Path $PWD 'dist/app/${{ matrix.exe }}')
+          if ($LASTEXITCODE) { throw 'Query metrics regression failed' }
           python tests/snapshots.py (Join-Path $PWD 'dist/app/${{ matrix.exe }}')
           if ($LASTEXITCODE) { throw 'Snapshot smoke test failed' }
           python tests/navigation.py (Join-Path $PWD 'dist/app/${{ matrix.exe }}')
@@ -75,10 +79,21 @@ jobs:
           name: observation-benchmark-${{ matrix.rid }}
           path: dist/observation-benchmark.json
           if-no-files-found: error
+      - name: Exploration context and equivalence benchmark
+        shell: pwsh
+        run: |
+          python tests/benchmark_explore.py (Join-Path $PWD 'dist/app/${{ matrix.exe }}') --output dist/explore-benchmark.json
+          if ($LASTEXITCODE) { throw 'Exploration benchmark failed' }
+      - name: Upload exploration benchmark
+        uses: actions/upload-artifact@v4
+        with:
+          name: explore-benchmark-${{ matrix.rid }}
+          path: dist/explore-benchmark.json
+          if-no-files-found: error
       - name: Package
         shell: pwsh
         run: |
-          Copy-Item scripts/update.ps1,scripts/install-deps.ps1,README.md dist/app/
+          Copy-Item scripts/update.ps1,scripts/install-deps.ps1,scripts/usage.py,README.md dist/app/
           Set-Content -Path dist/app/version.txt -Value "v0.1.${{ github.run_number }}" -NoNewline
           $zip = "dist/dm-mcp-${{ matrix.rid }}.zip"
           Compress-Archive -Path dist/app/* -DestinationPath $zip

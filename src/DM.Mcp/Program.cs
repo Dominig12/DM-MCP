@@ -21,23 +21,25 @@ builder.Services.AddSingleton<Workspace>();
 builder.Services.AddMcpServer()
     .WithRequestFilters(filters=>filters.AddCallToolFilter(next=>
         async (context,token)=>{
+            var usage=context.Services!.GetRequiredService<Workspace>().Usage;
             if(!await admissions.WaitAsync(0,token))
-                return new CallToolResult {
-                    IsError=true,
-                    Content=[new TextContentBlock { Text=ToolRequestAdmission.RejectionText(maxConcurrentCalls) }]
-                };
+            {
+                var text=ToolRequestAdmission.RejectionText(maxConcurrentCalls);
+                usage.Rejected(text);
+                return new CallToolResult { IsError=true,Content=[new TextContentBlock { Text=text }] };
+            }
             try
             {
                 using var linked=CancellationTokenSource.CreateLinkedTokenSource(token,shutdown.Token);
-                return await next(context,linked.Token);
-            }
-            catch(DmeSelectionException error)
-            {
-                Console.Error.WriteLine(error.Message);
-                return new CallToolResult {
-                    IsError=true,
-                    Content=[new TextContentBlock { Text=error.ToJson() }]
-                };
+                return await usage.Track(context,async ()=>
+                {
+                    try { return await next(context,linked.Token); }
+                    catch(DmeSelectionException error)
+                    {
+                        Console.Error.WriteLine(error.Message);
+                        return new CallToolResult { IsError=true,Content=[new TextContentBlock { Text=error.ToJson() }] };
+                    }
+                },linked.Token);
             }
             finally{admissions.Release();}
         }))
@@ -45,4 +47,7 @@ builder.Services.AddMcpServer()
 ToolGroups.Register(builder.Services);
 var app=builder.Build();
 using var stopping=app.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping.Register(()=>shutdown.Cancel());
+var workspace=app.Services.GetRequiredService<Workspace>();
 await app.RunAsync();
+if(!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DM_MCP_USAGE_DIR")))
+    UsageExport.Save(workspace.Root,workspace.Usage.Report());

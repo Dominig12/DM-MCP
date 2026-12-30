@@ -83,6 +83,14 @@ jobs:
           name: bluemoon-observation-benchmark
           path: bluemoon-observations.json
           if-no-files-found: error
+      - name: Exploration context and equivalence benchmark
+        run: python3 toolkit/tests/benchmark_explore.py "$PWD/toolkit/dist/app/dm-mcp" --root "$PWD/station" --dme tgstation.dme --output bluemoon-explore.json
+      - name: Upload exploration benchmark
+        uses: actions/upload-artifact@v4
+        with:
+          name: bluemoon-explore-benchmark
+          path: bluemoon-explore.json
+          if-no-files-found: error
       - name: Native compile through MCP
         if: steps.byond.outcome == 'success'
         run: python3 toolkit/tests/bluemoon.py "$PWD/station" "$PWD/toolkit/dist/app/dm-mcp" --compile-only
