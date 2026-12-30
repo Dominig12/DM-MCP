@@ -1,5 +1,11 @@
 # Development progress
 
+## Startup updates and packaged stdio (2026-12-31)
+
+Based on `f220d28`. The PowerShell 7 launcher checks the stable 0.1 release series, preserves standard handles and leases one of two sibling application directories. The updater validates the archive, required files and host version before switching the active slot. Startup skips shared dependency changes. Configured outstanding recovery receipts block upgrades. The launcher, updater and usage report reader now ship together and the Windows/Linux matrix tests the packaged entry point and archive before publication.
+
+Windows local checks passed with a clean self-contained publish, the rebuilt native pair from the preceding batch and a local test package using the 0.1.201 numeric baseline. Release build, NativeJsonFrames, ten Python integration suites, three observation pairs and the exploration benchmark passed. Packaged launcher tests exercised UTF-8 JSON-RPC, disabled checks, noisy offline failure, working directory, EOF and report export. Loopback tests exercised numeric versions, missing files, mismatched checksums and tags, recovery receipts, concurrent locks, successful switching, manual reinstall and preservation of the legacy directory. These package tests do not contact GitHub. Check the release run and BlueMoon workflow for the integrated commit separately.
+
 ## Bounded exploration and usage metrics (2026-12-31)
 
 Locally verified on Windows at `6a4cf9e0057cd190908f20074afa0d3e432e54de`, based on `061cc65`. `DM_MCP_TOOL_MODE=explore` registers `dm_discover` and `dm_query` over 50 allowlisted read operations filtered by the existing groups. The direct `full` profile remains the default. Queries accept one to four steps, scalar references and projections, keep page and coverage hints, propagate revisions and share cancellation and admission. Lossless table packing shrinks repeated rows. Native graph text now avoids redundant escaping of Unicode and nested identifiers. No Rust or worker protocol changes in this batch.

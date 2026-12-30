@@ -17,13 +17,19 @@ Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/Dominig12/DM-MCP/main/
 & (Join-Path $dir 'update.ps1')
 ```
 
-Later, close the MCP client and execute:
+Use `start.ps1` as the stdio entry point. It checks GitHub Releases at launch and runs the selected local host with inherited stdin, stdout, stderr, working directory and environment. For a manual update or to refresh the external tools, run the following command from PowerShell 7.
 
 ```powershell
 & (Join-Path $HOME 'DM-MCP/update.ps1')
 ```
 
-The updater downloads the latest successful release and verifies its SHA-256 checksum. It stages the new executable, saves the previous app directory, and preserves the external tools and project configuration. If needed, with the MCP client closed, move app aside and rename app.previous to app. Checksums provide integrity, not a separate cryptographic signature. SpacemanDMM binaries are retrieved separately from the upstream project (pinned suite-1.12); see its GPL-3.0-or-later license. Use -SkipDependencies if you already manage those binaries. For a manual native-only/headless dependency install, run install-deps.ps1 -SkipLangserver; native semantic navigation and rename do not require it. The optional LSP comparison backend and DAP debug adapter still require dm-langserver. The updater continues installing the complete dependency set by default.
+Startup installs only a higher stable `v0.1.N` release. A local suffix such as `-local+abc` keeps its numeric baseline. Set `DM_MCP_AUTO_UPDATE=0` to skip the network check. The launcher waits up to four seconds each for metadata and checksum and up to 35 seconds for a new archive. A busy updater or a failed check leaves the installed server available. See `last-update.json` for the last check and stderr for errors. A manual update permits later release series. Manual `-Force` also permits reinstalling or downgrading to the latest published release.
+
+The updater verifies the archive against its SHA-256 file and GitHub asset digest when available, checks required files including both workers, and compares the host's `--version` with the release tag. This verifies integrity under the GitHub publisher's trust boundary. There is no separate package signature. Use a private installation directory outside any workspace. Keep recovery journals configured during upgrades and resolve all outstanding receipts first. A receipt in the configured `DM_MCP_REFACTOR_JOURNAL_DIR` blocks installation. Other clients' journal directories cannot be detected.
+
+The active directory is recorded in `active.txt` as `app` or `app.alt`. The other slot retains the previous build until reused. Open launcher sessions keep their slot locked. The updater defers reuse of a busy slot and preserves a pre-launcher installation under `app.saved-<id>` on first reuse. To roll back, close clients, set `DM_MCP_AUTO_UPDATE=0` and change `active.txt` to the other installed slot. A missing executable or OS launch failure tries the other slot. The launcher never retries a session after the server has started.
+
+The initial and manual installer downloads the pinned SpacemanDMM suite-1.12 separately under its GPL-3.0-or-later license. Use `-SkipDependencies` if you manage those binaries. Startup leaves shared dependencies untouched. For a native-only install use `install-deps.ps1 -SkipLangserver`. LSP comparison and the DAP debug adapter require dm-langserver.
 
 ## Codex
 
@@ -31,7 +37,8 @@ Add to ~/.codex/config.toml (replace paths):
 
 ```toml
 [mcp_servers.dm]
-command = 'C:\Users\you\DM-MCP\app\dm-mcp.exe'
+command = 'pwsh'
+args = ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', 'C:\Users\you\DM-MCP\start.ps1']
 startup_timeout_sec = 120
 tool_timeout_sec = 1800
 
@@ -44,7 +51,7 @@ DM_MCP_ROOT = 'C:\Projects\BlueMoon-Station'
 # DM_MCP_ALLOW_BUILD = '1'
 ```
 
-For Linux use /home/you/DM-MCP/app/dm-mcp. Any MCP client supporting local stdio can use the same executable and environment. The default workspace is the process working directory. One server per project/worktree is recommended.
+For Linux use /home/you/DM-MCP/start.ps1. Any MCP client supporting local stdio can use the same command and environment. Launching the executable directly pins that slot and skips the updater. The default workspace is the process working directory. One server per project/worktree is recommended.
 
 The host selects the DME in this order: explicit DM_MCP_DME / dme in DM_MCP_CONFIG, the root SpacemanDMM.toml environment string, then a unique root .dme. Generated test environments can coexist with the configured project. dm_workspace_info and dm_get_project_config report the effective selectedDme, dmeSelection and bounded candidate/error details. An ambiguous or invalid selection produces a structured dme_selection_failed error with recovery guidance. LSP still selects its environment independently from SpacemanDMM.toml; keep explicit overrides consistent. Optional explicit executable paths: DM_MCP_LANGSERVER, DM_MCP_DREAMCHECKER, DM_MCP_DREAMMAKER. Otherwise tools are found in the install tools folder or PATH.
 

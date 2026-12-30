@@ -93,11 +93,18 @@ jobs:
       - name: Package
         shell: pwsh
         run: |
-          Copy-Item scripts/update.ps1,scripts/install-deps.ps1,scripts/usage.py,README.md dist/app/
+          Copy-Item scripts/start.ps1,scripts/update.ps1,scripts/install-deps.ps1,scripts/usage.py,README.md dist/app/
           Set-Content -Path dist/app/version.txt -Value "v0.1.${{ github.run_number }}" -NoNewline
           $zip = "dist/dm-mcp-${{ matrix.rid }}.zip"
           Compress-Archive -Path dist/app/* -DestinationPath $zip
           Set-Content -Path "$zip.sha256" -Value (Get-FileHash $zip -Algorithm SHA256).Hash -NoNewline
+      - name: Check packaged launcher and offline updates
+        shell: pwsh
+        run: |
+          python tests/launcher.py (Join-Path $PWD 'dist/app/${{ matrix.exe }}')
+          if ($LASTEXITCODE) { throw 'Launcher regression failed' }
+          python tests/update.py (Join-Path $PWD 'dist/dm-mcp-${{ matrix.rid }}.zip')
+          if ($LASTEXITCODE) { throw 'Update regression failed' }
       - uses: actions/upload-artifact@v4
         with:
           name: dm-mcp-${{ matrix.rid }}
