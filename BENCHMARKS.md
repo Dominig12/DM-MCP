@@ -1,4 +1,39 @@
-# Incremental index benchmarks
+# DM-MCP benchmarks
+
+## Exploration context
+
+Local Windows 11 run on 2026-12-31, Python 3.12.9, .NET 10 target, native navigation, pinned BlueMoon `5114c946b581d1d3e13f455f44e52dd680d65fc8` (8,480 DM files). One fresh stdio server per profile. `full` ran first. All tool groups were enabled. [The test](tests/benchmark_explore.py) checks expanded search data against the direct response and source lines, checks the excerpt against the exact definition and compares type paths, revision and page evidence. It also verifies that server-side client-call counts and response bytes match the client observations.
+
+| Measurement | Full | Explore |
+| --- | ---: | ---: |
+| Tools in `tools/list` | 116 | 2 |
+| Compact tools array, UTF-8 bytes | 69,955 | 1,693 |
+| Compact tools array, tokens | 14,734 | 414 |
+| Calls for the three tasks, excluding discovery | 4 | 3 |
+| Text result bytes including one schema lookup in explore | 14,551 | 6,277 |
+| Request and result tokens including that lookup | 3,750 | 1,728 |
+
+| Task | Full request + result tokens | Explore request + result tokens | Full / explore RPC ms |
+| --- | ---: | ---: | ---: |
+| Match 28 lines in `code/controllers/subsystem.dm` | 31 + 1,429 | 43 + 722 | 1,124.4 / 1,003.4 |
+| Find `fire` at line 133 and read eight lines | 61 + 315 | 85 + 227 | 12,788.7 / 10,740.8 |
+| Return 30 path strings under `/datum/controller/subsystem` | 30 + 1,884 | 49 + 340 | 359.5 / 500.5 |
+| Fetch the complete `dm_search_symbols` schema once | included in full catalog | 19 + 243 | — / 30.8 |
+
+Token counts use `tiktoken` 0.14.0 `o200k_base` on compact JSON for the tools array and each `{name,arguments}` plus the actual response `content[0].text`. The tool list shrank by 97.2%. The three tasks including one schema lookup used 53.9% fewer tokens in these representations. A client may defer schemas, cache a prefix, encode messages differently or need more lookups. This measures payloads only. It excludes framing, initialization, model reasoning and client-specific billing. Both runs needed four calls when counting the schema lookup. The path-only view intentionally drops unrequested fields. The fixed order, cold parser startup and filesystem cache preclude a general latency claim.
+
+After the normal build and worker installation, run the following from the repository root. Set `$station` to the pinned checkout. Omit `--tokens` for offline runs without a tokenizer, as in CI. Token counting uses a separate Python environment with `tiktoken==0.14.0` and may fetch the encoding dictionary. `--usage-dir` is optional and requires an existing, unlinked directory outside the analyzed project.
+
+```powershell
+$exe = Join-Path $PWD 'dist/app/dm-mcp.exe'
+python tests/benchmark_explore.py $exe --output dist/explore-fixture.json --tokens
+$usage = New-Item -ItemType Directory -Path (Join-Path $PWD 'dist/usage-sample') -Force
+python tests/benchmark_explore.py $exe --root $station --dme tgstation.dme --output dist/explore-station.json --tokens --usage-dir $usage.FullName
+python scripts/usage.py $usage.FullName --sort bytes
+python scripts/usage.py $usage.FullName --view steps --sort bytes --json
+```
+
+The two session reports above show a 7,457-byte raw prefix search in the steps view and a 1,511-byte client result after path projection. In the client view the combined definition and source read costs 819 bytes. The raw steps cost 845 and 474 bytes. These are synthetic examples, separate from usage of an installed server. The small fixture passed with 40 matching lines and 19 type paths. CI uploads JSON byte and equivalence reports for both platforms and the pinned station.
 
 ## Fixture procedure
 

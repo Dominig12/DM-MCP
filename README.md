@@ -37,6 +37,8 @@ tool_timeout_sec = 1800
 
 [mcp_servers.dm.env]
 DM_MCP_ROOT = 'C:\Projects\BlueMoon-Station'
+# DM_MCP_TOOL_MODE = 'explore'
+# DM_MCP_USAGE_DIR = 'C:\Users\you\DM-MCP\usage'
 # DM_MCP_DME = 'tgstation.dme'
 # DM_MCP_DREAMMAKER = 'C:\Program Files (x86)\BYOND\bin\dm.exe'
 # DM_MCP_ALLOW_BUILD = '1'
@@ -46,13 +48,56 @@ For Linux use /home/you/DM-MCP/app/dm-mcp. Any MCP client supporting local stdio
 
 The host selects the DME in this order: explicit DM_MCP_DME / dme in DM_MCP_CONFIG, the root SpacemanDMM.toml environment string, then a unique root .dme. Generated test environments can coexist with the configured project. dm_workspace_info and dm_get_project_config report the effective selectedDme, dmeSelection and bounded candidate/error details. An ambiguous or invalid selection produces a structured dme_selection_failed error with recovery guidance. LSP still selects its environment independently from SpacemanDMM.toml; keep explicit overrides consistent. Optional explicit executable paths: DM_MCP_LANGSERVER, DM_MCP_DREAMCHECKER, DM_MCP_DREAMMAKER. Otherwise tools are found in the install tools folder or PATH.
 
+## Explore large projects with a small context
+
+Set `DM_MCP_TOOL_MODE=explore` in the server environment and restart the MCP connection. This read-only profile advertises two tools. The default `full` profile keeps the direct tools below. With all groups enabled, exploration offers 50 operations including native symbol and reference searches, procedure summaries, call graphs, maps, project inventory and repository reads. `DM_MCP_TOOL_GROUPS` further limits the catalog. Compilation, writes, Git, runtime and debugging stay unavailable even when enabled elsewhere.
+
+1. Ask `dm_discover` for names with `{}`, short signatures with `{"query":"symbol"}` or one complete definition with `{"query":"dm_search_symbols","schema":true}`. A trailing `!` marks a required argument. Follow `nextOffset` with `offset` for more.
+2. Send the following arguments to `dm_query` to find a definition and read eight lines in a single call on the bundled fixture. The first matching definition is a sample. Check the cursor before generalizing to all overrides.
+
+```json
+{
+  "steps": [
+    {"op":"dm_search_symbols","args":{"query":"proc/probe_action","matchMode":"exact","compact":true,"limit":1}},
+    {"op":"dm_read_source","args":{"file":{"$ref":"0.items.0.file"},"startLine":{"$ref":"0.items.0.line"},"count":8}}
+  ]
+}
+```
+
+To inventory just the type paths, send this query. For the next page pass the returned `revision` as `args.expectedRevision` and the step summary's `nextOffset` as `args.offset`. Restart on revision conflicts.
+
+```json
+{"steps":[{"op":"dm_search_symbols","args":{"query":"/datum","matchMode":"prefix","compact":true,"limit":30},"select":["items.*.path"]}]}
+```
+
+By default only the last step emits its payload. Use `emit:true` or `select` to show an intermediate result. References use raw, zero-based results. The default response budget is 12 KiB of UTF-8 text. An oversized response returns `output_budget` and the required size. Narrow the page or fields first. Tables combine repeated fields when that saves bytes. Set `tables:false` for conventional JSON arrays. See [composition, table decoding and limits](docs/repository-intelligence.md#exploration-profile) and [measured costs](BENCHMARKS.md#exploration-context).
+
+## Which queries cost the most?
+
+With `full`, call `dm_get_performance` with `{"view":"usage","sort":"calls","limit":5}`. With `explore`, use `dm_query` with these arguments to see the five largest contributors to response volume.
+
+```json
+{"steps":[{"op":"dm_get_performance","args":{"view":"usage","sort":"bytes","limit":5}}]}
+```
+
+Use `view:"steps"` for individual operations before projection or packing. The two views overlap. Sort by `calls`, `bytes`, `errors` or cumulative `time`. Counters distinguish empty, partial, paginated, packed and over-budget responses, timeouts, cancellations and admission rejections. Only operation names, approved mode labels, counters and session timestamps are retained. Reading the report alone does not raise its counters.
+
+Metrics live in memory by default. To compare sessions, create a dedicated directory outside the source tree and set `DM_MCP_USAGE_DIR` to that path in the server environment. Each orderly shutdown writes one local JSON report. From the repository run the following commands, or use the packaged `usage.py` next to the executable. The script only needs Python 3.12.
+
+```powershell
+python scripts/usage.py "$HOME/DM-MCP/usage" --sort bytes --limit 10
+python scripts/usage.py "$HOME/DM-MCP/usage" --view steps --sort errors --json
+```
+
+Reports stop at 256 files or 16 MiB per directory. Archive old reports manually to make room. [Metric definitions and limitations](docs/repository-intelligence.md#query-metrics) explain how to interpret the counts.
+
 ## Tools
 
 | Name | Function |
 | --- | --- |
 | dm_workspace_info | workspace / paths / build permission |
 | dm_get_project_config | effective explicit startup configuration |
-| dm_get_performance | OS process memory/CPU time and elapsed operation aggregates |
+| dm_get_performance | host memory, CPU and elapsed operation aggregates, or ranked client calls and inner steps with response metrics |
 | dm_index_status | worker status, source/index revisions and observed-input freshness checks |
 | dm_refresh_index | invalidate and rebuild lazily on next query |
 | dm_list_project_files | bounded project file inventory and optional active include membership |

@@ -16,6 +16,7 @@ The host runs on .NET 10. The primary semantic backend embeds pinned SpacemanDMM
 | P1 | Runtime intelligence | Tie build artifacts, runtime incidents, DAP frames and profile samples to source revisions and symbol IDs. Demonstrate lifecycle ownership and distinguish observed runtime evidence from static candidates. |
 | P1 | Resources | Join DMM/TGM, DMI, DMF and DME to semantic identity. Check overrides, resource use and icon states, map differences and rename impact with explicit uncertainty. |
 | P1 | Agent experience and 1.0 | Verify bounded pages, structured failures, tool-group behavior, high-level workflows and accurate documentation. Require passing Windows/Linux and pinned BlueMoon integration runs, along with documented resource limits and limitations. |
+| P1 | Context-efficient exploration | Verify two-tool discovery, read-only composition, reversible tables, revision and cancellation behavior. Compare equivalent tasks and measured payload costs on fixtures and a pinned station. Check private usage counters against actual client calls and keep local export opt-in. |
 
 [Development progress](DEVELOPMENT_PROGRESS.md) records verification by stage.
 
